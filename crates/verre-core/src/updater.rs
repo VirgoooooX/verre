@@ -6,9 +6,9 @@ use verre_proto::rpc::{ErrorCode, ServerEvent, UpdateCheckResult, UpdateInstallR
 
 use crate::internal;
 
-const LATEST_RELEASE_API: &str = "https://api.github.com/repos/EveningStudy/verre/releases/latest";
-const RELEASES_PAGE: &str = "https://github.com/EveningStudy/verre/releases/latest";
-const REPO_URL_PREFIX: &str = "https://github.com/EveningStudy/verre/";
+const LATEST_RELEASE_API: &str = "https://api.github.com/repos/VirgoooooX/verre/releases/latest";
+const RELEASES_PAGE: &str = "https://github.com/VirgoooooX/verre/releases/latest";
+const REPO_URL_PREFIX: &str = "https://github.com/VirgoooooX/verre/";
 
 pub type UpdateFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 

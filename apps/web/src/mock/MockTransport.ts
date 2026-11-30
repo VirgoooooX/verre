@@ -390,7 +390,7 @@ export class MockTransport implements Transport {
     const text = params.content.find((block) => block.type === "text");
     const title = text?.type === "text" ? text.text.split("\n")[0]!.slice(0, 60) : "New thread";
     const model = options.find((o) => o.category === "model");
-    const launch = agent.kind === "acp" ? "acp" : agent.kind === "codex" ? "app-server" : "-p --input-format stream-json --output-format stream-json --verbose";
+    const launch = agent.kind === "acp" ? "acp" : agent.kind === "codex" ? "app-server" : agent.kind === "pi" ? "--mode rpc" : "-p --input-format stream-json --output-format stream-json --verbose";
     const thread: MockThread = {
       summary: {
         id,
@@ -515,7 +515,25 @@ export class MockTransport implements Transport {
     return { paths: scored.slice(0, params.limit ?? 20).map((entry) => entry.path) };
   }
 
+  private handoffGroups: string[][] = [];
   private handlers: { [M in Method]: (params: Params<M>) => Result<M> | Promise<Result<M>> } = {
+    "handoff.group": ({ threadId }) => ({
+      members: this.handoffGroups.find((group) => group.includes(threadId)) ?? [threadId],
+    }),
+    "handoff.link": ({ sourceId, targetId }) => {
+      const source = this.handoffGroups.find((group) => group.includes(sourceId));
+      const target = this.handoffGroups.find((group) => group.includes(targetId));
+      if (source && target && source !== target) throw new RpcFailure("bad_request", "Sessions already belong to different groups");
+      const members = source ?? target ?? [];
+      for (const id of [sourceId, targetId]) {
+        if (members.includes(id)) continue;
+        if (members.some((member) => member.split(":")[0] === id.split(":")[0]))
+          throw new RpcFailure("bad_request", "The group already has this agent");
+      }
+      if (!source && !target) this.handoffGroups.push(members);
+      for (const id of [sourceId, targetId]) if (!members.includes(id)) members.push(id);
+      return { members: [...members] };
+    },
     "app.hello": () => ({
       version: "0.1.0-mock",
       protocolVersion: 1,

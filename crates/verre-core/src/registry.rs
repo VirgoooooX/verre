@@ -22,8 +22,10 @@ const WARM_IDLE: Duration = Duration::from_secs(60);
 
 #[cfg(feature = "antigravity-store")]
 pub(crate) mod antigravity;
-#[cfg(any(feature = "claude", feature = "acp"))]
+#[cfg(any(feature = "claude", feature = "acp", feature = "pi"))]
 mod detection;
+#[cfg(feature = "pi")]
+mod pi;
 
 #[derive(Default)]
 pub struct Registry {
@@ -84,6 +86,10 @@ impl Registry {
         if let Some(path) = agent_path(settings, "codex", "CODEX_HOME", ".codex") {
             registry.history_paths.insert("codex".into(), vec![path]);
         }
+        #[cfg(feature = "pi")]
+        registry
+            .history_paths
+            .insert("pi".into(), vec![pi_root(settings)]);
         #[cfg(feature = "antigravity-store")]
         if let Some(home) = std::env::home_dir() {
             registry.history_paths.insert(
@@ -449,6 +455,23 @@ fn built_ins(_settings: &Settings) -> Vec<Arc<dyn Agent>> {
             |path| launch_spec(path, config),
         )));
     }
+    #[cfg(feature = "pi")]
+    {
+        let config = _settings.agents.get("pi");
+        let binary = binary_override(config)
+            .map(|path| {
+                if path.components().count() == 1 && path == std::path::Path::new("pi") {
+                    detection::pi().unwrap_or_else(|| path.to_owned())
+                } else {
+                    path.to_owned()
+                }
+            })
+            .or_else(detection::pi);
+        agents.push(Arc::new(pi::PiAgent::new(
+            binary.map(|path| launch_spec(path, config)),
+            pi_root(_settings),
+        )));
+    }
     #[cfg(feature = "acp")]
     {
         use verre_agent_acp::{AcpAgent, SpawnSpec};
@@ -781,7 +804,37 @@ fn claude_projects(settings: &Settings) -> PathBuf {
         .join("projects")
 }
 
-#[cfg(any(feature = "claude", feature = "codex", feature = "acp"))]
+#[cfg(feature = "pi")]
+fn pi_root(settings: &Settings) -> PathBuf {
+    let config = settings.agents.get("pi");
+    let flag = |name: &str| {
+        config.and_then(|config| {
+            config
+                .extra_args
+                .windows(2)
+                .find(|pair| pair[0] == name)
+                .map(|pair| PathBuf::from(&pair[1]))
+        })
+    };
+    let agent_dir = flag("--agent-dir")
+        .or_else(|| agent_path(settings, "pi", "PI_CODING_AGENT_DIR", ".pi/agent"))
+        .unwrap_or_else(|| PathBuf::from(".pi/agent"));
+    flag("--session-dir")
+        .or_else(|| {
+            config
+                .and_then(|c| c.env.get("PI_CODING_AGENT_SESSION_DIR"))
+                .map(PathBuf::from)
+        })
+        .or_else(|| std::env::var_os("PI_CODING_AGENT_SESSION_DIR").map(PathBuf::from))
+        .or_else(|| {
+            let raw = std::fs::read(agent_dir.join("settings.json")).ok()?;
+            let value: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+            value["sessionDir"].as_str().map(PathBuf::from)
+        })
+        .unwrap_or_else(|| agent_dir.join("sessions"))
+}
+
+#[cfg(any(feature = "claude", feature = "codex", feature = "acp", feature = "pi"))]
 fn agent_path(settings: &Settings, id: &str, variable: &str, default: &str) -> Option<PathBuf> {
     settings
         .agents
@@ -792,7 +845,7 @@ fn agent_path(settings: &Settings, id: &str, variable: &str, default: &str) -> O
         .or_else(|| std::env::home_dir().map(|home| home.join(default)))
 }
 
-#[cfg(any(feature = "claude", feature = "codex", feature = "acp"))]
+#[cfg(any(feature = "claude", feature = "codex", feature = "acp", feature = "pi"))]
 fn binary_override(config: Option<&verre_proto::rpc::AgentSettings>) -> Option<&std::path::Path> {
     config?.binary_path.as_deref().map(std::path::Path::new)
 }
@@ -811,7 +864,7 @@ fn resolve_binary(path: &std::path::Path) -> PathBuf {
     }
 }
 
-#[cfg(any(feature = "claude", feature = "codex", feature = "acp"))]
+#[cfg(any(feature = "claude", feature = "codex", feature = "acp", feature = "pi"))]
 fn launch_spec(
     binary: std::path::PathBuf,
     config: Option<&verre_proto::rpc::AgentSettings>,
@@ -821,7 +874,7 @@ fn launch_spec(
     spec
 }
 
-#[cfg(any(feature = "claude", feature = "codex", feature = "acp"))]
+#[cfg(any(feature = "claude", feature = "codex", feature = "acp", feature = "pi"))]
 fn apply_config(
     spec: &mut verre_agent_api::process::SpawnSpec,
     config: Option<&verre_proto::rpc::AgentSettings>,
@@ -841,6 +894,7 @@ pub(crate) fn disabled_info(id: &str) -> AgentInfo {
     let (name, kind) = match id {
         "claude" => ("Claude Code", AgentKind::Claude),
         "codex" => ("Codex", AgentKind::Codex),
+        "pi" => ("Pi", AgentKind::Pi),
         _ => {
             #[cfg(feature = "acp")]
             let name = ACP_BUILTINS

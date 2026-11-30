@@ -72,6 +72,8 @@ export const PROTOCOL_VERSION = 1;
 
 export interface Methods {
   "app.hello": [HelloParams, AppInfo];
+  "handoff.group": [ThreadIdParams, { members: string[] }];
+  "handoff.link": [{ sourceId: string; targetId: string }, { members: string[] }];
   "app.ping": [Empty, Empty];
   "agents.list": [Empty, AgentsResult];
   "agents.refresh": [Empty, AgentsResult];

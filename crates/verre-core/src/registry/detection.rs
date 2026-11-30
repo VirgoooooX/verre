@@ -26,6 +26,11 @@ fn binary_name(command: &str) -> String {
         .unwrap_or_else(|| command.to_owned())
 }
 
+#[cfg(feature = "pi")]
+pub(super) fn pi() -> Option<PathBuf> {
+    on_path("pi")
+}
+
 fn on_path(command: &str) -> Option<PathBuf> {
     #[cfg(windows)]
     let mut dirs = search_directories();

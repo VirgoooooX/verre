@@ -64,3 +64,23 @@ test("duplicate rows are deduplicated and reasoning is not transmitted", () => {
   assert.doesNotMatch(draft.text, /hidden/);
   assert.equal([...draft.text.matchAll(/887766/g)].length, 1);
 });
+
+import { logicalRows, foldHandoff } from "../src/components/chat/logicalRows.ts";
+
+test("logical timeline merges native sessions in chronological order", () => {
+  const rows = logicalRows([
+    { summary: {...source, createdAt: 100, updatedAt: 300}, items: [{...first[1], ts: 300}, {...first[0], ts: 100}] },
+    { summary: {...target, createdAt: 200, updatedAt: 400}, items: [{...user("b1", 1, "Continue"), ts: 200}] },
+  ]);
+  assert.deepEqual(rows.map(row => row.item.id), ["a1", "b1", "a2"]);
+});
+
+test("logical timeline folds transferred context but retains the next instruction", () => {
+  const draft = buildHandoffDraft(source, first, null);
+  const item = user("b1", 1, draft.text + "Implement C.");
+  const result = foldHandoff(item, [source.id, target.id]);
+  assert.equal(result.folded, 1);
+  assert.doesNotMatch(result.item.content[0].text, /887766/);
+  assert.match(result.item.content[0].text, /Implement C/);
+  assert.equal(foldHandoff(item, [target.id]).folded, 0);
+});

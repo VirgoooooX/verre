@@ -1,0 +1,874 @@
+//! Direct Pi stdio JSONL transport; no ACP bridge, injected extension, or alternate runtime.
+mod history;
+
+use history::{item, message_id, message_items, stop_reason, str_at, tool, tool_id};
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex, Weak,
+    },
+    time::{Duration, Instant},
+};
+use tokio::sync::oneshot;
+use verre_agent_api::{
+    async_trait,
+    process::{Process, SpawnSpec},
+    Agent, AgentError, AgentOptions, EventSink, ItemDraft, Result, Session, SessionEvent,
+    SessionPage, StartRequest, Transcript, WireLog,
+};
+use verre_proto::{
+    rpc::{AuthenticateResult, ErrorCode},
+    AgentAuth, AgentCapabilities, AgentInfo, AgentKind, AuthState, ConfigCategory, ConfigChoice,
+    ConfigOption, ContentBlock, InteractionRequest, ItemKind, NoticeLevel, PermissionOption,
+    PermissionOptionKind, Question, QuestionChoice, RequestBody, RequestResolution, SlashCommand,
+    StopReason, ThreadStatus, TokenUsage, ToolCall, ToolStatus,
+};
+
+const DEADLINE: Duration = Duration::from_secs(45);
+
+fn protocol_error(error: impl std::fmt::Display) -> AgentError {
+    AgentError::new(ErrorCode::Internal, error.to_string())
+}
+fn unavailable(error: impl std::fmt::Display) -> AgentError {
+    AgentError::new(ErrorCode::AgentUnavailable, error.to_string())
+}
+fn bad(message: impl Into<String>) -> AgentError {
+    AgentError::new(ErrorCode::BadRequest, message)
+}
+fn safe_log(line: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<Value>(line) else {
+        return true;
+    };
+    !(value["type"] == "response"
+        && matches!(
+            value["command"].as_str(),
+            Some("get_available_models" | "get_state" | "get_commands")
+        ))
+}
+
+struct PendingDialog {
+    request: InteractionRequest,
+    method: String,
+}
+#[derive(Default)]
+struct Live {
+    turn: Option<String>,
+    message: Option<String>,
+    started: Option<Instant>,
+    reason: Option<StopReason>,
+    usage: Option<TokenUsage>,
+    text_started: bool,
+    thinking_started: bool,
+    tools: HashMap<String, ToolCall>,
+    dialogs: HashMap<String, PendingDialog>,
+}
+type Reply = oneshot::Sender<Result<Value>>;
+struct Rpc {
+    process: Process,
+    log: Arc<WireLog>,
+    next: AtomicU64,
+    pending: Mutex<HashMap<String, Reply>>,
+    live: Mutex<Live>,
+    sink: Option<EventSink>,
+}
+impl Rpc {
+    fn launch(
+        mut spec: SpawnSpec,
+        cwd: &Path,
+        file: Option<&Path>,
+        ephemeral: bool,
+        sink: Option<EventSink>,
+    ) -> Result<Arc<Self>> {
+        spec.cwd = Some(cwd.to_owned());
+        spec.args.extend(["--mode".into(), "rpc".into()]);
+        if let Some(file) = file {
+            spec.args
+                .extend(["--session".into(), file.as_os_str().to_owned()]);
+        }
+        if ephemeral {
+            spec.args.push("--no-session".into());
+        }
+        let log = Arc::new(WireLog::default().with_filter(safe_log));
+        let (process, mut stdout) = Process::spawn(spec, log.clone()).map_err(unavailable)?;
+        let rpc = Arc::new(Self {
+            process,
+            log,
+            next: AtomicU64::new(1),
+            pending: Mutex::new(HashMap::new()),
+            live: Mutex::new(Live::default()),
+            sink,
+        });
+        let weak = Arc::downgrade(&rpc);
+        tokio::spawn(async move {
+            while let Some(line) = stdout.recv().await {
+                let Some(rpc) = weak.upgrade() else { break };
+                let Ok(line) = line else { break };
+                let Ok(record) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                rpc.on_record(record).await;
+            }
+            if let Some(rpc) = weak.upgrade() {
+                rpc.pending.lock().unwrap().clear();
+                rpc.emit(SessionEvent::Closed {
+                    error: if rpc.process.has_exited() {
+                        Some("Pi RPC process exited".into())
+                    } else {
+                        None
+                    },
+                });
+            }
+        });
+        Ok(rpc)
+    }
+    fn emit(&self, event: SessionEvent) {
+        if let Some(sink) = &self.sink {
+            let _ = sink.send(event);
+        }
+    }
+    fn id(&self) -> String {
+        format!("verre-{}", self.next.fetch_add(1, Ordering::Relaxed))
+    }
+    async fn write(&self, value: &Value) -> Result<()> {
+        self.process
+            .send_line(value.to_string())
+            .await
+            .map_err(protocol_error)
+    }
+    async fn request(&self, mut value: Value) -> Result<Value> {
+        let id = self.id();
+        value["id"] = json!(id);
+        let (tx, rx) = oneshot::channel();
+        self.pending.lock().unwrap().insert(id.clone(), tx);
+        if let Err(error) = self.write(&value).await {
+            self.pending.lock().unwrap().remove(&id);
+            return Err(error);
+        }
+        let result = tokio::time::timeout(DEADLINE, rx).await;
+        self.pending.lock().unwrap().remove(&id);
+        match result {
+            Ok(Ok(reply)) => reply,
+            Ok(Err(_)) => Err(unavailable("Pi RPC disconnected")),
+            Err(_) => Err(protocol_error("Pi RPC response timed out")),
+        }
+    }
+    async fn on_record(&self, record: Value) {
+        match record["type"].as_str() {
+            Some("response") => {
+                let response = if record["success"] == true {
+                    Ok(record.get("data").cloned().unwrap_or(Value::Null))
+                } else {
+                    Err(protocol_error(
+                        str_at(&record, "error").unwrap_or("Pi command rejected"),
+                    ))
+                };
+                let pending =
+                    str_at(&record, "id").and_then(|id| self.pending.lock().unwrap().remove(id));
+                if let Some(tx) = pending {
+                    let _ = tx.send(response);
+                    return;
+                }
+                if record["command"] == "prompt" {
+                    match response {
+                        Err(error) => {
+                            self.notice("prompt-error", NoticeLevel::Error, error.message);
+                            self.settle(false, Some(StopReason::Error));
+                            self.emit(SessionEvent::Status(ThreadStatus::Error));
+                        }
+                        Ok(data) if data["disposition"] == "handled" => {
+                            if self.live.lock().unwrap().turn.is_none() {
+                                self.emit(SessionEvent::Status(ThreadStatus::Idle));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Some("extension_ui_request") => self.dialog(record).await,
+            Some("agent_start") => {
+                let mut live = self.live.lock().unwrap();
+                live.started.get_or_insert_with(Instant::now);
+                self.emit(SessionEvent::Status(ThreadStatus::Running));
+            }
+            Some("message_start") => {
+                let message = &record["message"];
+                let mut live = self.live.lock().unwrap();
+                match message["role"].as_str() {
+                    Some("user") => {
+                        live.turn = Some(message_id(message));
+                        live.reason = None;
+                        live.usage = None;
+                        live.started = Some(Instant::now());
+                    }
+                    Some("assistant") => {
+                        live.message = Some(message_id(message));
+                        live.text_started = false;
+                        live.thinking_started = false;
+                    }
+                    _ => {}
+                }
+            }
+            Some("message_update") => {
+                let update = &record["assistantMessageEvent"];
+                let Some(delta) = str_at(update, "delta") else {
+                    return;
+                };
+                let mut live = self.live.lock().unwrap();
+                let Some(base) = live.message.clone() else {
+                    return;
+                };
+                let turn = live.turn.clone();
+                let (id, first, kind) = match update["type"].as_str() {
+                    Some("text_delta") => {
+                        let first = !live.text_started;
+                        live.text_started = true;
+                        (
+                            format!("{base}:text"),
+                            first,
+                            ItemKind::AgentMessage {
+                                text: String::new(),
+                                streaming: true,
+                            },
+                        )
+                    }
+                    Some("thinking_delta") => {
+                        let first = !live.thinking_started;
+                        live.thinking_started = true;
+                        (
+                            format!("{base}:reasoning"),
+                            first,
+                            ItemKind::Reasoning {
+                                text: String::new(),
+                                streaming: true,
+                            },
+                        )
+                    }
+                    _ => return,
+                };
+                if first {
+                    self.emit(SessionEvent::Item(item(
+                        id.clone(),
+                        turn.as_deref(),
+                        Some(crate::now()),
+                        kind,
+                    )));
+                }
+                self.emit(SessionEvent::TextDelta {
+                    item_id: id,
+                    delta: delta.into(),
+                });
+            }
+            Some("message_end") => {
+                let message = &record["message"];
+                let mut live = self.live.lock().unwrap();
+                for draft in message_items(message, live.turn.as_deref()) {
+                    self.emit(SessionEvent::Item(draft));
+                }
+                if message["role"] == "assistant" {
+                    live.reason = Some(stop_reason(message));
+                    let usage = &message["usage"];
+                    live.usage = Some(TokenUsage {
+                        input: usage["input"].as_u64(),
+                        output: usage["output"].as_u64(),
+                        cached_input: usage["cacheRead"].as_u64(),
+                        ..Default::default()
+                    });
+                    live.message = None;
+                }
+            }
+            Some("tool_execution_start" | "tool_execution_update" | "tool_execution_end") => {
+                let Some(call_id) = str_at(&record, "toolCallId") else {
+                    return;
+                };
+                let name = str_at(&record, "toolName").unwrap_or("tool");
+                let mut live = self.live.lock().unwrap();
+                let mut value = live.tools.get(call_id).cloned().unwrap_or_else(|| {
+                    tool(
+                        call_id,
+                        name,
+                        ToolStatus::InProgress,
+                        record.get("args").cloned(),
+                        None,
+                    )
+                });
+                if let Some(args) = record.get("args") {
+                    value.input = Some(args.clone());
+                }
+                if let Some(result) = record.get("partialResult") {
+                    value.output = Some(result.clone());
+                }
+                if record["type"] == "tool_execution_end" {
+                    value.status = if record["isError"] == true {
+                        ToolStatus::Failed
+                    } else {
+                        ToolStatus::Completed
+                    };
+                    value.output = record.get("result").cloned();
+                    live.tools.remove(call_id);
+                } else {
+                    live.tools.insert(call_id.into(), value.clone());
+                }
+                self.emit(SessionEvent::Item(item(
+                    tool_id(call_id),
+                    live.turn.as_deref(),
+                    Some(crate::now()),
+                    ItemKind::ToolCall(value),
+                )));
+            }
+            Some("agent_settled") => self.settle(record["aborted"] == true, None),
+            _ => {}
+        }
+    }
+    fn notice(&self, key: &str, level: NoticeLevel, text: String) {
+        let turn = self.live.lock().unwrap().turn.clone();
+        self.emit(SessionEvent::Item(item(
+            format!("pi-{key}:{}", self.id()),
+            turn.as_deref(),
+            Some(crate::now()),
+            ItemKind::Notice {
+                level,
+                text,
+                detail: None,
+            },
+        )));
+    }
+    fn settle(&self, aborted: bool, forced: Option<StopReason>) {
+        let mut live = self.live.lock().unwrap();
+        for (id, mut dialog) in live.dialogs.drain() {
+            dialog.request.resolution = Some(RequestResolution::Cancelled);
+            self.emit(SessionEvent::Item(item(
+                format!("pi-request:{id}"),
+                None,
+                Some(crate::now()),
+                ItemKind::Request(dialog.request),
+            )));
+        }
+        if let Some(turn) = live.turn.take() {
+            let reason = forced.unwrap_or_else(|| {
+                if aborted {
+                    StopReason::Cancelled
+                } else {
+                    live.reason.take().unwrap_or(StopReason::EndTurn)
+                }
+            });
+            let duration = live.started.take().map(|t| t.elapsed().as_millis() as u64);
+            let end = ItemDraft::turn_end(
+                &turn,
+                reason,
+                Some(crate::now()),
+                duration,
+                live.usage.take(),
+            );
+            let id = end.id.clone();
+            self.emit(SessionEvent::Item(end));
+            self.emit(SessionEvent::TurnConfirmed { end_item_id: id });
+        }
+        live.started = None;
+        live.message = None;
+        live.reason = None;
+        live.tools.clear();
+        self.emit(SessionEvent::Status(ThreadStatus::Idle));
+    }
+    async fn dialog(&self, record: Value) {
+        let Some(id) = str_at(&record, "id") else {
+            return;
+        };
+        let method = str_at(&record, "method").unwrap_or("");
+        let title = str_at(&record, "title")
+            .or_else(|| str_at(&record, "message"))
+            .unwrap_or("Pi extension");
+        if method == "notify" {
+            self.notice(
+                "notify",
+                NoticeLevel::Info,
+                str_at(&record, "message").unwrap_or(title).into(),
+            );
+            return;
+        }
+        if method == "setTitle" {
+            self.emit(SessionEvent::Title(title.into()));
+            return;
+        }
+        if !matches!(method, "select" | "confirm" | "input" | "editor") {
+            return;
+        }
+        if self.sink.is_none() {
+            let _ = self
+                .write(&json!({"type":"extension_ui_response","id":id,"cancelled":true}))
+                .await;
+            return;
+        }
+        let body = if method == "confirm" {
+            RequestBody::Permission {
+                options: vec![
+                    PermissionOption {
+                        id: "yes".into(),
+                        label: "Yes".into(),
+                        kind: PermissionOptionKind::AllowOnce,
+                    },
+                    PermissionOption {
+                        id: "no".into(),
+                        label: "No".into(),
+                        kind: PermissionOptionKind::RejectOnce,
+                    },
+                ],
+            }
+        } else {
+            let choices = record["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str())
+                .map(|label| QuestionChoice {
+                    label: label.into(),
+                    description: None,
+                })
+                .collect();
+            RequestBody::Questions {
+                questions: vec![Question {
+                    id: id.into(),
+                    header: None,
+                    text: title.into(),
+                    choices,
+                    multi_select: false,
+                    allow_free_text: method != "select",
+                }],
+            }
+        };
+        let request = InteractionRequest {
+            request_id: id.into(),
+            call_id: None,
+            title: title.into(),
+            detail: str_at(&record, "message").map(str::to_owned),
+            body,
+            resolution: None,
+        };
+        let mut live = self.live.lock().unwrap();
+        live.dialogs.insert(
+            id.into(),
+            PendingDialog {
+                request: request.clone(),
+                method: method.into(),
+            },
+        );
+        self.emit(SessionEvent::Item(item(
+            format!("pi-request:{id}"),
+            live.turn.as_deref(),
+            Some(crate::now()),
+            ItemKind::Request(request),
+        )));
+        self.emit(SessionEvent::Status(ThreadStatus::AwaitingInput));
+    }
+    async fn respond(&self, id: &str, resolution: RequestResolution) -> Result<()> {
+        let method = self
+            .live
+            .lock()
+            .unwrap()
+            .dialogs
+            .get(id)
+            .map(|d| d.method.clone())
+            .ok_or_else(|| bad("Pi extension request is no longer pending"))?;
+        let mut value = json!({"type":"extension_ui_response","id":id});
+        match &resolution {
+            RequestResolution::Cancelled => value["cancelled"] = json!(true),
+            RequestResolution::Selected { option_id }
+                if method == "confirm" && matches!(option_id.as_str(), "yes" | "no") =>
+            {
+                value["confirmed"] = json!(option_id == "yes")
+            }
+            RequestResolution::Answered { answers } if method != "confirm" => {
+                let answer = answers
+                    .get(id)
+                    .and_then(|a| a.first())
+                    .ok_or_else(|| bad("Missing extension answer"))?;
+                value["value"] = json!(answer);
+            }
+            _ => return Err(bad("Invalid Pi extension answer")),
+        }
+        self.write(&value).await?;
+        let mut live = self.live.lock().unwrap();
+        if let Some(mut dialog) = live.dialogs.remove(id) {
+            dialog.request.resolution = Some(resolution);
+            self.emit(SessionEvent::Item(item(
+                format!("pi-request:{id}"),
+                live.turn.as_deref(),
+                Some(crate::now()),
+                ItemKind::Request(dialog.request),
+            )));
+        }
+        if live.dialogs.is_empty() {
+            self.emit(SessionEvent::Status(if live.turn.is_some() {
+                ThreadStatus::Running
+            } else {
+                ThreadStatus::Idle
+            }));
+        }
+        Ok(())
+    }
+    async fn state(&self) -> Result<Value> {
+        self.request(json!({"type":"get_state"})).await
+    }
+    async fn option(&self, id: &str, value: &str) -> Result<()> {
+        let command = match id {
+            "model" => {
+                let (provider, model) = value
+                    .split_once('/')
+                    .ok_or_else(|| bad("Expected provider/model"))?;
+                json!({"type":"set_model","provider":provider,"modelId":model})
+            }
+            "thinking" => json!({"type":"set_thinking_level","level":value}),
+            _ => return Err(bad("Unknown Pi option")),
+        };
+        self.request(command).await.map(|_| ())
+    }
+    async fn options(&self) -> Result<AgentOptions> {
+        let state = self.state().await?;
+        let models = self.request(json!({"type":"get_available_models"})).await?;
+        let levels = self
+            .request(json!({"type":"get_available_thinking_levels"}))
+            .await?;
+        let commands = self.request(json!({"type":"get_commands"})).await?;
+        let choice = |value: String, name: String| ConfigChoice {
+            value,
+            name,
+            description: None,
+            group: None,
+            danger: false,
+        };
+        let mut options = Vec::new();
+        let model_key = |model: &Value| {
+            Some(format!(
+                "{}/{}",
+                str_at(model, "provider")?,
+                str_at(model, "id")?
+            ))
+        };
+        if let Some(current) = model_key(&state["model"]) {
+            let choices = models["models"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|model| {
+                    let value = model_key(model)?;
+                    let mut c = choice(
+                        value.clone(),
+                        str_at(model, "name").unwrap_or(&value).into(),
+                    );
+                    c.group = str_at(model, "provider").map(str::to_owned);
+                    Some(c)
+                })
+                .collect();
+            options.push(ConfigOption {
+                id: "model".into(),
+                name: "Model".into(),
+                description: None,
+                category: ConfigCategory::Model,
+                current_value: current,
+                choices,
+            });
+        }
+        if let Some(current) = str_at(&state, "thinkingLevel") {
+            let choices = levels["levels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str())
+                .map(|v| choice(v.into(), v.into()))
+                .collect();
+            options.push(ConfigOption {
+                id: "thinking".into(),
+                name: "Thinking".into(),
+                description: None,
+                category: ConfigCategory::ThoughtLevel,
+                current_value: current.into(),
+                choices,
+            });
+        }
+        let commands = commands["commands"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|command| {
+                Some(SlashCommand {
+                    name: str_at(command, "name")?.into(),
+                    description: str_at(command, "description").map(str::to_owned),
+                    input_hint: None,
+                })
+            })
+            .collect();
+        Ok(AgentOptions { options, commands })
+    }
+    async fn prompt(&self, blocks: Vec<ContentBlock>) -> Result<()> {
+        let mut text = Vec::new();
+        let mut images = Vec::new();
+        for block in blocks {
+            match block {
+                ContentBlock::Text { text: s } => text.push(s),
+                ContentBlock::File { path, .. } => text.push(format!("@{path}")),
+                ContentBlock::Image {
+                    mime_type,
+                    data: Some(data),
+                    ..
+                } => images.push(json!({"type":"image","mimeType":mime_type,"data":data})),
+                ContentBlock::Image { .. } => return Err(bad("Pi requires inline image data")),
+            }
+        }
+        self.process.begin_user_work();
+        self.emit(SessionEvent::Status(ThreadStatus::Running));
+        // A prompt may be blocked by an extension dialog. Return after the write so the core
+        // can attach the event sink before waiting on the native response.
+        self.write(
+            &json!({"id":self.id(),"type":"prompt","message":text.join("\n"),"images":images}),
+        )
+        .await
+    }
+}
+
+pub(super) struct PiAgent {
+    spec: Option<SpawnSpec>,
+    root: PathBuf,
+    sessions: Mutex<Vec<Weak<PiSession>>>,
+}
+impl PiAgent {
+    pub(super) fn new(spec: Option<SpawnSpec>, root: PathBuf) -> Self {
+        Self {
+            spec,
+            root,
+            sessions: Mutex::new(Vec::new()),
+        }
+    }
+    fn spec(&self) -> Result<SpawnSpec> {
+        self.spec
+            .clone()
+            .ok_or_else(|| unavailable("Install the native Pi CLI first"))
+    }
+    async fn open(
+        &self,
+        cwd: &Path,
+        file: Option<&Path>,
+        sink: EventSink,
+        selected: &BTreeMap<String, String>,
+    ) -> Result<Arc<PiSession>> {
+        let rpc = Rpc::launch(self.spec()?, cwd, file, false, Some(sink))?;
+        let state = rpc.state().await?;
+        let id = str_at(&state, "sessionId")
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| protocol_error("Pi did not return a native session ID"))?
+            .to_owned();
+        if let Some(value) = selected.get("model") {
+            rpc.option("model", value).await?;
+        }
+        if let Some(value) = selected.get("thinking") {
+            rpc.option("thinking", value).await?;
+        }
+        let options = rpc.options().await?;
+        let session = Arc::new(PiSession {
+            id,
+            rpc,
+            options: Mutex::new(options),
+        });
+        let mut sessions = self.sessions.lock().unwrap();
+        sessions.retain(|s| s.strong_count() > 0);
+        sessions.push(Arc::downgrade(&session));
+        Ok(session)
+    }
+    async fn version(&self) -> Option<String> {
+        let mut spec = self.spec.clone()?;
+        spec.args = vec!["--version".into()];
+        let (process, mut stdout) = Process::spawn(spec, Arc::new(WireLog::new(1024))).ok()?;
+        let result = tokio::time::timeout(Duration::from_secs(8), stdout.recv())
+            .await
+            .ok()
+            .flatten()
+            .and_then(|r| r.ok());
+        let _ = process.stop().await;
+        result
+            .map(|v| v.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    }
+}
+#[async_trait]
+impl Agent for PiAgent {
+    fn id(&self) -> &str {
+        "pi"
+    }
+    async fn info(&self) -> AgentInfo {
+        let installed = self.spec.is_some();
+        AgentInfo {
+            id: "pi".into(),
+            name: "Pi".into(),
+            kind: AgentKind::Pi,
+            installed,
+            path: self
+                .spec
+                .as_ref()
+                .map(|s| s.program.to_string_lossy().into_owned()),
+            version: if installed {
+                self.version().await
+            } else {
+                None
+            },
+            auth: AgentAuth {
+                state: AuthState::Unknown,
+                methods: vec![],
+                account: None,
+                provider: None,
+                endpoint: None,
+            },
+            capabilities: AgentCapabilities {
+                image_input: true,
+                resume: true,
+                list_sessions: true,
+                ..Default::default()
+            },
+            error: if installed {
+                None
+            } else {
+                Some("Native Pi CLI not found".into())
+            },
+            rate_limits: vec![],
+            rate_limits_updated_at: None,
+        }
+    }
+    async fn authenticate(&self, _: &str) -> Result<AuthenticateResult> {
+        Ok(AuthenticateResult {
+            message: Some("Use the native Pi CLI to sign in or configure a model provider.".into()),
+            url: None,
+            code: None,
+        })
+    }
+    fn options_need_session(&self) -> bool {
+        true
+    }
+    async fn options(
+        &self,
+        cwd: Option<&Path>,
+        selected: &BTreeMap<String, String>,
+    ) -> Result<AgentOptions> {
+        let directory = cwd
+            .map(Path::to_owned)
+            .or_else(std::env::home_dir)
+            .ok_or_else(|| bad("No working directory"))?;
+        let rpc = Rpc::launch(self.spec()?, &directory, None, true, None)?;
+        if let Some(v) = selected.get("model") {
+            rpc.option("model", v).await?;
+        }
+        if let Some(v) = selected.get("thinking") {
+            rpc.option("thinking", v).await?;
+        }
+        let result = rpc.options().await;
+        let _ = rpc.process.stop().await;
+        result
+    }
+    async fn list(&self, _: Option<String>) -> Result<SessionPage> {
+        let root = self.root.clone();
+        tokio::task::spawn_blocking(move || history::list(&root))
+            .await
+            .map_err(protocol_error)
+    }
+    async fn list_without_runtime(&self) -> Result<Option<SessionPage>> {
+        self.list(None).await.map(Some)
+    }
+    async fn read(&self, id: &str, _: Option<&Path>) -> Result<Transcript> {
+        let root = self.root.clone();
+        let id = id.to_owned();
+        tokio::task::spawn_blocking(move || history::read(&root, &id))
+            .await
+            .map_err(protocol_error)?
+    }
+    async fn read_without_runtime(&self, id: &str) -> Result<Option<Transcript>> {
+        self.read(id, None).await.map(Some)
+    }
+    async fn start(&self, req: StartRequest, sink: EventSink) -> Result<Arc<dyn Session>> {
+        let session = self.open(&req.cwd, None, sink, &req.options).await?;
+        session.send(req.content).await?;
+        Ok(session)
+    }
+    async fn attach(
+        &self,
+        id: &str,
+        cwd: Option<&Path>,
+        sink: EventSink,
+    ) -> Result<Arc<dyn Session>> {
+        self.attach_with_options(id, cwd, BTreeMap::new(), sink)
+            .await
+    }
+    async fn attach_with_options(
+        &self,
+        id: &str,
+        cwd: Option<&Path>,
+        options: BTreeMap<String, String>,
+        sink: EventSink,
+    ) -> Result<Arc<dyn Session>> {
+        let file = history::locate(&self.root, id)?;
+        let directory = cwd.ok_or_else(|| bad("Pi session workspace is missing"))?;
+        let session = self.open(directory, Some(&file), sink, &options).await?;
+        if session.id != id {
+            session.detach().await;
+            return Err(protocol_error("Pi resumed a different native session"));
+        }
+        Ok(session)
+    }
+    async fn shutdown(&self) {
+        let sessions: Vec<_> = self
+            .sessions
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect();
+        for session in sessions {
+            session.detach().await;
+        }
+    }
+}
+struct PiSession {
+    id: String,
+    rpc: Arc<Rpc>,
+    options: Mutex<AgentOptions>,
+}
+#[async_trait]
+impl Session for PiSession {
+    fn native_id(&self) -> &str {
+        &self.id
+    }
+    fn initial_options(&self) -> Option<AgentOptions> {
+        Some(self.options.lock().unwrap().clone())
+    }
+    fn current_options(&self) -> Option<Vec<ConfigOption>> {
+        Some(self.options.lock().unwrap().options.clone())
+    }
+    fn can_send_during_turn(&self, _: &[ContentBlock], _: bool) -> bool {
+        false
+    }
+    async fn send(&self, content: Vec<ContentBlock>) -> Result<()> {
+        self.rpc.prompt(content).await
+    }
+    async fn interrupt(&self) -> Result<()> {
+        self.rpc.request(json!({"type":"clear_queue"})).await?;
+        self.rpc.request(json!({"type":"abort"})).await.map(|_| ())
+    }
+    async fn set_option(&self, id: &str, value: &str) -> Result<Vec<ConfigOption>> {
+        self.rpc.option(id, value).await?;
+        let options = self.rpc.options().await?;
+        let result = options.options.clone();
+        *self.options.lock().unwrap() = options;
+        self.rpc.emit(SessionEvent::Options(result.clone()));
+        Ok(result)
+    }
+    async fn respond(&self, id: &str, resolution: RequestResolution) -> Result<()> {
+        self.rpc.respond(id, resolution).await
+    }
+    async fn detach(&self) {
+        let _ = self.rpc.process.stop().await;
+    }
+    fn wire_log(&self) -> Arc<WireLog> {
+        self.rpc.log.clone()
+    }
+    fn background_processes(&self) -> usize {
+        self.rpc.process.background_processes()
+    }
+}

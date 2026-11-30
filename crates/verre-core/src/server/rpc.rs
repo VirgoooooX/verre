@@ -237,6 +237,50 @@ async fn call(
             let thread = core.thread(&params.thread_id).await?;
             output(thread.items(params.before, params.limit))
         }
+        "handoff.group" => {
+            let params: ThreadIdParams = parse(params)?;
+            core.thread(&params.thread_id).await?;
+            let members = core.home.read_state(|state| {
+                state
+                    .handoff_groups
+                    .values()
+                    .find(|members| members.contains(&params.thread_id))
+                    .cloned()
+                    .unwrap_or_else(|| vec![params.thread_id])
+            });
+            output(serde_json::json!({ "members": members }))
+        }
+        "handoff.link" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct LinkParams {
+                source_id: String,
+                target_id: String,
+            }
+            let params: LinkParams = parse(params)?;
+            let source = core
+                .thread(&params.source_id)
+                .await?
+                .snapshot(Some(1))
+                .thread;
+            let target = core
+                .thread(&params.target_id)
+                .await?
+                .snapshot(Some(1))
+                .thread;
+            if source.id == target.id
+                || source.agent_id == target.agent_id
+                || source.cwd != target.cwd
+            {
+                return Err(bad_request(
+                    "Handoff requires different agents in the same workspace",
+                ));
+            }
+            let members = core.home.change_state(|state| {
+                crate::handoff::link(&mut state.handoff_groups, &source, &target)
+            })??;
+            output(serde_json::json!({ "members": members }))
+        }
         "threads.start" => {
             let mut params: ThreadStartParams = parse(params)?;
             let recover_only = params.recover_only.unwrap_or_default();

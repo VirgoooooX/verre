@@ -3,4 +3,4 @@
 /**
  * How Verre talks to an agent runtime.
  */
-export type AgentKind = "claude" | "codex" | "acp";
+export type AgentKind = "claude" | "codex" | "pi" | "acp";

@@ -45,7 +45,8 @@ import { RequestItem } from "./Items";
 import { SignInCard } from "./NewThread";
 import { prepare } from "./OptionPicker";
 import { sourceLabel } from "./sourceLabel";
-import { Timeline, isPendingRequest } from "./Timeline";
+import { isPendingRequest } from "./Timeline";
+import { LogicalTimeline } from "./LogicalTimeline";
 
 let expandChildrenOnLoad = new URLSearchParams(location.search).get("expand") === "children";
 
@@ -95,7 +96,7 @@ export function ThreadView({ threadId }: { threadId: string }) {
           </div>
         ) : (
           <>
-            <Timeline threadId={threadId} dockRequests />
+            <LogicalTimeline key={threadId} threadId={threadId} />
             <div className="shrink-0 px-(--workspace-gutter) pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
               {thread ? (
                 <>

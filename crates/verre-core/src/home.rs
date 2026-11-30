@@ -33,6 +33,8 @@ pub(crate) struct State {
     pub local_session_hashes: Vec<String>,
     pub devices: BTreeMap<String, Device>,
     pub threads: BTreeMap<String, ThreadOverlay>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub handoff_groups: BTreeMap<String, Vec<String>>,
     pub projects: BTreeMap<String, ProjectOverlay>,
     pub options: BTreeMap<String, AgentOptionsResult>,
     pub prefs: BTreeMap<String, serde_json::Value>,

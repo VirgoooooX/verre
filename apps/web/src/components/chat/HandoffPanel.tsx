@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { client } from "~/api/client";
 import type { Item, ThreadSummary } from "~/api/types";
 import { actions, useStore } from "~/state/store";
@@ -56,6 +56,16 @@ export function HandoffPanel({ source }: { source: ThreadSummary }) {
   const threads = useStore((s) => s.threads);
   const queued = useStore((s) => s.open[source.id]?.queue.length ?? 0);
   const [expanded, setExpanded] = useState(false);
+  const [members, setMembers] = useState<string[]>([source.id]);
+  const [groupReady, setGroupReady] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    setGroupReady(false);
+    client().request("handoff.group", { threadId: source.id })
+      .then((result) => { if (!cancelled) { setMembers(result.members); setGroupReady(true); } })
+      .catch((err: unknown) => { if (!cancelled) setError(errorMessage(err)); });
+    return () => { cancelled = true; };
+  }, [source.id, expanded]);
   const [agentId, setAgentId] = useState("");
   const [targetId, setTargetId] = useState("");
   const [prepared, setPrepared] = useState<Prepared | null>(null);
@@ -65,6 +75,10 @@ export function HandoffPanel({ source }: { source: ThreadSummary }) {
   const candidates = agents.filter((agent) => agent.id !== source.agentId && agent.installed &&
     !agent.error && settings?.agents[agent.id]?.enabled !== false);
   const targetAgent = candidates.find((agent) => agent.id === agentId);
+  const linkedTarget = members.find((id) => id.startsWith(agentId + ":"));
+  useEffect(() => {
+    if (linkedTarget) setTargetId(linkedTarget);
+  }, [linkedTarget]);
   const targets = Object.values(threads).filter((thread) => thread.agentId === agentId &&
     thread.cwd === source.cwd && thread.resumable && canRead(thread) && !thread.archived && !thread.internal)
     .sort((a, b) => b.updatedAt - a.updatedAt);
@@ -76,14 +90,16 @@ export function HandoffPanel({ source }: { source: ThreadSummary }) {
   }
 
   async function prepareDraft() {
-    if (busy || !targetAgent || !canRead(source) || queued) return;
+    if (busy || !groupReady || !targetAgent || !canRead(source) || queued) return;
     setBusy(true);
     resetPreview();
     try {
       const from = await readHistory(source.id);
-      const selected = targetId ? targets.find((thread) => thread.id === targetId) : null;
-      if (targetId && !selected) throw new Error("The selected target is no longer available.");
-      const to = selected ? await readHistory(selected.id) : null;
+      const to = targetId ? await readHistory(targetId) : null;
+      if (to && (!to.summary.resumable || to.summary.cwd !== from.summary.cwd ||
+          to.summary.agentId !== agentId || to.summary.archived || to.summary.internal)) {
+        throw new Error("The selected native session is unavailable or belongs to another workspace.");
+      }
       const result = buildHandoffDraft(from.summary, from.items, to?.summary ?? null, to?.items ?? []);
       setPrepared({ ...result, targetId, agentId, sourceUpdatedAt: from.summary.updatedAt,
         targetUpdatedAt: to?.summary.updatedAt ?? null });
@@ -95,7 +111,7 @@ export function HandoffPanel({ source }: { source: ThreadSummary }) {
     }
   }
 
-  function openTarget() {
+  async function openTarget() {
     if (!prepared || !draft.trim() || busy) return;
     const current = useStore.getState();
     const latest = current.threads[source.id] ?? current.open[source.id]?.summary;
@@ -118,13 +134,31 @@ export function HandoffPanel({ source }: { source: ThreadSummary }) {
       setError("The target has an existing or unconfirmed draft. Save or clear it first; it has not been overwritten.");
       return;
     }
-    actions.updateDraft(key, (previous) => ({ ...previous, text: draft }));
-    setExpanded(false);
-    resetPreview();
-    if (prepared.targetId) {
-      actions.navigate({ view: "thread", threadId: prepared.targetId });
-    } else {
-      actions.navigate({ view: "new", projectPath: source.cwd, agentId: prepared.agentId });
+    setBusy(true);
+    try {
+      if (prepared.targetId) {
+        const result = await client().request("handoff.link", { sourceId: source.id, targetId: prepared.targetId });
+        setMembers(result.members);
+      }
+      const after = useStore.getState();
+      const existingAfter = after.drafts[key];
+      if (after.unconfirmedDrafts[key] || (existingAfter && (existingAfter.text.trim() ||
+          existingAfter.attachments.length || existingAfter.mentioned.length))) {
+        throw new Error("A target draft appeared during the handoff. It was not overwritten.");
+      }
+      actions.updateDraft(key, (previous) => ({ ...previous, text: draft }));
+      setExpanded(false);
+      resetPreview();
+      if (prepared.targetId) {
+        actions.navigate({ view: "thread", threadId: prepared.targetId });
+      } else {
+        actions.setPendingHandoff(source.id, prepared.agentId, source.cwd);
+        actions.navigate({ view: "new", projectPath: source.cwd, agentId: prepared.agentId });
+      }
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -135,13 +169,17 @@ export function HandoffPanel({ source }: { source: ThreadSummary }) {
         aria-expanded={expanded} onClick={() => { setExpanded(!expanded); resetPreview(); }}>
         Switch harness / 接力
       </Button>
+      {members.length > 1 ? (
+        <span className="ml-2 text-muted-foreground">Linked: {members.map((id) =>
+          agents.find((agent) => id.startsWith(agent.id + ":"))?.name ?? id.split(":")[0]).join(" · ")}</span>
+      ) : null}
       {expanded ? (
         <div className="mt-1 flex flex-col gap-2 rounded-lg border border-border bg-background p-3">
           <p className="text-muted-foreground">Prepare context for another native session. Nothing is sent until you review the target draft and press Send.</p>
           <label className="flex flex-col gap-1">
             Target harness
             <select className="rounded border border-border bg-background p-2" value={agentId} disabled={busy}
-              onChange={(event) => { setAgentId(event.target.value); setTargetId(""); resetPreview(); }}>
+              onChange={(event) => { const id = event.target.value; setAgentId(id); setTargetId(members.find((member) => member.startsWith(id + ":")) ?? ""); resetPreview(); }}>
               <option value="">Select an agent</option>
               {candidates.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
             </select>
@@ -150,11 +188,15 @@ export function HandoffPanel({ source }: { source: ThreadSummary }) {
             Native session (same workspace)
             <select className="rounded border border-border bg-background p-2" value={targetId} disabled={busy || !targetAgent}
               onChange={(event) => { setTargetId(event.target.value); resetPreview(); }}>
-              <option value="">New session</option>
-              {targets.map((thread) => <option key={thread.id} value={thread.id}>{thread.title} · {thread.nativeId.slice(0, 12)}</option>)}
+              {!linkedTarget ? <option value="">New session</option> : null}
+              {linkedTarget && !targets.some((thread) => thread.id === linkedTarget) ? (
+                <option value={linkedTarget}>Linked native session · {linkedTarget.slice(0, 30)}</option>
+              ) : null}
+              {targets.filter((thread) => !linkedTarget || thread.id === linkedTarget).map((thread) =>
+                <option key={thread.id} value={thread.id}>{thread.id === linkedTarget ? "Linked · " : ""}{thread.title} · {thread.nativeId.slice(0, 12)}</option>)}
             </select>
           </label>
-          <Button size="sm" variant="outline" disabled={busy || !targetAgent || !canRead(source) || !!queued}
+          <Button size="sm" variant="outline" disabled={busy || !groupReady || !targetAgent || !canRead(source) || !!queued}
             onClick={() => void prepareDraft()}>{busy ? "Reading history…" : "Prepare handoff"}</Button>
           {prepared ? (
             <>
@@ -162,7 +204,7 @@ export function HandoffPanel({ source }: { source: ThreadSummary }) {
                 {prepared.omittedCount ? " · " + prepared.omittedCount + " omitted (size limit)" : ""}</p>
               <textarea className="min-h-36 w-full resize-y rounded border border-border bg-background p-2 font-mono text-xs"
                 aria-label="Review handoff context" value={draft} onChange={(event) => setDraft(event.target.value)} />
-              <Button size="sm" disabled={!draft.trim()} onClick={openTarget}>Open target draft</Button>
+              <Button size="sm" disabled={busy || !draft.trim()} onClick={() => void openTarget()}>Open target draft</Button>
             </>
           ) : null}
           {error ? <p role="alert" className="text-destructive">{error}</p> : null}

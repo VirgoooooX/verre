@@ -769,7 +769,12 @@ const generations = new Map<string, number>();
 /** Views left while the thread was still loading; close its subscription once the open lands. */
 const closeAfterOpen = new Set<string>();
 
+let pendingNewHandoff: { sourceId: string; agentId: string; cwd: string | null } | null = null;
+
 export const actions = {
+  setPendingHandoff(sourceId: string, agentId: string, cwd: string | null) {
+    pendingNewHandoff = { sourceId, agentId, cwd };
+  },
   navigate(route: Route, replace = false) {
     const url = routeToUrl(route);
     if (replace) history.replaceState(null, "", url);
@@ -963,6 +968,17 @@ export const actions = {
       client().request("threads.start", { agentId, cwd, content, options, ...receipt }),
     );
     mergeSummaries([thread]);
+    const handoff = pendingNewHandoff;
+    pendingNewHandoff = null;
+    if (handoff && handoff.agentId === agentId && (handoff.cwd ?? "") === cwd &&
+        content.some((block) => block.type === "text" && block.text.includes("Handoff context for review"))) {
+      try {
+        await client().request("handoff.link", { sourceId: handoff.sourceId, targetId: thread.id });
+      } catch (error) {
+        // Prompt already sent successfully. Never turn a failed local association into a resend.
+        toast.error("Handoff sent, but the logical link could not be saved: " + errorMessage(error));
+      }
+    }
     await actions.openThread(thread.id, true);
     actions.navigate({ view: "thread", threadId: thread.id });
     return thread;
@@ -1213,6 +1229,7 @@ export const actions = {
     const drafts = { ...get().drafts };
     const previous = drafts[key] ?? emptyDraft;
     const draft = update(previous);
+    if (key === "new" && !draft.text.trim()) pendingNewHandoff = null;
     const changed = draft.text !== previous.text || draft.attachments !== previous.attachments || draft.mentioned !== previous.mentioned;
     if (changed) {
       sendAttempts.delete(key);

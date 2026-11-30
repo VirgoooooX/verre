@@ -26,6 +26,8 @@ pub enum AgentKind {
     Claude,
     /// Codex: `codex app-server`.
     Codex,
+    /// Pi Coding Agent via native stdio JSONL RPC.
+    Pi,
     /// Any Agent Client Protocol agent over stdio (Antigravity `agy acp`, `devin acp`, ...).
     Acp,
 }
