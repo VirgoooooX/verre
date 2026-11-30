@@ -40,6 +40,7 @@ import { Badge, Spinner } from "../ui/primitives";
 import { useHeaderChromeClass, useWindowDragProps } from "../WindowChrome";
 import { RpcFailure } from "~/api/protocol";
 import { Composer } from "./Composer";
+import { HandoffPanel } from "./HandoffPanel";
 import { RequestItem } from "./Items";
 import { SignInCard } from "./NewThread";
 import { prepare } from "./OptionPicker";
@@ -99,6 +100,7 @@ export function ThreadView({ threadId }: { threadId: string }) {
               {thread ? (
                 <>
                   <DockedRequests thread={thread} />
+                  <HandoffPanel key={threadId} source={summary ?? thread.summary} />
                   <ThreadComposer thread={thread} />
                 </>
               ) : null}
