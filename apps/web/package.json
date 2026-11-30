@@ -10,6 +10,7 @@
     "build:mock": "vite build --mode mock --outDir dist-mock",
     "check:i18n": "node scripts/check-i18n.mjs",
     "typecheck": "tsc --noEmit",
+    "test:handoff": "node --test scripts/handoff.test.mjs",
     "preview": "vite preview",
     "shots": "node scripts/shots.mjs"
   },
