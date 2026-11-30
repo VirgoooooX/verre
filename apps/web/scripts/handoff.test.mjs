@@ -1,0 +1,66 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { buildHandoffDraft } from "../src/components/chat/handoff.ts";
+
+const source = { id: "codex:one", agentId: "codex", title: "Task", cwd: "L:/work" };
+const target = { id: "pi:two", agentId: "pi", title: "Task", cwd: "L:/work" };
+const user = (id, ordinal, text) => ({
+  id, ordinal, type: "user_message", content: [{ type: "text", text }],
+});
+const assistant = (id, ordinal, text) => ({
+  id, ordinal, type: "agent_message", text, streaming: false,
+});
+const first = [user("a1", 1, "Remember 887766"), assistant("a2", 2, "Confirmed.")];
+
+test("first transfer includes source history and a native cursor", () => {
+  const draft = buildHandoffDraft(source, first, null);
+  assert.equal(draft.mode, "full");
+  assert.match(draft.text, /887766/);
+  assert.match(draft.text, /"cursor":"a2"/);
+  assert.equal(draft.omittedCount, 0);
+});
+
+test("returning to a target with the sent marker transfers only new items", () => {
+  const initial = buildHandoffDraft(source, first, null);
+  const received = [user("b1", 1, initial.text + "Continue."), assistant("b2", 2, "Done.")];
+  const next = buildHandoffDraft(source, [...first, user("a3", 3, "New code 114477")], target, received);
+  assert.equal(next.mode, "delta");
+  assert.match(next.text, /114477/);
+  assert.doesNotMatch(next.text, /887766/);
+  assert.match(next.text, /"cursor":"a3"/);
+});
+
+test("a missing cursor (rollback) falls back to full", () => {
+  const initial = buildHandoffDraft(source, first, null);
+  const received = [user("b1", 1, initial.text)];
+  assert.equal(buildHandoffDraft(source, [first[0]], target, received).mode, "full");
+});
+
+test("round trip keeps the new instruction but avoids echoing known history", () => {
+  const initial = buildHandoffDraft(source, first, null);
+  const received = [user("b1", 1, initial.text + "Implement C."), assistant("b2", 2, "C is complete.")];
+  const back = buildHandoffDraft(target, received, source, first);
+  assert.doesNotMatch(back.text, /887766/);
+  assert.match(back.text, /Implement C/);
+  assert.match(back.text, /C is complete/);
+  assert.equal([...back.text.matchAll(/\[verre-handoff:v1\]/g)].length, 1);
+});
+
+test("truncated handoff is explicit and does not advance a cursor", () => {
+  const draft = buildHandoffDraft(source, [user("huge", 1, "x".repeat(40_000)), assistant("tail", 2, "latest")], null);
+  assert.equal(draft.omittedCount, 1);
+  assert.match(draft.text, /WARNING/);
+  assert.match(draft.text, /latest/);
+  assert.doesNotMatch(draft.text, /\[verre-handoff:v1\]/);
+  assert.ok(draft.text.length < 32_000);
+});
+
+test("duplicate rows are deduplicated and reasoning is not transmitted", () => {
+  const draft = buildHandoffDraft(source, [
+    first[1], first[0], first[0],
+    { id: "reason", ordinal: 3, type: "reasoning", text: "hidden", streaming: false },
+  ], null);
+  assert.equal(draft.itemCount, 2);
+  assert.doesNotMatch(draft.text, /hidden/);
+  assert.equal([...draft.text.matchAll(/887766/g)].length, 1);
+});
