@@ -74,10 +74,10 @@ export function buildHandoffDraft(source: ThreadSummary, sourceHistory: readonly
         return target && prior?.source === target.id && targetIds.has(prior.cursor)
           ? "[Prior handoff from this target omitted]"
           : whole;
-      }).trim();
+      }).replaceAll(OPEN, "[prior handoff]").replaceAll(CLOSE, "[/prior handoff]").trim();
       if (text) rows.push("User:\n" + text);
     } else if (item.type === "agent_message" && !item.streaming && item.text.trim()) {
-      rows.push("Assistant:\n" + item.text);
+      rows.push("Assistant:\n" + item.text.replaceAll(OPEN, "[prior handoff]").replaceAll(CLOSE, "[/prior handoff]"));
     } else if (item.type === "tool_call") {
       rows.push("Tool: " + (item.name ?? item.title) + " (" + item.status + ")");
     } else if (item.type === "notice") {
@@ -103,7 +103,7 @@ export function buildHandoffDraft(source: ThreadSummary, sourceHistory: readonly
     omittedCount++;
   }
   const warning = omittedCount ? "\nWARNING: " + omittedCount + " earlier entries omitted by size limit; review before sending. No delta cursor will be recorded." : "";
-  const body = header + warning + "\n\n" + (selected.join("\n\n") || "(No additional visible text.)");
+  const body = (header + warning + "\n\n" + (selected.join("\n\n") || "(No additional visible text.)")).replaceAll(OPEN, "[prior handoff]").replaceAll(CLOSE, "[/prior handoff]");
   const text = (last && !omittedCount ? start + body + "\n" + CLOSE : body) + footer;
   return { text, mode, itemCount: selected.length, omittedCount };
 }
