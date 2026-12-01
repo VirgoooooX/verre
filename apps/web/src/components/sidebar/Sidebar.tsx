@@ -907,7 +907,7 @@ function ProjectFilter({selected,onSelect}:{selected:string|null;onSelect:(v:str
   const choose=(v:string|null)=>{onSelect(v);setOpen(false);};
   return <Popover open={open} onOpenChange={v=>{setOpen(v);if(v)setQuery("");}}>
     <PopoverTrigger aria-label={t("project.filter")} title={current?.name??t("project.all")} data-project-filter
-      className={cn("flex h-8 w-8 shrink-0 items-center justify-center rounded-md hover:bg-sidebar-row-hover",current&&"bg-sidebar-row-active ring-1 ring-sidebar-border")}>
+      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-transparent transition-colors hover:bg-sidebar-row-hover data-popup-open:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
       {current?<ProjectIcon path={current.path}/>:<FolderIcon className="size-4 text-sidebar-muted-foreground"/>}
     </PopoverTrigger>
     <PopoverPopup align="start" className="w-[min(19rem,calc(100vw-1rem))]" initialFocus={input}>

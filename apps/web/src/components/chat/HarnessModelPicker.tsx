@@ -1,4 +1,4 @@
-import { ArrowRightLeftIcon, CheckIcon, SearchIcon, ShieldOffIcon, StarIcon, XIcon } from "lucide-react";
+import { ArrowRightLeftIcon, CheckIcon, ChevronDownIcon, SearchIcon, ShieldOffIcon, StarIcon, XIcon } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { AgentInfo, ConfigOption } from "~/api/types";
 import { cn } from "~/lib/utils";
@@ -6,7 +6,7 @@ import { useT } from "~/i18n";
 import { getPrefs, savePrefs, usePrefs } from "~/state/prefs";
 import { toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
-import { Popover, PopoverPopup, PopoverTrigger } from "../ui/overlay";
+import { Menu, MenuGroupLabel, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger, Popover, PopoverPopup, PopoverTrigger } from "../ui/overlay";
 import { Spinner } from "../ui/primitives";
 import { composerControlClass, isDangerChoice, prepare } from "./OptionPicker";
 
@@ -22,23 +22,73 @@ type Props = {
 };
 const same = (a:FavoriteModel,b:FavoriteModel)=>a.agentId===b.agentId&&a.value===b.value;
 
-function OptionGroup({option,defaultValue,disabled,onChange,compact=false}:{
-  option:ConfigOption;defaultValue?:string;disabled?:boolean;onChange:(v:string)=>void;compact?:boolean;
+/** Normalize presentation only; native choice IDs and supported values stay unchanged. */
+function reasoningLabel(value:string,label:string){
+  if (/^(xhigh|extra[-_ ]?high)$/i.test(value)||/^xhigh$/i.test(label)) return "Extra High";
+  return label;
+}
+function optionLabel(option:ConfigOption){
+  if(option.category==="thought_level")return "Reasoning";
+  if(/collaboration/i.test(option.id+" "+option.name))return "Mode";
+  if(/sandbox/i.test(option.name)||option.id==="permissions")return "Sandbox";
+  if(/approval/i.test(option.id+" "+option.name))return "Approval";
+  return option.name;
+}
+function OptionGroup({option,defaultValue,disabled,onChange,modelLabel}:{
+  option:ConfigOption;defaultValue?:string;disabled?:boolean;onChange:(v:string)=>void;modelLabel?:string;
 }){
   const choices=prepare(option);
-  return <section data-picker-option={option.id} className={cn("min-w-0",compact?"flex flex-col gap-1":"border-b border-border/70 pb-2 last:border-b-0")}>
-    <div className="px-2 pt-1 pb-1 text-xs font-medium text-muted-foreground" title={option.description??option.name}>{option.name}</div>
-    <div role="group" aria-label={option.name} className={cn(compact?"flex flex-wrap gap-1 px-1":"flex flex-col gap-0.5")}>
+  const reasoning=option.category==="thought_level";
+  const name=optionLabel(option);
+  return <section data-picker-option={option.id} className="min-w-0">
+    <div className="flex min-h-9 items-center justify-between gap-2 border-b border-border/70 px-2 text-xs text-muted-foreground" title={option.description??option.name}>
+      <span className="shrink-0">{name}</span>
+      {reasoning&&modelLabel?<span className="min-w-0 truncate text-[11px]" title={modelLabel}>{modelLabel}</span>:null}
+    </div>
+    <div role="group" aria-label={name} className="flex flex-col gap-0.5 py-1">
       {choices.map(c=><button key={c.value} type="button" disabled={disabled} aria-pressed={c.value===option.currentValue}
         data-picker-value={c.value} title={c.description??c.label} onClick={()=>{if(c.value!==option.currentValue)onChange(c.value)}}
-        className={cn("flex min-w-0 items-center gap-1.5 rounded-md text-left text-sm hover:bg-accent disabled:opacity-50",compact?"border border-border/60 px-2 py-1":"w-full px-2 py-1.5 max-sm:min-h-10",
-          c.value===option.currentValue&&"bg-accent text-foreground",c.danger&&"text-warning-foreground")}>
+        className={cn("flex min-h-8 w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent disabled:opacity-50 max-sm:min-h-10",
+          c.value===option.currentValue&&"bg-accent/70 text-foreground",c.danger&&"text-warning-foreground")}>
         {c.danger?<ShieldOffIcon className="size-3.5 shrink-0"/>:null}
-        <span className="min-w-0 flex-1 break-words">{c.label}</span>
-        {c.value===option.currentValue?<CheckIcon className="size-3.5 shrink-0"/>:defaultValue===c.value&&!compact?<span className="shrink-0 text-[10px] text-muted-foreground">Default</span>:null}
+        <span className="min-w-0 flex-1 break-words">{reasoning?reasoningLabel(c.value,c.label):c.label}</span>
+        {c.value===option.currentValue?<CheckIcon className="size-3.5 shrink-0"/>:defaultValue===c.value?<span className="shrink-0 text-[10px] text-muted-foreground">Default</span>:null}
       </button>)}
     </div>
   </section>
+}
+
+/** One compact control per native policy, with all choices in a small menu. */
+function PolicyPicker({option,disabled,onChange,mobile=false}:{
+  option:ConfigOption;disabled?:boolean;onChange:(v:string)=>void;mobile?:boolean;
+}){
+  const choices=prepare(option);
+  const current=choices.find(c=>c.value===option.currentValue);
+  const name=optionLabel(option);
+  return <Menu modal={false}>
+    <MenuTrigger data-picker-policy={option.id} data-policy-current={option.currentValue}
+      disabled={disabled} aria-label={option.name+": "+(current?.label??"")}
+      title={option.name+": "+(current?.label??"")+" — "+(current?.description??option.description??"")}
+      className={cn("flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent data-popup-open:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
+        mobile?"min-h-11 w-full border border-border/60":"h-10 flex-1")}>
+      <span className={cn("min-w-0 flex-1",mobile?"flex items-center justify-between gap-2":"flex flex-col gap-0.5")}>
+        <span className="truncate text-[11px] leading-none text-muted-foreground">{name}</span>
+        <span className={cn("flex min-w-0 items-center gap-1 text-xs font-medium",current?.danger&&"text-warning-foreground")}>
+          {current?.danger?<ShieldOffIcon className="size-3 shrink-0"/>:null}<span className="truncate">{current?.label??"—"}</span>
+        </span>
+      </span>
+      <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground"/>
+    </MenuTrigger>
+    <MenuPopup side="top" align="start" className="w-56">
+      <MenuGroupLabel>{option.name}</MenuGroupLabel>
+      <MenuRadioGroup value={option.currentValue} onValueChange={value=>{if(value!==option.currentValue)onChange(String(value))}}>
+        {choices.map(c=><MenuRadioItem key={c.value} value={c.value} data-policy-option={option.id} data-picker-value={c.value}
+          className={cn("min-h-9 max-sm:min-h-11",c.danger&&"text-warning-foreground")} title={c.description??c.label}>
+          {c.danger?<ShieldOffIcon className="size-3.5 shrink-0"/>:null}<span className="min-w-0 flex-1">{c.label}</span>
+        </MenuRadioItem>)}
+      </MenuRadioGroup>
+    </MenuPopup>
+  </Menu>
 }
 
 export function HarnessModelPicker(p:Props){
@@ -53,7 +103,7 @@ export function HarnessModelPicker(p:Props){
   const modes=p.options.filter(o=>o.category==="mode"||/permission|sandbox|approval|service.?tier|speed|fast|mode/i.test(o.id)&&o.category!=="model"&&o.category!=="thought_level");
   const right=p.options.filter(o=>o.category!=="model"&&!modes.includes(o));
   const current=model?.choices.find(c=>c.value===model.currentValue);
-  const level=reasoning.map(o=>o.choices.find(c=>c.value===o.currentValue)?.name).filter(Boolean).join(" ");
+  const level=reasoning.map(o=>{const c=o.choices.find(c=>c.value===o.currentValue);return c?reasoningLabel(c.value,c.name):""}).filter(Boolean).join(" ");
   const dangerous=p.options.some(o=>o.choices.some(c=>c.value===o.currentValue&&isDangerChoice(o,c)));
   const label=[current?.name??p.agentName??"Model",level].filter(Boolean).join(" ");
   const catalog=(model?.choices??[]).map(c=>({agentId:p.agent?.id??"",value:c.value,label:c.name}));
@@ -80,7 +130,8 @@ export function HarnessModelPicker(p:Props){
     if(model?.choices.some(c=>c.value===f.value)){if(model.currentValue!==f.value)p.onOptionChange(model.id,f.value);}
     else toast.error("Saved model is not available.");
   };
-  const groups=(options:ConfigOption[],compact=false)=>options.map(o=><OptionGroup key={o.id} option={o} defaultValue={p.defaults?.[o.id]} disabled={p.loading||p.disabled} onChange={value=>p.onOptionChange(o.id,value)} compact={compact}/>);
+  const groups=(options:ConfigOption[])=>options.map(o=><OptionGroup key={o.id} option={o} defaultValue={p.defaults?.[o.id]} disabled={p.loading||p.disabled} onChange={value=>p.onOptionChange(o.id,value)} modelLabel={current?.name}/>);
+  const policies=(mobile=false)=>modes.map(o=><PolicyPicker key={o.id} option={o} disabled={p.loading||p.disabled} onChange={value=>p.onOptionChange(o.id,value)} mobile={mobile}/>);
   return <Popover open={p.open} onOpenChange={v=>{p.onOpenChange(v);if(!v)p.onQuery("");}}>
     <PopoverTrigger aria-label="Harness and model" data-harness-model-picker data-handoff-pending={p.switching||undefined}
       title={[label,p.hint,p.error,dangerous?"Permissions relaxed":null].filter(Boolean).join(" · ")} disabled={p.disabled}
@@ -94,7 +145,7 @@ export function HarnessModelPicker(p:Props){
     </PopoverTrigger>
     <PopoverPopup side="top" align="end" className="w-[min(39rem,calc(100vw-1rem))] max-w-[calc(100vw-1rem)] overflow-hidden p-0">
       <div data-harness-panel className="flex min-h-0 flex-col">
-        <div className="flex h-[min(22rem,48dvh,calc(var(--available-height,75dvh)*0.72))] min-h-0">
+        <div className="flex h-[min(22rem,52dvh,calc(var(--available-height,75dvh)-3.5rem))] min-h-0">
           <div className="flex w-11 shrink-0 flex-col gap-1 overflow-y-auto border-r bg-muted/30 p-1">
             <button type="button" aria-label="Favorite models" aria-pressed={favoriteView} title="Favorite models" onClick={()=>{pending.current=null;setFavoriteView(true);p.onQuery("");setMobileSettings(false)}} className={cn("flex h-9 items-center justify-center rounded-md hover:bg-accent",favoriteView&&"bg-accent")}><StarIcon className="size-4" fill={favoriteView?"currentColor":"none"}/></button>
             <div className="border-t"/>
@@ -103,8 +154,7 @@ export function HarnessModelPicker(p:Props){
           <div className={cn("flex min-w-0 flex-1 flex-col",mobileSettings&&"max-sm:hidden")}>
             <div className="flex items-center gap-2 border-b px-3 py-2"><SearchIcon className="size-4 shrink-0 text-muted-foreground"/><input aria-label="Search models" value={p.query} onChange={e=>p.onQuery(e.target.value)} placeholder="Search models..." className="min-w-0 flex-1 bg-transparent text-sm outline-none"/></div>
             <div className="min-h-0 flex-1 overflow-y-auto p-1">
-              <div className="px-2 py-1 text-xs font-medium text-muted-foreground">{favoriteView?"Favorites":p.agentName}</div>
-              {p.hint||p.error?<div role="status" className={cn("mx-1 mb-1 rounded-md px-2 py-1.5 text-xs",p.error?"bg-warning/10 text-warning-foreground":"bg-success/10 text-success-foreground")}>{p.error||p.hint}</div>:null}
+              {p.error?<div role="alert" className="mx-1 mb-1 rounded-md bg-warning/10 px-2 py-1.5 text-xs text-warning-foreground">{p.error}</div>:null}
               {p.loading?<div className="flex items-center gap-2 px-2 py-3 text-xs text-muted-foreground"><Spinner className="size-4"/>{t("common.loading")}</div>:null}
               {(!p.loading||favoriteView)&&rows.map(f=>{
                 const selected=f.agentId===p.agent?.id&&f.value===model?.currentValue;
@@ -121,17 +171,18 @@ export function HarnessModelPicker(p:Props){
             </div>
           </div>
           <div data-picker-settings className={cn("min-h-0 overflow-y-auto border-l bg-muted/15 p-1.5 sm:w-48 sm:shrink-0",mobileSettings?"min-w-0 flex-1 sm:flex-none":"max-sm:hidden")}>
-            <div className="flex items-center justify-between gap-1 px-2 py-1 text-xs text-muted-foreground"><span>Model settings</span><span className="max-w-20 truncate" title={current?.name}>{current?.name}</span></div>
-            {groups(right)}
-            {!right.length?<div className="px-2 py-2 text-xs text-muted-foreground">No additional model settings reported.</div>:null}
-            <div className="sm:hidden">{groups(modes)}</div>
+            {groups([...reasoning,...right.filter(o=>!reasoning.includes(o))])}
+            {!right.length?<div className="px-2 py-2 text-xs text-muted-foreground">No model settings available.</div>:null}
+            {modes.length?<div className="mt-2 flex flex-col gap-1 border-t border-border/70 pt-2 sm:hidden">{policies(true)}</div>:null}
           </div>
         </div>
-        <div className="max-h-[min(12rem,26dvh,calc(var(--available-height,75dvh)*0.28))] overflow-y-auto border-t bg-muted/20 px-1.5 py-1">
-          <div className="hidden sm:grid sm:grid-cols-2 sm:gap-2">{groups(modes,true)}</div>
-          <div className="flex items-center justify-between gap-2 px-1 py-0.5">
+        <div data-picker-footer className="flex min-h-12 shrink-0 items-center gap-1 border-t border-border bg-muted/20 px-2 py-1">
+          <div className="hidden min-w-0 flex-1 items-center gap-1 sm:flex">
+            {policies()}
+          </div>
+          <div className="flex min-w-0 flex-1 items-center justify-between gap-2 sm:flex-none">
             <button type="button" data-mobile-picker-settings className="min-h-10 rounded-md px-2 py-1 text-xs hover:bg-accent sm:hidden" onClick={()=>setMobileSettings(v=>!v)}>{mobileSettings?"Models":"Reasoning & permissions"}</button>
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">{p.extra}</div>
+            {p.extra?<div className="flex min-w-0 items-center gap-1">{p.extra}</div>:<span className="flex-1 sm:hidden"/>}
             <button type="button" aria-label="Close model settings" className="flex min-h-9 shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs hover:bg-accent" onClick={()=>p.onOpenChange(false)}><XIcon className="size-3.5"/>{t("common.close")}</button>
           </div>
         </div>
