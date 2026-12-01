@@ -1,0 +1,141 @@
+import { ArrowRightLeftIcon, CheckIcon, SearchIcon, ShieldOffIcon, StarIcon, XIcon } from "lucide-react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import type { AgentInfo, ConfigOption } from "~/api/types";
+import { cn } from "~/lib/utils";
+import { useT } from "~/i18n";
+import { getPrefs, savePrefs, usePrefs } from "~/state/prefs";
+import { toast } from "~/state/toast";
+import { AgentIcon } from "../AgentIcon";
+import { Popover, PopoverPopup, PopoverTrigger } from "../ui/overlay";
+import { Spinner } from "../ui/primitives";
+import { composerControlClass, isDangerChoice, prepare } from "./OptionPicker";
+
+export type FavoriteModel = { agentId: string; value: string; label: string };
+type Props = {
+  agents: AgentInfo[]; agent?: AgentInfo|null; agentName: string;
+  options: ConfigOption[]; defaults?: Record<string,string>;
+  open: boolean; onOpenChange: (v:boolean)=>void;
+  query: string; onQuery: (v:string)=>void;
+  onAgentChange?: (id:string)=>void; onOptionChange:(id:string,value:string)=>void;
+  loading?:boolean; disabled?:boolean; switching?:boolean; hint?:string; error?:string;
+  onDiscover?:()=>void; extra?:ReactNode;
+};
+const same = (a:FavoriteModel,b:FavoriteModel)=>a.agentId===b.agentId&&a.value===b.value;
+
+function OptionGroup({option,defaultValue,disabled,onChange,compact=false}:{
+  option:ConfigOption;defaultValue?:string;disabled?:boolean;onChange:(v:string)=>void;compact?:boolean;
+}){
+  const choices=prepare(option);
+  return <section data-picker-option={option.id} className={cn("min-w-0",compact?"flex flex-col gap-1":"border-b border-border/70 pb-2 last:border-b-0")}>
+    <div className="px-2 pt-1 pb-1 text-xs font-medium text-muted-foreground" title={option.description??option.name}>{option.name}</div>
+    <div role="group" aria-label={option.name} className={cn(compact?"flex flex-wrap gap-1 px-1":"flex flex-col gap-0.5")}>
+      {choices.map(c=><button key={c.value} type="button" disabled={disabled} aria-pressed={c.value===option.currentValue}
+        data-picker-value={c.value} title={c.description??c.label} onClick={()=>{if(c.value!==option.currentValue)onChange(c.value)}}
+        className={cn("flex min-w-0 items-center gap-1.5 rounded-md text-left text-sm hover:bg-accent disabled:opacity-50",compact?"border border-border/60 px-2 py-1":"w-full px-2 py-1.5 max-sm:min-h-10",
+          c.value===option.currentValue&&"bg-accent text-foreground",c.danger&&"text-warning-foreground")}>
+        {c.danger?<ShieldOffIcon className="size-3.5 shrink-0"/>:null}
+        <span className="min-w-0 flex-1 break-words">{c.label}</span>
+        {c.value===option.currentValue?<CheckIcon className="size-3.5 shrink-0"/>:defaultValue===c.value&&!compact?<span className="shrink-0 text-[10px] text-muted-foreground">Default</span>:null}
+      </button>)}
+    </div>
+  </section>
+}
+
+export function HarnessModelPicker(p:Props){
+  const t=useT();
+  const favorites=usePrefs(s=>s.favoriteModels);
+  const [favoriteView,setFavoriteView]=useState(false);
+  const [mobileSettings,setMobileSettings]=useState(false);
+  const pending=useRef<FavoriteModel|null>(null);
+  const attemptedDiscovery=useRef(false);
+  const model=p.options.find(o=>o.category==="model");
+  const reasoning=p.options.filter(o=>o.category==="thought_level");
+  const modes=p.options.filter(o=>o.category==="mode"||/permission|sandbox|approval|service.?tier|speed|fast|mode/i.test(o.id)&&o.category!=="model"&&o.category!=="thought_level");
+  const right=p.options.filter(o=>o.category!=="model"&&!modes.includes(o));
+  const current=model?.choices.find(c=>c.value===model.currentValue);
+  const level=reasoning.map(o=>o.choices.find(c=>c.value===o.currentValue)?.name).filter(Boolean).join(" ");
+  const dangerous=p.options.some(o=>o.choices.some(c=>c.value===o.currentValue&&isDangerChoice(o,c)));
+  const label=[current?.name??p.agentName??"Model",level].filter(Boolean).join(" ");
+  const catalog=(model?.choices??[]).map(c=>({agentId:p.agent?.id??"",value:c.value,label:c.name}));
+  const availableAgents=new Set(p.agents.filter(a=>a.installed&&!a.error).map(a=>a.id));
+  const rows=(favoriteView?favorites.filter(f=>availableAgents.has(f.agentId)):catalog).filter(f=>(f.label+" "+f.value).toLowerCase().includes(p.query.toLowerCase()));
+  const changeFavorite=(f:FavoriteModel)=>{
+    const prev=getPrefs().favoriteModels??[];
+    const next=prev.some(v=>same(v,f))?prev.filter(v=>!same(v,f)):[...prev,f].slice(-100);
+    savePrefs({favoriteModels:next},true);usePrefs.setState({favoriteModels:next});
+  };
+  useEffect(()=>{
+    if(!p.open){pending.current=null;setMobileSettings(false);}
+  },[p.open]);
+  useEffect(()=>{
+    const f=pending.current;
+    if(!f||!p.open||p.loading||p.agent?.id!==f.agentId)return;
+    if(!model?.choices.length && !attemptedDiscovery.current && p.onDiscover){attemptedDiscovery.current=true;p.onDiscover();return;}
+    pending.current=null;
+    if(model?.choices.some(c=>c.value===f.value)){if(model.currentValue!==f.value)p.onOptionChange(model.id,f.value);}
+    else toast.error("Saved model is not available. Reload native options or select another model.");
+  },[p.open,p.agent?.id,p.loading,model,p.onOptionChange]);
+  const select=(f:FavoriteModel)=>{
+    if(f.agentId!==p.agent?.id){attemptedDiscovery.current=false;pending.current=f;p.onAgentChange?.(f.agentId);return;}
+    if(model?.choices.some(c=>c.value===f.value)){if(model.currentValue!==f.value)p.onOptionChange(model.id,f.value);}
+    else toast.error("Saved model is not available.");
+  };
+  const groups=(options:ConfigOption[],compact=false)=>options.map(o=><OptionGroup key={o.id} option={o} defaultValue={p.defaults?.[o.id]} disabled={p.loading||p.disabled} onChange={value=>p.onOptionChange(o.id,value)} compact={compact}/>);
+  return <Popover open={p.open} onOpenChange={v=>{p.onOpenChange(v);if(!v)p.onQuery("");}}>
+    <PopoverTrigger aria-label="Harness and model" data-harness-model-picker data-handoff-pending={p.switching||undefined}
+      title={[label,p.hint,p.error,dangerous?"Permissions relaxed":null].filter(Boolean).join(" · ")} disabled={p.disabled}
+      className={cn(composerControlClass,"min-w-0 shrink max-w-[min(24rem,100%)] rounded-full bg-accent/70 px-2.5",
+        p.switching&&"bg-success/10 text-success-foreground ring-1 ring-inset ring-success/25")}>
+      {p.loading?<Spinner className="size-3.5 shrink-0"/>:p.switching?<ArrowRightLeftIcon className="size-3.5 shrink-0"/>:null}
+      {p.agent?<AgentIcon agentId={p.agent.id} className="size-4 shrink-0"/>:null}
+      <span className="min-w-0 truncate">{current?.name??p.agentName??"Model"}</span>
+      {level?<span className="shrink-0 text-xs font-medium">{level}</span>:null}
+      {dangerous?<ShieldOffIcon className="size-3.5 shrink-0 text-warning-foreground"/>:null}
+    </PopoverTrigger>
+    <PopoverPopup side="top" align="end" className="w-[min(39rem,calc(100vw-1rem))] max-w-[calc(100vw-1rem)] overflow-hidden p-0">
+      <div data-harness-panel className="flex min-h-0 flex-col">
+        <div className="flex h-[min(22rem,48dvh,calc(var(--available-height,75dvh)*0.72))] min-h-0">
+          <div className="flex w-11 shrink-0 flex-col gap-1 overflow-y-auto border-r bg-muted/30 p-1">
+            <button type="button" aria-label="Favorite models" aria-pressed={favoriteView} title="Favorite models" onClick={()=>{pending.current=null;setFavoriteView(true);p.onQuery("");setMobileSettings(false)}} className={cn("flex h-9 items-center justify-center rounded-md hover:bg-accent",favoriteView&&"bg-accent")}><StarIcon className="size-4" fill={favoriteView?"currentColor":"none"}/></button>
+            <div className="border-t"/>
+            {p.agents.map(a=><button type="button" key={a.id} title={a.name} aria-label={a.name} aria-pressed={!favoriteView&&a.id===p.agent?.id} disabled={!a.installed||!!a.error} onClick={()=>{pending.current=null;setFavoriteView(false);setMobileSettings(false);p.onQuery("");p.onAgentChange?.(a.id)}} className={cn("flex h-10 shrink-0 items-center justify-center rounded-md hover:bg-accent disabled:opacity-40",!favoriteView&&a.id===p.agent?.id&&"bg-accent ring-1 ring-inset ring-border")}><AgentIcon agentId={a.id} className="size-5"/></button>)}
+          </div>
+          <div className={cn("flex min-w-0 flex-1 flex-col",mobileSettings&&"max-sm:hidden")}>
+            <div className="flex items-center gap-2 border-b px-3 py-2"><SearchIcon className="size-4 shrink-0 text-muted-foreground"/><input aria-label="Search models" value={p.query} onChange={e=>p.onQuery(e.target.value)} placeholder="Search models..." className="min-w-0 flex-1 bg-transparent text-sm outline-none"/></div>
+            <div className="min-h-0 flex-1 overflow-y-auto p-1">
+              <div className="px-2 py-1 text-xs font-medium text-muted-foreground">{favoriteView?"Favorites":p.agentName}</div>
+              {p.hint||p.error?<div role="status" className={cn("mx-1 mb-1 rounded-md px-2 py-1.5 text-xs",p.error?"bg-warning/10 text-warning-foreground":"bg-success/10 text-success-foreground")}>{p.error||p.hint}</div>:null}
+              {p.loading?<div className="flex items-center gap-2 px-2 py-3 text-xs text-muted-foreground"><Spinner className="size-4"/>{t("common.loading")}</div>:null}
+              {(!p.loading||favoriteView)&&rows.map(f=>{
+                const selected=f.agentId===p.agent?.id&&f.value===model?.currentValue;
+                const starred=favorites.some(v=>same(v,f));
+                return <div key={JSON.stringify([f.agentId,f.value])} className={cn("group flex min-w-0 items-center rounded-md hover:bg-accent",selected&&"bg-accent")}>
+                  <button type="button" data-picker-model={f.value} aria-pressed={selected} disabled={p.loading} onClick={()=>select(f)} className="flex min-w-0 flex-1 items-center gap-2 px-2 py-2 text-left text-sm max-sm:min-h-11">
+                    <AgentIcon agentId={f.agentId} className="size-4 shrink-0"/><span className="min-w-0 flex-1 truncate" title={f.label}>{f.label}</span>{selected?<CheckIcon className="size-3.5 shrink-0"/>:null}
+                  </button>
+                  <button type="button" data-picker-star={f.value} aria-label={(starred?"Remove favorite: ":"Favorite: ")+f.label} aria-pressed={starred} onClick={()=>changeFavorite(f)} className={cn("shrink-0 rounded-md p-1.5 text-muted-foreground hover:bg-background/70",starred?"text-amber-500":"opacity-60 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100")}><StarIcon className="size-3.5" fill={starred?"currentColor":"none"}/></button>
+                </div>
+              })}
+              {!p.loading&&!rows.length?<div className="px-2 py-3 text-xs text-muted-foreground">{favoriteView?"Star a model to add it here.":model?.choices.length?t("palette.empty"):"No model options reported."}</div>:null}
+              {!p.loading&&!favoriteView&&(!model?.choices.length||p.error)?<button type="button" className="px-2 py-2 text-xs underline" onClick={p.onDiscover}>{t("composer.loadOptions")}</button>:null}
+            </div>
+          </div>
+          <div data-picker-settings className={cn("min-h-0 overflow-y-auto border-l bg-muted/15 p-1.5 sm:w-48 sm:shrink-0",mobileSettings?"min-w-0 flex-1 sm:flex-none":"max-sm:hidden")}>
+            <div className="flex items-center justify-between gap-1 px-2 py-1 text-xs text-muted-foreground"><span>Model settings</span><span className="max-w-20 truncate" title={current?.name}>{current?.name}</span></div>
+            {groups(right)}
+            {!right.length?<div className="px-2 py-2 text-xs text-muted-foreground">No additional model settings reported.</div>:null}
+            <div className="sm:hidden">{groups(modes)}</div>
+          </div>
+        </div>
+        <div className="max-h-[min(12rem,26dvh,calc(var(--available-height,75dvh)*0.28))] overflow-y-auto border-t bg-muted/20 px-1.5 py-1">
+          <div className="hidden sm:grid sm:grid-cols-2 sm:gap-2">{groups(modes,true)}</div>
+          <div className="flex items-center justify-between gap-2 px-1 py-0.5">
+            <button type="button" data-mobile-picker-settings className="min-h-10 rounded-md px-2 py-1 text-xs hover:bg-accent sm:hidden" onClick={()=>setMobileSettings(v=>!v)}>{mobileSettings?"Models":"Reasoning & permissions"}</button>
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">{p.extra}</div>
+            <button type="button" aria-label="Close model settings" className="flex min-h-9 shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs hover:bg-accent" onClick={()=>p.onOpenChange(false)}><XIcon className="size-3.5"/>{t("common.close")}</button>
+          </div>
+        </div>
+      </div>
+    </PopoverPopup>
+  </Popover>
+}

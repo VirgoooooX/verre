@@ -31,6 +31,7 @@ import { cn, copyText, isMac } from "~/lib/utils";
 import { type OpenThread, actions, useIsLocalDesktop, useStore } from "~/state/store";
 
 import { toast, errorMessage } from "~/state/toast";
+import { rememberAgentOption, resolveSavedAgentOptions,usePrefs } from "~/state/prefs";
 import { AgentIcon } from "../AgentIcon";
 import { useEditedFiles } from "../drawer/ChangesPanel";
 import { RightDrawer } from "../RightDrawer";
@@ -540,6 +541,9 @@ function ThreadComposer({ root, activeThread, group, onGroup, choice, setChoice 
   const target = targetId ? open[targetId] : undefined;
   const switching = replacingReadonly || agentId !== (active?.agentId ?? summary.agentId);
   const [loaded, setLoaded] = useState<ConfigOption[]>([]);
+  const [catalogFor,setCatalogFor]=useState<string|null>(null);
+  const bypassMemoryScope=usePrefs(s=>s.bypassMemoryScope);
+  const savedPending=useRef<Record<string,Record<string,string>>>({});
   const [loadedCommands, setLoadedCommands] = useState<SlashCommand[]>([]);
   const [overrides, setOverrides] = useState<Record<string,string>>({});
   const [loading, setLoading] = useState(false);
@@ -560,32 +564,38 @@ function ThreadComposer({ root, activeThread, group, onGroup, choice, setChoice 
     const seq = ++requestSeq.current;
     const explicit=optionAttempt!==lastOptionAttempt.current;
     lastOptionAttempt.current=optionAttempt;
-    setOverrides({}); setLoaded([]); setLoadedCommands([]); setOptionError(""); setLoading(false); setSignIn(false);
-    if (!agent || agent.auth.state === "required" || !summary.cwd) return;
+    setOverrides(savedPending.current[agentId]??{}); setLoaded([]); setLoadedCommands([]); setOptionError(""); setLoading(false); setSignIn(false);
+    if (!agent || agent.auth.state === "required" || !summary.cwd) {setCatalogFor(agentId);return;}
     // Existing session commands arrive through native event updates. Discover missing catalogs.
-    if (!switching && !optionAttempt && activeThread?.commands.length && activeThread?.options.length) return;
+    if (!switching && !explicit && activeThread?.commands.length && activeThread?.options.length) {setCatalogFor(agentId);return;}
     setLoading(true);
     client().request("agents.options", { agentId, cwd: summary.cwd, prepare: agentId==="antigravity" ? explicit : switching || explicit })
       .then((result) => {
         if (requestSeq.current !== seq) return;
         setLoaded(result.options); setLoadedCommands(result.commands);
+        if(switching&&!targetId&&!savedPending.current[agentId]){
+          // Restore harmless remembered choices only. Never silently escalate permissions.
+          const saved=resolveSavedAgentOptions(agentId,summary.cwd,result.options,bypassMemoryScope);
+          const safe=Object.fromEntries(Object.entries(saved).filter(([id,value])=>result.options.some(o=>o.id===id&&o.category!=="model"&&o.category!=="thought_level"&&o.category!=="mode"&&o.choices.some(c=>c.value===value&&!c.danger))));
+          setOverrides(safe);
+        }
         if (result.needsSession && switching) setOptionError("Load native model and command options before switching.");
       })
       .catch((error: unknown) => { if (requestSeq.current === seq) setOptionError(errorMessage(error)); })
-      .finally(() => { if (requestSeq.current === seq) setLoading(false); });
+      .finally(() => { if (requestSeq.current === seq) {setLoading(false);setCatalogFor(agentId);} });
     return () => { requestSeq.current++; };
   }, [agentId, switching, summary.cwd, targetId, optionAttempt]);
   const modelChanged = Object.keys(overrides).some(id=>(target?.options??loaded).find(o=>o.id===id)?.category==="model");
   const baseOptions = switching
     ? (target?.options.length && !modelChanged ? target.options : loaded.length ? loaded : target?.options ?? [])
     : (activeThread?.options.length ? activeThread.options : loaded);
-  const options = baseOptions.map((o) => overrides[o.id] !== undefined ? {...o,currentValue:overrides[o.id]!} : o);
+  const options = baseOptions.map((o) => overrides[o.id] !== undefined && o.choices.some(c=>c.value===overrides[o.id]) ? {...o,currentValue:overrides[o.id]!} : o);
   const commands = [...new Map([...(switching ? target?.commands ?? [] : activeThread?.commands ?? []), ...loadedCommands].map(c=>[c.name,c])).values()];
   const sideQuestion = !switching && !!agent?.capabilities.sideQuestion && !!active?.resumable && !commands.some(c=>c.name==="btw");
   const needsSignIn = agent && (signIn || agent.auth.state === "required") && agent.auth.methods.length > 0;
   const readOnly = !agent || !summary.cwd || (!switching && !active?.resumable);
   const canSwitch = !!group && !!summary.cwd && !running && !queued && !submitting;
-  const blocked = !group ? "Loading conversation…" : switching && (!canSwitch || loading || !!optionError) ? "Wait until the selected harness is ready" : !switching && !activeThread ? "Loading native session…" : null;
+  const blocked = loading||catalogFor!==agentId ? "Loading native options" : !group ? "Loading conversation…" : switching && (!canSwitch || loading || !!optionError) ? "Wait until the selected harness is ready" : !switching && !activeThread ? "Loading native session…" : null;
   return <>
     {needsSignIn ? <SignInCard agent={agent} onDone={() => {setSignIn(false);setOptionAttempt(n=>n+1);}} /> : null}
     <Composer
@@ -595,8 +605,8 @@ function ThreadComposer({ root, activeThread, group, onGroup, choice, setChoice 
       switchingHarness={switching}
       pickerAgents={eligible}
       pickerDisabled={!canSwitch}
-      pickerLoading={loading}
-      onAgentChange={setChoice}
+      pickerLoading={loading||catalogFor!==agentId}
+      onAgentChange={id=>{savedPending.current[agentId]=overrides;setChoice(id);}}
       cwd={summary.cwd}
       options={options}
       commands={sideQuestion ? [...commands,{name:"btw",description:t("side.command"),inputHint:null}] : commands}
@@ -604,12 +614,26 @@ function ThreadComposer({ root, activeThread, group, onGroup, choice, setChoice 
       queue={activeThread?.queue ?? []}
       onCancelQueued={(id)=>void actions.cancelQueued(activeId,id)}
       onOptionChange={(id,value)=>{
-        if (!switching && activeThread?.options.some(o=>o.id===id)) {void actions.setOption(activeId,id,value);return;}
+        const option=options.find(o=>o.id===id);
+        if(!option||!option.choices.some(c=>c.value===value))return;
+        const model=options.find(o=>o.category==="model")?.currentValue;
+        if (!switching && activeThread?.options.some(o=>o.id===id)) {
+          setLoading(true);
+          void actions.setOption(activeId,id,value).then(ok=>{
+            if(ok)rememberAgentOption(agentId,summary.cwd,option,value,undefined,option.category==="model"?value:model,bypassMemoryScope);
+          }).finally(()=>setLoading(false));return;
+        }
         setOverrides(prev=>({...prev,[id]:value}));
+        if(option.category!=="model")rememberAgentOption(agentId,summary.cwd,option,value,undefined,model,bypassMemoryScope);
         if (options.find(o=>o.id===id)?.category==="model" && summary.cwd) {
           const seq=++requestSeq.current;setLoading(true);setOptionError("");
           client().request("agents.options",{agentId,cwd:summary.cwd,selected:{[id]:value},prepare:true})
-            .then(result=>{if(requestSeq.current===seq){setLoaded(result.options);setLoadedCommands(result.commands);}})
+            .then(result=>{if(requestSeq.current===seq){
+              if(result.needsSession||result.options.find(o=>o.id===id)?.currentValue!==value)throw new Error("Selected model is unavailable");
+              rememberAgentOption(agentId,summary.cwd,option,value,undefined,value,bypassMemoryScope);
+              setLoaded(result.options);setLoadedCommands(result.commands);
+              setOverrides(prev=>Object.fromEntries(Object.entries(prev).filter(([key,v])=>result.options.some(o=>o.id===key&&o.choices.some(c=>c.value===v)))));
+            }})
             .catch((err:unknown)=>{if(requestSeq.current===seq)setOptionError(errorMessage(err));})
             .finally(()=>{if(requestSeq.current===seq)setLoading(false);});
         }
@@ -621,11 +645,13 @@ function ThreadComposer({ root, activeThread, group, onGroup, choice, setChoice 
         setSubmitting(true);
         try {
           if(switching || group.members.length>1){
-            const result=await actions.handoffTurn(group.anchor,agentId,content,overrides);
-            onGroup(result.group);setChoice(null);
+            const validated=Object.fromEntries(Object.entries(overrides).filter(([id,v])=>options.some(o=>o.id===id&&o.choices.some(c=>c.value===v))));
+            const result=await actions.handoffTurn(group.anchor,agentId,content,validated);
+            delete savedPending.current[agentId];onGroup(result.group);setChoice(null);
             if(result.omitted)toast.info(result.omitted+" historical entries omitted by context budget");
           } else {
             for(const [id,value] of Object.entries(overrides)) {
+              if(!options.some(o=>o.id===id&&o.choices.some(c=>c.value===value)))continue;
               if(!await actions.setOption(activeId,id,value))throw new Error("Could not apply selected option");
             }
             await actions.send(activeId,content,summary.id);

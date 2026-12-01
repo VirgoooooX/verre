@@ -1,4 +1,4 @@
-import { ArrowRightLeftIcon, CheckIcon, ChevronDownIcon, SearchIcon, AlertTriangleIcon, FileIcon, ImagePlusIcon, PlusIcon, SlashIcon, SlidersHorizontalIcon, XIcon } from "lucide-react";
+import { AlertTriangleIcon, FileIcon, ImagePlusIcon, PlusIcon, SlashIcon, XIcon } from "lucide-react";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { client } from "~/api/client";
 import type { AgentInfo, ConfigOption, ContentBlock, QueuedMessage, SlashCommand } from "~/api/types";
@@ -8,10 +8,10 @@ import { getDesktopChrome, listenFileDrops, pickSystemFiles } from "~/lib/deskto
 import { cn } from "~/lib/utils";
 import { type DraftAttachment, actions, emptyDraft, nextAttachmentId, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
-import { Menu, MenuItem, MenuItemHint, MenuPopup, MenuTrigger, Popover, PopoverPopup, PopoverTrigger, Tip } from "../ui/overlay";
+import { Menu, MenuItem, MenuItemHint, MenuPopup, MenuTrigger, Tip } from "../ui/overlay";
 import { Spinner } from "../ui/primitives";
-import { AgentIcon } from "../AgentIcon";
-import { OptionPicker, composerControlClass, isDangerChoice } from "./OptionPicker";
+import { composerControlClass } from "./OptionPicker";
+import { HarnessModelPicker } from "./HarnessModelPicker";
 import { VoiceButton } from "./VoiceButton";
 
 type Trigger = { kind: "mention" | "command"; query: string; start: number; end: number };
@@ -42,40 +42,6 @@ function readImage(file: File): Promise<Omit<DraftAttachment, "id">> {
     };
     reader.readAsDataURL(file);
   });
-}
-
-/** Orders composer options into fixed canonical slots across every agent:
- * model -> thinking level -> primary mode -> approval policy -> active danger. Remaining options go to overflow. */
-export function partitionOptions(options: ConfigOption[]) {
-  const primary: ConfigOption[] = [];
-  const seen = new Set<string>();
-  const push = (option: ConfigOption | undefined) => {
-    if (!option || seen.has(option.id)) return;
-    seen.add(option.id);
-    primary.push(option);
-  };
-  const modes = options.filter((option) => option.category === "mode");
-  const primaryMode = modes.find((option) => /permission|sandbox/i.test(option.id)) ?? modes[0];
-  const approvalMode = modes.find((option) => option.id === "approvalPolicy" && option.id !== primaryMode?.id);
-
-  push(options.find((option) => option.category === "model"));
-  push(options.find((option) => option.category === "thought_level"));
-  push(primaryMode);
-  push(approvalMode);
-  for (const option of options) {
-    if (option.choices.some((choice) => choice.value === option.currentValue && isDangerChoice(option, choice))) {
-      push(option);
-    }
-  }
-
-  const remaining = options.filter((option) => !seen.has(option.id));
-  return {
-    primary,
-    extra: [
-      ...remaining.filter((option) => option.category === "mode"),
-      ...remaining.filter((option) => option.category !== "mode"),
-    ],
-  };
 }
 
 export interface ComposerProps {
@@ -397,13 +363,6 @@ export function Composer(props: ComposerProps) {
     }
   };
 
-  const { primary, extra } = useMemo(() => {
-    if(!props.pickerAgents && !codex)return partitionOptions(props.options);
-    return {primary:props.options.filter(o=>(!props.pickerAgents&&o.category==="model")||o.category==="thought_level"),
-      extra:props.options.filter(o=>o.category!=="model"&&o.category!=="thought_level")};
-  }, [props.options,codex,props.pickerAgents]);
-  const model=props.options.find(o=>o.category==="model");
-  const dangerOverflow=extra.some(o=>o.choices.some(c=>c.value===o.currentValue&&isDangerChoice(o,c)));
   const showStop = !!props.running && !!props.onStop;
   const canMention = Boolean(props.cwd) && !props.readOnly;
   const canCommand = !props.readOnly;
@@ -653,66 +612,12 @@ export function Composer(props: ComposerProps) {
                 ) : null}
               </MenuPopup>
             </Menu>
-            {props.pickerAgents ? <Popover open={modelMenu} onOpenChange={value=>{setModelMenu(value);if(!value)setModelSearch("");}}>
-              <PopoverTrigger aria-label="Harness and model" data-harness-model-picker data-handoff-pending={props.switchingHarness||undefined}
-                title={props.pickerError||props.switchHint||props.agentName}
-                disabled={props.pickerDisabled||props.readOnly} className={cn(composerControlClass,"min-w-0 shrink max-w-64",props.switchingHarness&&"bg-success/10 text-success-foreground ring-1 ring-inset ring-success/25")}>
-                {props.pickerLoading?<Spinner className="size-3.5 shrink-0"/>:props.switchingHarness?<ArrowRightLeftIcon className="size-3.5 shrink-0"/>:null}
-                {props.agent ? <AgentIcon agentId={props.agent.id} className="size-4 shrink-0"/>:null}
-                <span className="min-w-0 truncate">{model?.choices.find(c=>c.value===model.currentValue)?.name??props.agentName??"Select model"}</span>
-                <ChevronDownIcon className="size-3 shrink-0 opacity-70"/>
-              </PopoverTrigger>
-              <PopoverPopup side="top" align="start" className="w-[min(30rem,calc(100vw-1rem))] max-w-[calc(100vw-1rem)] overflow-hidden p-0">
-                <div className="flex h-[min(22rem,48dvh)] min-h-0">
-                  <div className="flex w-12 shrink-0 flex-col gap-1 overflow-y-auto border-r bg-muted/30 p-1">
-                    {props.pickerAgents.map(a=><button type="button" key={a.id} title={a.name} aria-label={a.name} aria-pressed={a.id===props.agent?.id} disabled={!a.installed||!!a.error} onClick={()=>{setModelSearch("");props.onAgentChange?.(a.id);}} className={cn("flex h-10 shrink-0 items-center justify-center rounded-md hover:bg-accent disabled:opacity-40",a.id===props.agent?.id&&"bg-accent ring-1 ring-inset ring-border")}><AgentIcon agentId={a.id} className="size-5"/></button>)}
-                  </div>
-                  <div className="flex min-w-0 flex-1 flex-col">
-                    <div className="flex items-center gap-2 border-b px-3 py-2"><SearchIcon className="size-4 shrink-0 text-muted-foreground"/><input aria-label="Search models" value={modelSearch} onChange={e=>setModelSearch(e.target.value)} placeholder="Search models..." className="min-w-0 flex-1 bg-transparent text-sm outline-none"/></div>
-                    <div className="min-h-0 flex-1 overflow-y-auto p-1">
-                      <div className="px-2 py-1 text-xs font-medium text-muted-foreground">{props.agentName}</div>
-                      {props.switchHint||props.pickerError?<div className={cn("mx-1 mb-1 rounded-md px-2 py-1.5 text-xs",props.pickerError?"bg-warning/10 text-warning-foreground":"bg-success/10 text-success-foreground")} role="status">{props.pickerError||props.switchHint}</div>:null}
-                      {props.pickerLoading?<div className="flex items-center gap-2 px-2 py-3 text-xs text-muted-foreground"><Spinner className="size-4"/>Loading models...</div>:model?.choices.length?model.choices.filter(c=>(c.name+" "+c.value).toLowerCase().includes(modelSearch.toLowerCase())).map(c=><button type="button" key={c.value} onClick={()=>{props.onOptionChange(model.id,c.value);setModelMenu(false);}} className={cn("flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-sm hover:bg-accent",c.value===model.currentValue&&"bg-accent")}><span className="min-w-0 flex-1 truncate" title={c.name}>{c.name}</span>{c.value===model.currentValue?<CheckIcon className="size-4 shrink-0"/>:null}</button>):<div className="px-2 py-2 text-xs text-muted-foreground"><p>No model options reported.</p><button type="button" className="mt-2 underline" onClick={()=>props.onDiscoverCommands?.()}>Load native options</button><button type="button" className="mt-2 ml-3 underline" onClick={()=>setModelMenu(false)}>Use current harness</button></div>}
-                    </div>
-                  </div>
-                </div>
-              </PopoverPopup>
-            </Popover>:null}
-            {props.leading}
-            {primary.map((option) => (
-              <OptionPicker
-                key={option.id}
-                option={option}
-                defaultValue={props.defaultOptions?.[option.id]}
-                compact={option.category !== "model"}
-                disabled={props.readOnly}
-                onChange={(value) => props.onOptionChange(option.id, value)}
-              />
-            ))}
-            {extra.length > 0 ? (
-              <Popover>
-                <Tip label={t("composer.moreOptions")}>
-                  <PopoverTrigger disabled={props.readOnly} className={cn(composerControlClass, "shrink-0 px-1.5",dangerOverflow&&"text-warning-foreground")} aria-label={t("composer.moreOptions")}>
-                    <SlidersHorizontalIcon />
-                  </PopoverTrigger>
-                </Tip>
-                <PopoverPopup side="top" align="start" className="w-80 p-1.5">
-                  {extra.map((option) => (
-                    <div key={option.id} className="flex min-w-0 items-center justify-between gap-3 rounded-md ps-2">
-                      <span className="min-w-0 truncate text-sm text-muted-foreground" title={option.description ?? option.name}>
-                        {option.name}
-                      </span>
-                      <OptionPicker
-                        option={option}
-                        defaultValue={props.defaultOptions?.[option.id]}
-                        disabled={props.readOnly}
-                        onChange={(value) => props.onOptionChange(option.id, value)}
-                      />
-                    </div>
-                  ))}
-                </PopoverPopup>
-              </Popover>
-            ) : null}
+            <div className="min-w-0 flex-1"/>
+            <HarnessModelPicker agents={props.pickerAgents??(props.agent?[props.agent]:[])} agent={props.agent} agentName={props.agentName}
+              options={props.options} defaults={props.defaultOptions} open={modelMenu} onOpenChange={setModelMenu}
+              query={modelSearch} onQuery={setModelSearch} onAgentChange={props.onAgentChange} onOptionChange={props.onOptionChange}
+              loading={props.pickerLoading} disabled={props.pickerDisabled||props.readOnly} switching={props.switchingHarness}
+              hint={props.switchHint} error={props.pickerError} onDiscover={props.onDiscoverCommands} extra={props.leading}/>
           </div>
           <input
             ref={fileInputRef}

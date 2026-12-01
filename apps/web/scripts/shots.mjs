@@ -104,6 +104,28 @@ const shots = [
     {type:"assert",expression:'document.querySelector("[data-app-sidebar]").getBoundingClientRect().width===0'},
     {type:"assert",expression:'document.querySelector("[data-sidebar-resizer]").getBoundingClientRect().width===0'},
   ]],
+  ...[desktop,phone].map((viewport,index)=>["handoff-v3-complete-picker-"+index,"/t/"+MAIN+"?theme=light",viewport,[
+    {type:"wait",ms:300},
+    {type:"clickSelector",selector:"[data-harness-model-picker]"},{type:"wait",ms:250},
+    {type:"assert",expression:'(()=>{const r=document.querySelector("[data-harness-panel]").getBoundingClientRect();return r.left>=-1&&r.right<=innerWidth+1&&r.top>=-1&&r.bottom<=innerHeight+1})()'},
+    {type:"assert",expression:'!!document.querySelector("[data-picker-model]")'},
+    ...(index?[{type:"clickSelector",selector:"[data-mobile-picker-settings]"},{type:"wait",ms:100}]:[]),
+    {type:"assert",expression:'document.querySelector("[data-picker-option=reasoning_effort]").getBoundingClientRect().height>0'},
+    {type:"clickSelector",selector:'[data-picker-option=reasoning_effort] [data-picker-value=high]'},{type:"wait",ms:250},
+    {type:"assert",expression:'document.querySelector("[data-harness-model-picker]").textContent.includes("High")&&!!document.querySelector("[data-harness-panel]")'},
+    {type:"assert",expression:'[...document.querySelectorAll("[data-picker-option=permissions]")].some(e=>e.getBoundingClientRect().height>0)'},
+    {type:"clickSelector",selector:(index?'[data-picker-settings] ':'[data-harness-panel] > div:last-child ')+'[data-picker-option=permissions] [data-picker-value=":workspace"]'},{type:"wait",ms:250},
+    {type:"assert",expression:'[...document.querySelectorAll("[data-picker-option=permissions] [data-picker-value]")].some(e=>e.getAttribute("data-picker-value")===":workspace"&&e.getAttribute("aria-pressed")==="true")'},
+    ...(index?[{type:"clickSelector",selector:"[data-mobile-picker-settings]"},{type:"wait",ms:100}]:[]),
+    {type:"assert",expression:'(()=>{const e=[...document.querySelectorAll("[data-picker-star]")].find(e=>e.getAttribute("data-picker-star")==="gpt-5.5");if(!e)return false;if(e.getAttribute("aria-pressed")!=="true")e.click();return true})()'},{type:"wait",ms:150},
+    {type:"clickSelector",selector:'button[aria-label="Favorite models"]'},{type:"wait",ms:150},
+    {type:"assert",expression:'[...document.querySelectorAll("[data-picker-model]")].some(e=>e.getAttribute("data-picker-model")==="gpt-5.5")'},
+    {type:"clickSelector",selector:'[data-picker-model="gpt-5.5"]'},{type:"wait",ms:250},
+    {type:"assert",expression:'[...document.querySelectorAll("[data-picker-model]")].some(e=>e.getAttribute("data-picker-model")==="gpt-5.5"&&e.getAttribute("aria-pressed")==="true")'},
+    {type:"assert",expression:'JSON.parse(localStorage.getItem("verre:prefs")).favoriteModels.some(f=>f.value==="gpt-5.5")'},
+    {type:"clickSelector",selector:'button[aria-label="Close model settings"]'},{type:"wait",ms:150},
+    {type:"assert",expression:'!document.querySelector("[data-harness-panel]")&&document.querySelector("[data-harness-model-picker]").textContent.includes("GPT-5.5")'},
+  ].map(action=>index&&action.type==="clickSelector"?{...action,type:"tapSelector"}:action)]),
   ["handoff-v3-unified-picker", `/t/${MAIN}?theme=light`, desktop, [
     {type:"clickSelector",selector:"[data-harness-model-picker]"},{type:"wait",ms:250},
     {type:"assert",expression:'[...document.querySelectorAll("input")].some(e=>e.getAttribute("aria-label")==="Search models")'},
@@ -305,6 +327,13 @@ async function capture(name, path, view, actions = []) {
         const {x,y}=result.value;
         await cdp("Input.dispatchMouseEvent",{type:"mousePressed",x,y,button:"right",buttons:2,clickCount:1},sessionId);
         await cdp("Input.dispatchMouseEvent",{type:"mouseReleased",x,y,button:"right",buttons:0,clickCount:1},sessionId);
+      }
+      if(action.type==="tapSelector"){
+        const {result}=await cdp("Runtime.evaluate",{expression:"(()=>{const e=document.querySelector("+JSON.stringify(action.selector)+");if(!e||e.disabled)return null;e.scrollIntoView({block:'nearest',inline:'nearest'});const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()",returnByValue:true},sessionId);
+        if(!result.value)throw new Error("Cannot tap "+action.selector);
+        const {x,y}=result.value;
+        await cdp("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x,y}]},sessionId);
+        await cdp("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]},sessionId);
       }
       if(action.type==="clickSelector"){
         const {result}=await cdp("Runtime.evaluate",{expression:`(()=>{const e=document.querySelector(${JSON.stringify(action.selector)});if(!e||e.disabled)return false;e.click();return true;})()`,returnByValue:true},sessionId);

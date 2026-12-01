@@ -330,7 +330,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
           agentName={agentName}
           pickerAgents={pickerAgents.length ? pickerAgents : agents}
           onAgentChange={setAgentId}
-          pickerLoading={loadingOptions}
+          pickerLoading={loadingOptions||optionsReadyFor!==optionContext}
           cwd={effectiveCwd}
           options={options}
           defaultOptions={defaults}

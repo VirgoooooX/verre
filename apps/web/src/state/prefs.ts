@@ -142,6 +142,7 @@ export interface PrefsData {
   usageDisplay?: UsageDisplay;
   /** Remembered non-default options per agent id. */
   agentOptions?: Record<string, AgentOptionMemory>;
+  favoriteModels?: {agentId:string;value:string;label:string}[];
 }
 
 const CACHE_KEY = "verre:prefs";
@@ -275,6 +276,7 @@ interface UiPrefs {
   hideDisabledAgentHistory: boolean;
   sidebarCollapsed: boolean;
   sidebarWidth: number;
+  favoriteModels: {agentId:string;value:string;label:string}[];
   sidebarScope: SidebarScope;
   sidebarProject: string | null;
   sidebarOrder: SidebarOrder;
@@ -310,6 +312,7 @@ function derived(prefs: PrefsData): UiPrefs {
     hideDisabledAgentHistory: prefs.hideDisabledAgentHistory ?? true,
     sidebarCollapsed: prefs.sidebarCollapsed ?? false,
     sidebarWidth: clampSidebarWidth(prefs.sidebarWidth),
+    favoriteModels: Array.isArray(prefs.favoriteModels)?prefs.favoriteModels.filter(f=>f&&typeof f.agentId==="string"&&typeof f.value==="string"&&typeof f.label==="string").slice(-100):[],
     sidebarScope: prefs.sidebarScope === "verre" ? "verre" : "all",
     sidebarProject: typeof prefs.sidebarProject==="string"?prefs.sidebarProject:null,
     sidebarOrder: prefs.sidebarOrder === "quickChats" ? "quickChats" : "projects",
