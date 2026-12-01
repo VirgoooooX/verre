@@ -140,7 +140,7 @@ export function HarnessModelPicker(p:Props){
       {p.loading?<Spinner className="size-3.5 shrink-0"/>:p.switching?<ArrowRightLeftIcon className="size-3.5 shrink-0"/>:null}
       {p.agent?<AgentIcon agentId={p.agent.id} className="size-4 shrink-0"/>:null}
       <span className="min-w-0 truncate">{current?.name??p.agentName??"Model"}</span>
-      {level?<span className="shrink-0 text-xs font-medium">{level}</span>:null}
+      {level?<span className="ms-0.5 shrink-0 text-muted-foreground">{level}</span>:null}
       {dangerous?<ShieldOffIcon className="size-3.5 shrink-0 text-warning-foreground"/>:null}
     </PopoverTrigger>
     <PopoverPopup side="top" align="end" className="w-[min(39rem,calc(100vw-1rem))] max-w-[calc(100vw-1rem)] overflow-hidden p-0">
