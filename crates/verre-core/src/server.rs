@@ -12,7 +12,7 @@ use axum::{
     body::Body,
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        Request, State,
+        ConnectInfo, Request, State,
     },
     http::{header, uri::Authority, HeaderMap, HeaderValue, Method, StatusCode, Uri},
     middleware::{self, Next},
@@ -43,6 +43,7 @@ const HEARTBEAT_TIMEOUT_CLOSE_CODE: u16 = 4000;
 
 pub struct Server {
     listener: TcpListener,
+    lan_listener: Option<TcpListener>,
     state: Arc<HttpState>,
     stop: watch::Sender<bool>,
 }
@@ -51,6 +52,7 @@ struct HttpState {
     core: Arc<Core>,
     auth: auth::Auth,
     address: SocketAddr,
+    lan_authority: Option<Authority>,
     web_dir: Option<PathBuf>,
     stopping: watch::Receiver<bool>,
     starts: rpc::StartReceipts,
@@ -70,17 +72,48 @@ impl Server {
         });
         let listener = bind_loopback(configured).await.map_err(internal)?;
         let address = listener.local_addr().map_err(internal)?;
+        // Opt-in only. A separate listener preserves the desktop loopback endpoint.
+        let lan_ip = std::env::var("VERRE_LAN_IP")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.parse::<Ipv4Addr>().map_err(internal))
+            .transpose()?;
+        if lan_ip.is_some_and(|ip| !ip.is_private()) {
+            return Err(crate::bad_request(
+                "VERRE_LAN_IP must be a private IPv4 address",
+            ));
+        }
+        let (lan_listener, lan_authority) = if let Some(ip) = lan_ip {
+            let listener = TcpListener::bind((ip, address.port()))
+                .await
+                .map_err(internal)?;
+            let authority: Authority = listener
+                .local_addr()
+                .map_err(internal)?
+                .to_string()
+                .parse()
+                .map_err(internal)?;
+            (Some(listener), Some(authority))
+        } else {
+            (None, None)
+        };
+        let auth = auth::Auth::new();
+        if let Some(authority) = &lan_authority {
+            auth.enable_lan(authority.clone());
+        }
         let (stop, stopping) = watch::channel(false);
         let state = Arc::new(HttpState {
             core,
-            auth: auth::Auth::new(),
+            auth,
             address,
+            lan_authority,
             web_dir: std::env::var_os("VERRE_WEB_DIR").map(PathBuf::from),
             stopping,
             starts: rpc::StartReceipts::default(),
         });
         Ok(Self {
             listener,
+            lan_listener,
             state,
             stop,
         })
@@ -123,6 +156,23 @@ impl Server {
             let state = state.clone();
             async move { state.auth.watch_serve(&state).await }
         });
+        let lan_task = self.lan_listener.map(|listener| {
+            let app = app.clone();
+            let mut stopping = state.stopping.clone();
+            tokio::spawn(async move {
+                axum::serve(
+                    listener,
+                    app.into_make_service_with_connect_info::<SocketAddr>(),
+                )
+                .with_graceful_shutdown(async move {
+                    if !*stopping.borrow() {
+                        let _ = stopping.changed().await;
+                    }
+                })
+                .await
+            })
+        });
+        let stop_signal = self.stop.clone();
         let result = axum::serve(
             self.listener,
             app.into_make_service_with_connect_info::<SocketAddr>(),
@@ -132,6 +182,15 @@ impl Server {
             self.stop.send_replace(true);
         })
         .await;
+        stop_signal.send_replace(true);
+        if let Some(task) = lan_task {
+            if let Ok(Ok(Err(error))) = tokio::time::timeout(Duration::from_secs(5), task).await {
+                state
+                    .core
+                    .home
+                    .log(&format!("LAN listener stopped: {error}"));
+            }
+        }
         serve_watch.abort();
         let _ = serve_watch.await;
         state.auth.stop().await;
@@ -181,16 +240,43 @@ async fn check_origin(
     mut request: Request,
     next: Next,
 ) -> Response {
+    let peer = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|info| info.0.ip());
     let headers = request.headers();
     let Some(host) = authority(headers) else {
         return StatusCode::FORBIDDEN.into_response();
     };
+    let lan = state.lan_authority.as_ref() == Some(&host);
+    let forwarded = [
+        "forwarded",
+        "x-forwarded-for",
+        "x-forwarded-host",
+        "x-forwarded-proto",
+    ]
+    .iter()
+    .any(|key| headers.contains_key(*key));
+    if lan
+        && (forwarded
+            || !peer.is_some_and(|ip| match ip.to_canonical() {
+                std::net::IpAddr::V4(ip) => ip.is_private(),
+                _ => false,
+            }))
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let kind = if matches!(
         host.host().to_ascii_lowercase().as_str(),
         "localhost" | "127.0.0.1" | "[::1]"
     ) {
+        if !peer.is_some_and(|ip| ip.to_canonical().is_loopback()) {
+            return StatusCode::FORBIDDEN.into_response();
+        }
         RequestHost::Local
-    } else if state.auth.allows(&host) {
+    } else if state.auth.allows(&host)
+        && (lan || peer.is_some_and(|ip| ip.to_canonical().is_loopback()))
+    {
         RequestHost::Remote(host.clone())
     } else {
         return StatusCode::FORBIDDEN.into_response();
@@ -202,7 +288,9 @@ async fn check_origin(
             .and_then(|value| value.parse::<Uri>().ok())
             .is_some_and(|origin| {
                 matches!(origin.scheme_str(), Some("http" | "https"))
-                    && (matches!(kind, RequestHost::Local) || origin.scheme_str() == Some("https"))
+                    && (matches!(kind, RequestHost::Local)
+                        || lan
+                        || origin.scheme_str() == Some("https"))
                     && origin
                         .path_and_query()
                         .is_none_or(|path| path.as_str() == "/")

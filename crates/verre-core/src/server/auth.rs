@@ -236,6 +236,13 @@ impl Auth {
         self.remote.read().unwrap().allows(host)
     }
 
+    pub(super) fn enable_lan(&self, authority: Authority) {
+        self.remote.write().unwrap().external = Some(ExternalOrigin {
+            url: format!("http://{authority}"),
+            authority,
+        });
+    }
+
     pub(super) fn enable_remote_proxy(&self, origin: &str) -> Result<()> {
         let origin = ExternalOrigin::parse(origin)?;
         let mut remote = self.remote.write().unwrap();
@@ -306,7 +313,18 @@ impl Auth {
         let external = if params.enabled {
             match (params.tailscale_serve, params.external_url.as_deref()) {
                 (true, None) => None,
-                (false, Some(url)) => Some(ExternalOrigin::parse(url)?),
+                (false, Some(url)) => {
+                    let lan = state.lan_authority.as_ref().filter(|authority| {
+                        url.trim().trim_end_matches('/') == format!("http://{authority}")
+                    });
+                    Some(match lan {
+                        Some(authority) => ExternalOrigin {
+                            url: format!("http://{authority}"),
+                            authority: authority.clone(),
+                        },
+                        None => ExternalOrigin::parse(url)?,
+                    })
+                }
                 _ => return Err(bad_request("Choose one remote connection method")),
             }
         } else {

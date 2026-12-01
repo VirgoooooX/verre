@@ -5,17 +5,18 @@
 Verre is a local process. It starts the coding-agent CLIs installed on your
 machine (Claude Code, Codex, Kiro, Antigravity, Devin, and custom ACP agents) as
 child processes with your own permissions, and it serves the UI on `127.0.0.1`
-only. Everything Verre stores goes under `~/.verre` (`VERRE_HOME` overrides it);
+by default, with an opt-in private IPv4 LAN listener. Everything Verre stores goes under `~/.verre` (`VERRE_HOME` overrides it);
 the agents' own session stores are opened read-only. Verre never silently writes
 hidden config into project workspaces — only explicit, user-triggered actions
 touch a workspace.
 
 Verre never sees agent credentials: sign-in happens inside each agent's own
-flow. Remote access is exclusively the user's own Tailscale network (via
-`tailscale serve` or a reverse proxy the user runs) — Verre never binds a
-public interface, and every request requires the local token or a paired-device
-bearer session token (`Authorization: Bearer` on HTTP and `app.hello` on
-WebSocket; Verre sets no cookies).
+flow. Remote access uses Tailscale, a user-managed HTTPS reverse proxy,
+or the explicitly configured private IPv4 LAN listener. Protected API requests
+require a local or paired-device session (HTTP bearer token or WebSocket
+`app.hello`); local bootstrap is restricted to loopback peers. Direct LAN HTTP
+is unencrypted and does not protect against local network observers. Restrict it
+to a trusted subnet using the host firewall; use HTTPS for stronger security.
 
 ## Local data & raw wire logs (`~/.verre`)
 
@@ -42,7 +43,7 @@ WebSocket; Verre sets no cookies).
 
 ## Paired-device (remote) boundaries
 
-Paired remote browsers share the UI over HTTPS with strict host-only guards:
+Paired remote browsers share the UI over HTTPS or opt-in LAN HTTP with strict host-only guards:
 
 - **Allowed**: list/search/open/fork/rollback/rewind threads, send/steer/queue
   or interrupt turns, answer approvals/questions, inspect raw logs, view

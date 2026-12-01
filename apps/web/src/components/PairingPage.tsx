@@ -109,10 +109,12 @@ export function PairingPage({ initialCode = "", onPaired }: { initialCode?: stri
             setName(event.target.value);
           }} />
         </div>
-        <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={remember} disabled={busy} onChange={(event) => setRemember(event.target.checked)} />
-          {t("pair.remember")}
-        </label>
+        {location.protocol === "https:" ? (
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={remember} disabled={busy} onChange={(event) => setRemember(event.target.checked)} />
+            {t("pair.remember")}
+          </label>
+        ) : <p className="text-xs text-muted-foreground">LAN HTTP is not encrypted. Use a trusted network only; this session is kept in this browser tab.</p>}
         {error ? <p className="text-sm text-destructive-foreground">{error}</p> : null}
         <Button type="submit" size="lg" disabled={busy || code.trim().length < 4}>
           {busy ? <Spinner className="size-4" /> : null}
