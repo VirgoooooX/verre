@@ -62,6 +62,7 @@ export const en = {
   "sidebar.unhide": "Show project",
   "sidebar.showHidden": "Show hidden projects",
   "sidebar.missing": "Folder not found",
+  "sidebar.resize": "Resize sidebar (double-click to reset)",
   "sidebar.toggle": "Toggle sidebar",
   "sidebar.children": "{n} linked",
   "sidebar.archived": "Archived",

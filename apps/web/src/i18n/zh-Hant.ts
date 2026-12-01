@@ -64,6 +64,7 @@ export const zhHant: Record<MessageKey, string> = {
   "sidebar.unhide": "顯示專案",
   "sidebar.showHidden": "顯示隱藏的專案",
   "sidebar.missing": "找不到資料夾",
+  "sidebar.resize": "拖曳調整側邊欄寬度，按兩下恢復預設",
   "sidebar.toggle": "切換側邊欄",
   "sidebar.children": "{n} 個關聯",
   "sidebar.archived": "已封存",

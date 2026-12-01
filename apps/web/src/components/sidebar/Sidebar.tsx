@@ -302,7 +302,7 @@ const ThreadRow = memo(function ThreadRow({
           actions.navigate({ view: "thread", threadId: parentId });
           actions.openChildDrawer(thread.id, parentId);
         }}
-        title={context ? `${thread.title} · ${thread.cwd ?? context}` : undefined}
+        title={context ? `${thread.title} · ${thread.cwd ?? context}` : thread.title}
         className={cn(
           rowBase,
           parentId ? "h-9 ps-4 pe-2.5" : "h-9 px-2.5",

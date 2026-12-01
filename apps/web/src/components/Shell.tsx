@@ -1,9 +1,9 @@
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { CircleAlertIcon, CircleCheckIcon, InfoIcon, PanelLeftIcon, PanelLeftOpenIcon, WifiOffIcon, XIcon } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { type PointerEvent, useEffect, useRef, useState } from "react";
 import { useT } from "~/i18n";
 import { cn, isMac } from "~/lib/utils";
-import { usePrefs } from "~/state/prefs";
+import { SIDEBAR_MIN, SIDEBAR_DEFAULT, SIDEBAR_MAX, clampSidebarWidth, setSidebarWidth, usePrefs } from "~/state/prefs";
 import { actions, useStore } from "~/state/store";
 import { dismiss, toast, useToasts } from "~/state/toast";
 import { CommandPalette } from "./CommandPalette";
@@ -130,6 +130,92 @@ function overlayOpen() {
   return document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]') !== null;
 }
 
+/** Preserve the user's preferred width on smaller windows, without crowding the chat. */
+function sidebarMaxWidth(viewport: number) {
+  return Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, Math.floor(viewport * 0.5), viewport - 480));
+}
+
+function DesktopSidebar({ collapsed }: { collapsed: boolean }) {
+  const t = useT();
+  const saved = usePrefs(s => s.sidebarWidth);
+  const [viewport, setViewport] = useState(window.innerWidth);
+  const [dragWidth, setDragWidth] = useState<number | null>(null);
+  const drag = useRef<{ pointerId: number; x: number; width: number; latest: number } | null>(null);
+  const max = sidebarMaxWidth(viewport);
+  const width = Math.min(dragWidth ?? saved, max);
+  const bound = (value: number) => Math.min(max, clampSidebarWidth(value));
+
+  useEffect(() => {
+    const resize = () => {
+      setViewport(window.innerWidth);
+      if (window.innerWidth < 768) {
+        drag.current = null;
+        setDragWidth(null);
+      }
+    };
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, []);
+  useEffect(() => {
+    if (collapsed) {
+      drag.current = null;
+      setDragWidth(null);
+    }
+  }, [collapsed]);
+
+  const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || drag.current) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    drag.current = { pointerId: event.pointerId, x: event.clientX, width, latest: width };
+    setDragWidth(width);
+  };
+  const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    const start = drag.current;
+    if (!start || start.pointerId !== event.pointerId) return;
+    start.latest = bound(start.width + event.clientX - start.x);
+    setDragWidth(start.latest);
+  };
+  const finish = (event: PointerEvent<HTMLDivElement>, commit: boolean) => {
+    const start = drag.current;
+    if (!start || start.pointerId !== event.pointerId) return;
+    drag.current = null;
+    if (commit) setSidebarWidth(bound(start.width + event.clientX - start.x));
+    setDragWidth(null);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+  };
+
+  return (
+    <aside data-app-sidebar data-collapsed={collapsed || undefined} inert={collapsed}
+      style={{ width: collapsed ? 0 : width }}
+      className={cn("relative hidden h-full shrink-0 overflow-hidden border-sidebar-border bg-sidebar text-sidebar-foreground md:block",
+        collapsed ? "border-r-0" : "border-r",
+        dragWidth === null ? "transition-[width,border-color] duration-200 ease-out" : "select-none")}>
+      <div className="h-full" style={{ width: collapsed ? width : "100%" }}>
+        <SidebarContent />
+      </div>
+      {!collapsed ? <div
+        role="separator" aria-orientation="vertical" aria-label={t("sidebar.resize")}
+        aria-valuemin={SIDEBAR_MIN} aria-valuemax={max} aria-valuenow={width}
+        title={t("sidebar.resize")} tabIndex={0} data-no-drag data-sidebar-resizer
+        onPointerDown={onPointerDown} onPointerMove={onPointerMove}
+        onPointerUp={event => finish(event, true)} onPointerCancel={event => finish(event, false)}
+        onLostPointerCapture={event => finish(event, false)}
+        onDoubleClick={() => setSidebarWidth(SIDEBAR_DEFAULT)}
+        onKeyDown={event => {
+          const next = event.key === "ArrowLeft" ? width - 16 : event.key === "ArrowRight" ? width + 16 :
+            event.key === "Home" ? SIDEBAR_MIN : event.key === "End" ? max : null;
+          if (next === null) return;
+          event.preventDefault();
+          setSidebarWidth(bound(next));
+        }}
+        className={cn("absolute inset-y-0 right-0 z-10 w-1.5 touch-none cursor-col-resize outline-none after:absolute after:inset-y-0 after:right-0 after:w-0.5 after:bg-transparent hover:after:bg-ring/60 focus-visible:after:bg-ring",
+          dragWidth !== null && "after:bg-ring/70")}
+      /> : null}
+    </aside>
+  );
+}
+
 export function Shell() {
   const route = useStore((s) => s.route);
   const collapsed = useSidebarCollapsed();
@@ -216,19 +302,7 @@ export function Shell() {
       ref={shellRef}
       className="relative top-[var(--verre-viewport-top,0px)] flex h-[calc(var(--verre-viewport-height,100dvh)-env(safe-area-inset-top))] min-h-0 w-full"
     >
-      <aside
-        data-app-sidebar
-        data-collapsed={collapsed || undefined}
-        inert={collapsed}
-        className={cn(
-          "hidden h-full shrink-0 overflow-hidden border-sidebar-border bg-sidebar text-sidebar-foreground transition-[width,border-color] duration-200 ease-out md:block",
-          collapsed ? "w-0 border-r-0" : "w-64 border-r",
-        )}
-      >
-        <div className="h-full w-64">
-          <SidebarContent />
-        </div>
-      </aside>
+      <DesktopSidebar collapsed={collapsed} />
       <MobileSidebar />
       <main className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">
         {route.view === "thread" ? (

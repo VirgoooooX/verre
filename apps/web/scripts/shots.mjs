@@ -58,6 +58,28 @@ const shots = [
     {type:"clickSelector",selector:"header [data-header-usage]"},{type:"wait",ms:200},
     {type:"assert",expression:'!!document.querySelector("[data-header-usage][data-popup-open]")'},
   ]]),
+  ["sidebar-resize-desktop", `/t/${MAIN}?theme=light`, desktop, [
+    {type:"assert",expression:'!!document.querySelector("[data-sidebar-resizer]")'},
+    {type:"drag",selector:"[data-sidebar-resizer]",dx:160},
+    {type:"wait",ms:300},
+    {type:"assert",expression:'Math.abs(document.querySelector("[data-app-sidebar]").getBoundingClientRect().width-416)<2'},
+    {type:"assert",expression:'JSON.parse(localStorage.getItem("verre:prefs")).sidebarWidth===416'},
+    {type:"reload"},{type:"wait",ms:1000},
+    {type:"assert",expression:'Math.abs(document.querySelector("[data-app-sidebar]").getBoundingClientRect().width-416)<2'},
+    {type:"drag",selector:"[data-sidebar-resizer]",dx:1000},
+    {type:"wait",ms:300},
+    {type:"assert",expression:'Math.abs(document.querySelector("[data-app-sidebar]").getBoundingClientRect().width-600)<2'},
+    {type:"drag",selector:"[data-sidebar-resizer]",dx:-900},
+    {type:"wait",ms:300},
+    {type:"assert",expression:'Math.abs(document.querySelector("[data-app-sidebar]").getBoundingClientRect().width-200)<2'},
+    {type:"assert",expression:'(()=>{document.querySelector("[data-sidebar-resizer]").dispatchEvent(new MouseEvent("dblclick",{bubbles:true}));return true})()'},
+    {type:"wait",ms:300},
+    {type:"assert",expression:'Math.abs(document.querySelector("[data-app-sidebar]").getBoundingClientRect().width-256)<2'},
+  ]],
+  ["sidebar-resize-mobile", `/t/${MAIN}?theme=light`, phone, [
+    {type:"assert",expression:'document.querySelector("[data-app-sidebar]").getBoundingClientRect().width===0'},
+    {type:"assert",expression:'document.querySelector("[data-sidebar-resizer]").getBoundingClientRect().width===0'},
+  ]],
   ["handoff-v3-unified-picker", `/t/${MAIN}?theme=light`, desktop, [
     {type:"clickSelector",selector:"[data-harness-model-picker]"},{type:"wait",ms:250},
     {type:"assert",expression:'[...document.querySelectorAll("input")].some(e=>e.getAttribute("aria-label")==="Search models")'},
@@ -241,6 +263,19 @@ async function capture(name, path, view, actions = []) {
     await sleep(1200);
     for (const action of actions) {
       if (action.type === "wait") await sleep(action.ms);
+      if(action.type==="drag"){
+        const {result}=await cdp("Runtime.evaluate",{expression:`(()=>{const r=document.querySelector(${JSON.stringify(action.selector)}).getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+Math.min(r.height/2,250)}})()`,returnByValue:true},sessionId);
+        const {x,y}=result.value;
+        await cdp("Input.dispatchMouseEvent",{type:"mousePressed",x,y,button:"left",buttons:1,clickCount:1},sessionId);
+        const end=Math.max(1,Math.min(view.width-1,x+action.dx));
+        for(let i=1;i<=8;i++){await cdp("Input.dispatchMouseEvent",{type:"mouseMoved",x:x+(end-x)*i/8,y,button:"left",buttons:1},sessionId);await sleep(20);}
+        await cdp("Input.dispatchMouseEvent",{type:"mouseReleased",x:end,y,button:"left",buttons:0,clickCount:1},sessionId);
+      }
+      if(action.type==="reload"){
+        const loaded=once("Page.loadEventFired",sessionId);
+        await cdp("Page.reload",{},sessionId);
+        await loaded;
+      }
       if(action.type==="clickSelector"){
         const {result}=await cdp("Runtime.evaluate",{expression:`(()=>{const e=document.querySelector(${JSON.stringify(action.selector)});if(!e||e.disabled)return false;e.click();return true;})()`,returnByValue:true},sessionId);
         if(!result.value)throw new Error("Cannot click "+action.selector);
@@ -270,7 +305,7 @@ async function capture(name, path, view, actions = []) {
     writeFileSync(file, Buffer.from(data, "base64"));
     console.log(`✓ ${name} (${view.width}x${view.height}@${view.scale}x) ${file}`);
   } catch (error) {
-    if (name.startsWith("handoff-v3")) process.exitCode=1;
+    if (name.startsWith("handoff-v3") || name.startsWith("sidebar-resize")) process.exitCode=1;
     console.log(`✗ ${name}: ${error.message}`);
   } finally {
     await cdp("Target.closeTarget", { targetId }).catch(() => undefined);

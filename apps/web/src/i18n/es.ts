@@ -64,6 +64,7 @@ export const es: Record<MessageKey, string> = {
   "sidebar.unhide": "Mostrar proyecto",
   "sidebar.showHidden": "Mostrar proyectos ocultos",
   "sidebar.missing": "Carpeta no encontrada",
+  "sidebar.resize": "Cambiar ancho de la barra lateral (doble clic para restablecer)",
   "sidebar.toggle": "Alternar barra lateral",
   "sidebar.children": "{n} vinculadas",
   "sidebar.archived": "Archivados",

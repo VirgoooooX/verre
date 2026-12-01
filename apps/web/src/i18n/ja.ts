@@ -64,6 +64,7 @@ export const ja: Record<MessageKey, string> = {
   "sidebar.unhide": "プロジェクトを表示",
   "sidebar.showHidden": "非表示プロジェクトを表示",
   "sidebar.missing": "フォルダーが見つかりません",
+  "sidebar.resize": "サイドバーの幅を調整（ダブルクリックでリセット）",
   "sidebar.toggle": "サイドバーを切り替え",
   "sidebar.children": "リンク済み {n} 件",
   "sidebar.archived": "アーカイブ済み",

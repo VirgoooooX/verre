@@ -64,6 +64,7 @@ export const de: Record<MessageKey, string> = {
   "sidebar.unhide": "Projekt einblenden",
   "sidebar.showHidden": "Ausgeblendete Projekte zeigen",
   "sidebar.missing": "Ordner nicht gefunden",
+  "sidebar.resize": "Seitenleiste anpassen (Doppelklick zum Zurücksetzen)",
   "sidebar.toggle": "Seitenleiste umschalten",
   "sidebar.children": "{n} verknüpft",
   "sidebar.archived": "Archiviert",

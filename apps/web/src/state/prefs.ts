@@ -112,6 +112,7 @@ export interface PrefsData {
   /** Projects active within this many days stay in the main list; 0 keeps all of them. */
   sidebarActivityDays?: number;
   sidebarCollapsed?: boolean;
+  sidebarWidth?: number;
   /** `verre` limits the sidebar to threads started in Verre; search still covers everything. */
   sidebarScope?: SidebarScope;
   /** Which of Projects and Quick chats comes first in the sidebar. */
@@ -234,6 +235,22 @@ function pick<T extends string>(value: string | undefined, allowed: readonly T[]
   return allowed.includes(chosen as T) ? (chosen as T) : fallback;
 }
 
+export const SIDEBAR_MIN = 200;
+export const SIDEBAR_DEFAULT = 256;
+export const SIDEBAR_MAX = 600;
+
+export function clampSidebarWidth(width: unknown) {
+  return typeof width === "number" && Number.isFinite(width)
+    ? Math.round(Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, width)))
+    : SIDEBAR_DEFAULT;
+}
+
+export function setSidebarWidth(width: number) {
+  const sidebarWidth = clampSidebarWidth(width);
+  savePrefs({ sidebarWidth }, true);
+  usePrefs.setState({ sidebarWidth });
+}
+
 export const DRAWER_MIN = 340;
 export const DRAWER_MAX = 960;
 
@@ -256,6 +273,7 @@ interface UiPrefs {
   sidebarActivityDays: number;
   hideDisabledAgentHistory: boolean;
   sidebarCollapsed: boolean;
+  sidebarWidth: number;
   sidebarScope: SidebarScope;
   sidebarOrder: SidebarOrder;
   sidebarGroupsOpen: Record<string, boolean>;
@@ -289,6 +307,7 @@ function derived(prefs: PrefsData): UiPrefs {
     sidebarActivityDays: activityDays(prefs.sidebarActivityDays),
     hideDisabledAgentHistory: prefs.hideDisabledAgentHistory ?? true,
     sidebarCollapsed: prefs.sidebarCollapsed ?? false,
+    sidebarWidth: clampSidebarWidth(prefs.sidebarWidth),
     sidebarScope: prefs.sidebarScope === "verre" ? "verre" : "all",
     sidebarOrder: prefs.sidebarOrder === "quickChats" ? "quickChats" : "projects",
     sidebarGroupsOpen: prefs.sidebarGroupsOpen && typeof prefs.sidebarGroupsOpen === "object" ? prefs.sidebarGroupsOpen : {},

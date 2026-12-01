@@ -64,6 +64,7 @@ export const zh: Record<MessageKey, string> = {
   "sidebar.unhide": "显示项目",
   "sidebar.showHidden": "显示隐藏的项目",
   "sidebar.missing": "文件夹不存在",
+  "sidebar.resize": "拖动调整侧边栏宽度，双击恢复默认",
   "sidebar.toggle": "切换侧边栏",
   "sidebar.children": "{n} 个关联",
   "sidebar.archived": "已归档",

@@ -64,6 +64,7 @@ export const ko: Record<MessageKey, string> = {
   "sidebar.unhide": "프로젝트 표시",
   "sidebar.showHidden": "숨긴 프로젝트 표시",
   "sidebar.missing": "폴더를 찾을 수 없음",
+  "sidebar.resize": "사이드바 너비 조절 (더블 클릭으로 초기화)",
   "sidebar.toggle": "사이드바 전환",
   "sidebar.children": "연결됨 {n}개",
   "sidebar.archived": "보관됨",
