@@ -735,7 +735,7 @@ impl Core {
                         }
                         Some(AgentOptionsResult {
                             options: value.options.clone(),
-                            commands: Vec::new(),
+                            commands: value.commands.clone(),
                             needs_session: false,
                         })
                     })

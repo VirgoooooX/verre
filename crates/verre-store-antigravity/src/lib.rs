@@ -230,6 +230,7 @@ struct FileFacts {
     updated_at: Option<i64>,
     workspace: Option<PathBuf>,
     first_input: Option<String>,
+    empty_steps: bool,
 }
 
 fn read_file_facts(path: &Path, needs_activity: bool) -> rusqlite::Result<FileFacts> {
@@ -255,6 +256,12 @@ fn read_file_facts(path: &Path, needs_activity: bool) -> rusqlite::Result<FileFa
         }
     }
     if has_table(&conn, "steps")? {
+        // A successful read of an empty steps table is positive evidence, not
+        // an inference from an absent title or a temporarily unreadable file.
+        facts.empty_steps =
+            !conn.query_row("SELECT EXISTS(SELECT 1 FROM steps LIMIT 1)", [], |r| {
+                r.get::<_, bool>(0)
+            })?;
         if needs_activity {
             let mut stmt =
                 conn.prepare("SELECT step_payload FROM steps WHERE step_payload IS NOT NULL")?;
@@ -434,7 +441,8 @@ impl Store {
             let needs_facts = summary.is_none_or(|s| {
                 s.workspace.is_none()
                     || s.created_at.is_none()
-                    || (s.title.is_empty() && s.role.is_none())
+                    || ((s.title.trim().is_empty() || s.title == "Untitled conversation")
+                        && s.role.is_none())
             });
             // The desktop summary may lag behind committed conversation steps. Use the
             // database and WAL timestamps as an inexpensive freshness hint.
@@ -481,6 +489,12 @@ impl Store {
                         .to_string_lossy()
                         .into_owned()
                 });
+            let empty_draft = self.kind == StoreKind::Cli
+                && facts.empty_steps
+                && s.parent.is_none()
+                && s.role.is_none()
+                && preview.is_none()
+                && (s.title.trim().is_empty() || s.title == "Untitled conversation");
             let origin = match mode {
                 Some(CliMode::Print) => format!("{base} print"),
                 Some(CliMode::Acp) => format!("{base} acp"),
@@ -496,11 +510,15 @@ impl Store {
                 created_at,
                 updated_at: native_activity.or(file_time).unwrap_or(0),
                 source,
-                origin: Some(origin),
+                origin: Some(if empty_draft {
+                    "antigravity empty preparation".into()
+                } else {
+                    origin
+                }),
                 model: None,
                 resumable: false,
                 parent_native_id: s.parent.clone(),
-                internal: false,
+                internal: empty_draft,
             };
             out.push((record.classify("antigravity"), native_activity));
         }

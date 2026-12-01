@@ -248,7 +248,25 @@ impl Core {
             }
         };
         let mut entries = HashMap::new();
+        let mut empty_preparations = HashSet::new();
         for record in list {
+            if id == "antigravity"
+                && record.origin.as_deref() == Some("antigravity empty preparation")
+            {
+                let thread_id = format!("{id}:{}", record.native_id);
+                let linked = self.home.read_state(|s| {
+                    s.handoff_groups
+                        .values()
+                        .any(|ids| ids.contains(&thread_id))
+                });
+                if !linked
+                    && !self.created_here(&thread_id)
+                    && self.sessions.get(&thread_id).is_none_or(|t| !t.is_live())
+                {
+                    empty_preparations.insert(thread_id);
+                    continue;
+                }
+            }
             if id == "deepseek"
                 && record.title == record.native_id
                 && !inventory.files.contains_key(&record.native_id)
@@ -278,6 +296,10 @@ impl Core {
         let mut pending = Vec::new();
         for (native_id, file) in inventory.files {
             let thread_id = format!("{id}:{native_id}");
+            if empty_preparations.contains(&thread_id) {
+                known.remove(&thread_id);
+                continue;
+            }
             let fallback = if id == "deepseek" {
                 let fallback = entries.remove(&thread_id);
                 if known
@@ -387,6 +409,14 @@ impl Core {
             } else {
                 scanned += 1;
             }
+        }
+        // Remove only the app index rows; never touch the native ACP databases.
+        if !empty_preparations.is_empty() {
+            let store = self.store.clone();
+            let removed =
+                blocking(move || store.remove(empty_preparations.into_iter().collect())).await?;
+            changes.upserted.extend(removed.upserted);
+            changes.removed.extend(removed.removed);
         }
         if authoritative && !known.is_empty() {
             let store = self.store.clone();

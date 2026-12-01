@@ -550,14 +550,17 @@ function ThreadComposer({ root, activeThread, group, onGroup }: {
   const queued = (group?.members ?? [summary.id]).some((id) => !!open[id]?.queue.length);
   const eligible = agents.filter((a) => a.id === active?.agentId || (a.installed && !a.error && settings?.agents[a.id]?.enabled !== false));
   const requestSeq = useRef(0);
+  const lastOptionAttempt=useRef(0);
   useEffect(() => {
     const seq = ++requestSeq.current;
+    const explicit=optionAttempt!==lastOptionAttempt.current;
+    lastOptionAttempt.current=optionAttempt;
     setOverrides({}); setLoaded([]); setLoadedCommands([]); setOptionError(""); setLoading(false); setSignIn(false);
     if (!agent || agent.auth.state === "required" || !summary.cwd) return;
     // Existing session commands arrive through native event updates. Discover missing catalogs.
     if (!switching && !optionAttempt && activeThread?.commands.length && activeThread?.options.length) return;
     setLoading(true);
-    client().request("agents.options", { agentId, cwd: summary.cwd, prepare: switching || optionAttempt > 0 })
+    client().request("agents.options", { agentId, cwd: summary.cwd, prepare: agentId==="antigravity" ? explicit : switching || explicit })
       .then((result) => {
         if (requestSeq.current !== seq) return;
         setLoaded(result.options); setLoadedCommands(result.commands);

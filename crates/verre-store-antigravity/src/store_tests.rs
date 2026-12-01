@@ -895,3 +895,32 @@ fn committed_steps_newer_than_summary_advance_activity() {
     );
     assert!(format!("{:?}", store.read("aaaa-1").unwrap().items).contains("newer request"));
 }
+
+#[test]
+fn empty_cli_preparation_is_not_a_user_conversation_and_can_become_one() {
+    let tmp = TempDir::new("empty-preparation");
+    let root = tmp.0.join("antigravity-cli");
+    fs::create_dir_all(root.join("conversations")).unwrap();
+    let path = root.join("conversations/aaaa-1.db");
+    drop(create_conversation(&path, None, &[]));
+    let store = Store::open(&root);
+    let before = snapshot(&tmp.0);
+    let record = store.list().unwrap().remove(0);
+    assert!(record.internal);
+    assert_eq!(
+        record.origin.as_deref(),
+        Some("antigravity empty preparation")
+    );
+    assert_eq!(snapshot(&tmp.0), before);
+    let c = Connection::open(&path).unwrap();
+    let (_, kind, status, payload, _) = user_step(0, "real user message");
+    c.execute(
+        "INSERT INTO steps(idx,step_type,status,step_payload) VALUES (0,?1,?2,?3)",
+        params![kind, status, payload],
+    )
+    .unwrap();
+    drop(c);
+    let record = store.list().unwrap().remove(0);
+    assert!(!record.internal);
+    assert_eq!(record.title, "real user message");
+}
