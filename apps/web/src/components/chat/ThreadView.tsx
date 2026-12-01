@@ -42,6 +42,7 @@ import { Badge, Spinner } from "../ui/primitives";
 import { useHeaderChromeClass, useWindowDragProps } from "../WindowChrome";
 import { RpcFailure } from "~/api/protocol";
 import { Composer } from "./Composer";
+import { HeaderUsage } from "./HeaderUsage";
 import { RequestItem } from "./Items";
 import { SignInCard } from "./NewThread";
 import { prepare } from "./OptionPicker";
@@ -59,6 +60,7 @@ export function ThreadView({ threadId }: { threadId: string }) {
   const [attempt, setAttempt] = useState(0);
   const [group, setGroup] = useState<HandoffGroup | null>(null);
   const [groupError, setGroupError] = useState("");
+  const [choice,setChoice]=useState<string|null>(null);
   const persistedGroup = useStore(s=>s.handoffGroups[threadId]);
   useEffect(()=>{if(persistedGroup)setGroup(persistedGroup);},[persistedGroup]);
   const activeId = group?.active ?? threadId;
@@ -104,7 +106,7 @@ export function ThreadView({ threadId }: { threadId: string }) {
   return (
     <div className="flex min-h-0 min-w-0 flex-1">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {summary ? <ThreadHeader thread={activeThread ?? thread} threadId={threadId} activeId={activeId} /> : <BareHeader />}
+        {summary ? <ThreadHeader thread={activeThread ?? thread} threadId={threadId} activeId={activeId} selectedAgentId={choice} /> : <BareHeader />}
         {failure && !thread ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 px-(--workspace-gutter) text-sm text-muted-foreground">
             {needsAuth(failure) && agent ? (
@@ -127,7 +129,7 @@ export function ThreadView({ threadId }: { threadId: string }) {
                 <>
                   {activeThread ? <DockedRequests thread={activeThread} /> : null}
                   {groupError ? <div className="mx-auto mb-2 flex max-w-(--chat-content-max-width) gap-2 text-xs text-destructive">{groupError}<Button size="xs" variant="outline" onClick={() => setAttempt((n) => n + 1)}>Retry</Button></div> : null}
-                  <ThreadComposer root={thread} activeThread={activeThread} group={group} onGroup={setGroup} />
+                  <ThreadComposer root={thread} activeThread={activeThread} group={group} onGroup={setGroup} choice={choice} setChoice={setChoice} />
                 </>
               ) : null}
             </div>
@@ -337,11 +339,12 @@ function OpenMenu({ cwd }: { cwd: string }) {
   );
 }
 
-function ThreadHeader({ thread, threadId, activeId }: { thread: OpenThread | undefined; threadId: string; activeId:string }) {
+function ThreadHeader({ thread, threadId, activeId,selectedAgentId }: { thread: OpenThread | undefined; threadId: string; activeId:string; selectedAgentId:string|null }) {
   const t = useT();
   const summary = useStore((s) => s.threads[threadId] ?? s.open[threadId]?.summary)!;
   const active=useStore(s=>s.threads[activeId]??s.open[activeId]?.summary)??summary;
   const agent = useStore((s) => s.agents.find((a) => a.id === active.agentId));
+  const usageAgent=useStore(s=>s.agents.find(a=>a.id===(selectedAgentId??active.agentId)));
   const home = useStore((s) => s.app?.homeDir);
   const dataDir = useStore((s) => s.app?.dataDir);
   const parent = useStore((s) => (summary.parent ? s.threads[summary.parent.threadId] : undefined));
@@ -442,6 +445,7 @@ function ThreadHeader({ thread, threadId, activeId }: { thread: OpenThread | und
           </Tip>
         ) : null}
         {summary.archived ? <Badge variant="secondary">{t("sidebar.archived")}</Badge> : null}
+        <HeaderUsage agent={usageAgent} usage={(!selectedAgentId||selectedAgentId===active.agentId)&&active.resumable&&thread?.summary.id===activeId?thread.usage:null}/>
         <SubSessionsPill summary={summary} />
         <ChangesPill threadId={threadId} cwd={cwd} />
         {local && cwd ? <OpenMenu cwd={cwd} /> : null}
@@ -513,9 +517,10 @@ function ThreadHeader({ thread, threadId, activeId }: { thread: OpenThread | und
   );
 }
 
-function ThreadComposer({ root, activeThread, group, onGroup }: {
+function ThreadComposer({ root, activeThread, group, onGroup, choice, setChoice }: {
   root: OpenThread; activeThread: OpenThread | undefined; group: HandoffGroup | null;
   onGroup: (group: HandoffGroup) => void;
+  choice:string|null; setChoice:(id:string|null)=>void;
 }) {
   const t = useT();
   const summary = root.summary;
@@ -525,7 +530,6 @@ function ThreadComposer({ root, activeThread, group, onGroup }: {
   const settings = useStore((s) => s.settings);
   const open = useStore((s) => s.open);
   const summaries = useStore((s) => s.threads);
-  const [choice, setChoice] = useState<string | null>(null);
   const agentId = choice ?? active?.agentId ?? summary.agentId;
   const agent = agents.find((a) => a.id === agentId);
   const priorTargetId = [...(group?.members ?? [summary.id])].reverse().find(id=>id.startsWith(agentId+":"));
@@ -634,13 +638,12 @@ function ThreadComposer({ root, activeThread, group, onGroup }: {
       readOnly={readOnly}
       sendBlocked={blocked}
       placeholder={readOnly?t("composer.readOnly"):t("composer.placeholder",{agent:agent?.name??agentId})}
-      usage={switching?null:activeThread?.usage}
       agent={agent}
       leading={<>
-        {loading?<Spinner className="size-3.5"/>:null}
         {!loading && (!commands.length || optionError)?<Button size="xs" variant="ghost-muted" title={optionError||"Discover native commands and skills"} onClick={()=>setOptionAttempt(n=>n+1)}>Load /</Button>:null}
       </>}
-      below={switching?<span className="text-xs text-muted-foreground">{optionError || (replacingReadonly ? "Continue here with a new native session (original history is read-only)" : "Next message switches harness in this conversation")}</span>:null}
+      switchHint={switching?(replacingReadonly?"Continue here with a new native session; original history is read-only.":(agents.find(a=>a.id===active?.agentId)?.name??active?.agentId??summary.agentId)+" → "+(agent?.name??agentId)+" · Next message transfers context in this conversation."):undefined}
+      pickerError={optionError||undefined}
       autoFocus
     />
   </>;

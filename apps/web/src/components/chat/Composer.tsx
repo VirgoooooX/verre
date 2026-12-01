@@ -1,19 +1,17 @@
-import { CheckIcon, ChevronDownIcon, SearchIcon, AlertTriangleIcon, FileIcon, ImagePlusIcon, PlusIcon, SlashIcon, SlidersHorizontalIcon, XIcon } from "lucide-react";
+import { ArrowRightLeftIcon, CheckIcon, ChevronDownIcon, SearchIcon, AlertTriangleIcon, FileIcon, ImagePlusIcon, PlusIcon, SlashIcon, SlidersHorizontalIcon, XIcon } from "lucide-react";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { client } from "~/api/client";
-import type { AgentInfo, ConfigOption, ContentBlock, QueuedMessage, SlashCommand, ThreadUsage } from "~/api/types";
+import type { AgentInfo, ConfigOption, ContentBlock, QueuedMessage, SlashCommand } from "~/api/types";
 import { useT } from "~/i18n";
-import { basename, formatTokens } from "~/lib/format";
+import { basename } from "~/lib/format";
 import { getDesktopChrome, listenFileDrops, pickSystemFiles } from "~/lib/desktopChrome";
 import { cn } from "~/lib/utils";
-import { usePrefs } from "~/state/prefs";
 import { type DraftAttachment, actions, emptyDraft, nextAttachmentId, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { Menu, MenuItem, MenuItemHint, MenuPopup, MenuTrigger, Popover, PopoverPopup, PopoverTrigger, Tip } from "../ui/overlay";
 import { Spinner } from "../ui/primitives";
 import { AgentIcon } from "../AgentIcon";
 import { OptionPicker, composerControlClass, isDangerChoice } from "./OptionPicker";
-import { RateLimitBadge, type UsageTone, rateLimitSource, usageChipClass, usageValueClass } from "./RateLimits";
 import { VoiceButton } from "./VoiceButton";
 
 type Trigger = { kind: "mention" | "command"; query: string; start: number; end: number };
@@ -106,9 +104,8 @@ export interface ComposerProps {
   sendBlocked?: string | null;
   placeholder: string;
   leading?: ReactNode;
-  below?: ReactNode;
-  usage?: ThreadUsage | null;
-  /** Supplies the stored rate-limit snapshot and routing provider when the thread has no live data. */
+  switchHint?: string;
+  pickerError?: string;
   agent?: AgentInfo | null;
   autoFocus?: boolean;
 }
@@ -408,13 +405,6 @@ export function Composer(props: ComposerProps) {
   const model=props.options.find(o=>o.category==="model");
   const dangerOverflow=extra.some(o=>o.choices.some(c=>c.value===o.currentValue&&isDangerChoice(o,c)));
   const showStop = !!props.running && !!props.onStop;
-  const contextUsed = props.usage?.lastTurn?.contextUsed ?? props.usage?.lastTurn?.input ?? null;
-  const contextWindow = props.usage?.lastTurn?.contextWindow ?? props.usage?.total?.contextWindow ?? null;
-  const showContext = usePrefs((s) => s.composerShowContext);
-  const showLimits = usePrefs((s) => s.composerShowLimits);
-  const limits = useMemo(() => rateLimitSource(props.usage, props.agent), [props.usage, props.agent]);
-  const contextVisible = showContext && !!contextUsed && contextUsed > 0 && !!contextWindow && contextWindow > 0;
-  const limitsVisible = showLimits && limits.limits.length > 0;
   const canMention = Boolean(props.cwd) && !props.readOnly;
   const canCommand = !props.readOnly;
 
@@ -664,7 +654,10 @@ export function Composer(props: ComposerProps) {
               </MenuPopup>
             </Menu>
             {props.pickerAgents ? <Popover open={modelMenu} onOpenChange={value=>{setModelMenu(value);if(!value)setModelSearch("");}}>
-              <PopoverTrigger aria-label="Harness and model" data-harness-model-picker disabled={props.pickerDisabled||props.readOnly} className={cn(composerControlClass,"min-w-0 shrink max-w-64")}>
+              <PopoverTrigger aria-label="Harness and model" data-harness-model-picker data-handoff-pending={props.switchingHarness||undefined}
+                title={props.pickerError||props.switchHint||props.agentName}
+                disabled={props.pickerDisabled||props.readOnly} className={cn(composerControlClass,"min-w-0 shrink max-w-64",props.switchingHarness&&"bg-success/10 text-success-foreground ring-1 ring-inset ring-success/25")}>
+                {props.pickerLoading?<Spinner className="size-3.5 shrink-0"/>:props.switchingHarness?<ArrowRightLeftIcon className="size-3.5 shrink-0"/>:null}
                 {props.agent ? <AgentIcon agentId={props.agent.id} className="size-4 shrink-0"/>:null}
                 <span className="min-w-0 truncate">{model?.choices.find(c=>c.value===model.currentValue)?.name??props.agentName??"Select model"}</span>
                 <ChevronDownIcon className="size-3 shrink-0 opacity-70"/>
@@ -678,6 +671,7 @@ export function Composer(props: ComposerProps) {
                     <div className="flex items-center gap-2 border-b px-3 py-2"><SearchIcon className="size-4 shrink-0 text-muted-foreground"/><input aria-label="Search models" value={modelSearch} onChange={e=>setModelSearch(e.target.value)} placeholder="Search models..." className="min-w-0 flex-1 bg-transparent text-sm outline-none"/></div>
                     <div className="min-h-0 flex-1 overflow-y-auto p-1">
                       <div className="px-2 py-1 text-xs font-medium text-muted-foreground">{props.agentName}</div>
+                      {props.switchHint||props.pickerError?<div className={cn("mx-1 mb-1 rounded-md px-2 py-1.5 text-xs",props.pickerError?"bg-warning/10 text-warning-foreground":"bg-success/10 text-success-foreground")} role="status">{props.pickerError||props.switchHint}</div>:null}
                       {props.pickerLoading?<div className="flex items-center gap-2 px-2 py-3 text-xs text-muted-foreground"><Spinner className="size-4"/>Loading models...</div>:model?.choices.length?model.choices.filter(c=>(c.name+" "+c.value).toLowerCase().includes(modelSearch.toLowerCase())).map(c=><button type="button" key={c.value} onClick={()=>{props.onOptionChange(model.id,c.value);setModelMenu(false);}} className={cn("flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-sm hover:bg-accent",c.value===model.currentValue&&"bg-accent")}><span className="min-w-0 flex-1 truncate" title={c.name}>{c.name}</span>{c.value===model.currentValue?<CheckIcon className="size-4 shrink-0"/>:null}</button>):<div className="px-2 py-2 text-xs text-muted-foreground"><p>No model options reported.</p><button type="button" className="mt-2 underline" onClick={()=>props.onDiscoverCommands?.()}>Load native options</button><button type="button" className="mt-2 ml-3 underline" onClick={()=>setModelMenu(false)}>Use current harness</button></div>}
                     </div>
                   </div>
@@ -766,17 +760,6 @@ export function Composer(props: ComposerProps) {
           </div>
         </div>
       </div>
-      {props.below || contextVisible || limitsVisible ? (
-        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1 pt-1.5 text-muted-foreground">
-          <div className="flex min-w-0 items-center gap-1">{props.below}</div>
-          {contextVisible || limitsVisible ? (
-            <div className="ms-auto flex min-w-0 items-center gap-0.5">
-              {contextVisible ? <ContextMeter used={contextUsed!} window={contextWindow!} /> : null}
-              {limitsVisible ? <RateLimitBadge source={limits} /> : null}
-            </div>
-          ) : null}
-        </div>
-      ) : null}
     </div>
   );
 }
@@ -786,45 +769,3 @@ const stopIcon = (
     <rect x="2" y="2" width="8" height="8" rx="1.5" />
   </svg>
 );
-
-function ContextMeter({ used, window }: { used: number; window: number }) {
-  const t = useT();
-  const ratio = Math.min(1, used / window);
-  const percent = Math.round(ratio * 100);
-  const tone: UsageTone = percent >= 90 ? "error" : percent >= 80 ? "warning" : null;
-  const radius = 6;
-  const circumference = 2 * Math.PI * radius;
-  const summary = t("composer.contextUsed", { n: percent });
-  const details = (
-    <div className="flex flex-col gap-0.5">
-      <span className="text-foreground">{summary}</span>
-      <span className="text-muted-foreground tabular-nums">
-        {t("composer.contextTokens", { used: formatTokens(used), window: formatTokens(window) })}
-      </span>
-    </div>
-  );
-  return (
-    <Tip label={details}>
-      <span role="img" tabIndex={0} aria-label={summary} className={usageChipClass}>
-        <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden className="shrink-0 -rotate-90">
-          <circle cx="8" cy="8" r={radius} fill="none" strokeWidth="2.25" className="stroke-muted-foreground/30 dark:stroke-muted-foreground/20" />
-          {ratio > 0 ? (
-            <circle
-              cx="8"
-              cy="8"
-              r={radius}
-              fill="none"
-              strokeWidth="2.25"
-              strokeLinecap="round"
-              strokeDasharray={circumference}
-              strokeDashoffset={circumference * (1 - ratio)}
-              className={tone === "error" ? "stroke-error" : tone === "warning" ? "stroke-warning" : "stroke-muted-foreground"}
-            />
-          ) : null}
-        </svg>
-        <span className="text-muted-foreground">{t("composer.contextShort")}</span>
-        <span className={usageValueClass(tone)}>{percent}%</span>
-      </span>
-    </Tip>
-  );
-}

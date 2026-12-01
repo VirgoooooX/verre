@@ -11,12 +11,12 @@ import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
 import { SignInMethods } from "../SignIn";
 import { FolderBrowser } from "../FolderBrowser";
-import { MobileSidebarButton, useSidebarCollapsed } from "../Shell";
+import { MobileSidebarButton } from "../Shell";
 import { isQuickChatPath, isScratchOrTempPath } from "../sidebar/Sidebar";
 import { Menu, MenuGroupLabel, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "../ui/overlay";
-import { Spinner } from "../ui/primitives";
-import { useHeaderChromeClass, useIntegratedTitleBar, useWindowDragProps } from "../WindowChrome";
+import { useHeaderChromeClass, useWindowDragProps } from "../WindowChrome";
 import { Composer } from "./Composer";
+import { HeaderUsage } from "./HeaderUsage";
 import { ProjectPicker } from "./ProjectPicker";
 import { composerControlClass } from "./OptionPicker";
 
@@ -302,8 +302,6 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
       : loadingOptions || optionsReadyFor !== optionContext ? t("common.loading")
         : missingModel ? t("composer.modelUnavailable") : null;
   const agentName = agent?.name ?? "";
-  const sidebarCollapsed = useSidebarCollapsed();
-  const integratedTitleBar = useIntegratedTitleBar();
   const drag = useWindowDragProps();
   const chromeClass = useHeaderChromeClass("main-full");
 
@@ -311,9 +309,14 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <header
         {...drag}
-        className={cn("flex h-(--workspace-topbar-height) shrink-0 items-center gap-2 px-(--workspace-gutter)", !sidebarCollapsed && !integratedTitleBar && "md:hidden", chromeClass)}
+        className={cn("flex h-(--workspace-topbar-height) shrink-0 items-center gap-2 px-(--workspace-gutter)", chromeClass)}
       >
         <MobileSidebarButton />
+        <div data-no-drag className="flex min-w-0 flex-1 items-center gap-1">
+          <ProjectPicker projects={visibleProjects} value={effectiveCwd} home={home} onChange={setCwd} onAddFolder={()=>setBrowsing(true)}/>
+          {effectiveCwd && worktrees?.isRepo && worktrees.worktrees.length>1?<WorktreePicker result={worktrees} cwd={effectiveCwd} home={home} onChange={setCwd}/>:null}
+        </div>
+        <HeaderUsage agent={agent}/>
       </header>
       <div className="flex min-h-0 flex-1 flex-col justify-center overflow-y-auto px-(--workspace-gutter) pb-[calc(1rem+env(safe-area-inset-bottom))] max-sm:justify-end">
         <div className="mx-auto mb-6 w-full max-w-(--chat-content-max-width) text-center max-sm:mb-4 max-sm:text-left">
@@ -350,7 +353,6 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
           autoFocus
           leading={
             <>
-              {loadingOptions ? <Spinner className="mx-1.5 size-3.5 text-muted-foreground" /> : null}
               {needsSession && !loadingOptions && agent ? (
                 <button
                   type="button"
@@ -373,14 +375,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
               ) : null}
             </>
           }
-          below={
-            <div className="flex min-w-0 items-center gap-1">
-              <ProjectPicker projects={visibleProjects} value={effectiveCwd} home={home} onChange={setCwd} onAddFolder={() => setBrowsing(true)} />
-              {effectiveCwd && worktrees?.isRepo && worktrees.worktrees.length > 1 ? (
-                <WorktreePicker result={worktrees} cwd={effectiveCwd} home={home} onChange={setCwd} />
-              ) : null}
-            </div>
-          }
+
         />
       </div>
       <FolderBrowser open={browsing} onOpenChange={setBrowsing} onChoose={(path) => void chooseProject(path)} />
