@@ -47,6 +47,7 @@ interface FileTarget {
 }
 
 const WINDOWS_ABSOLUTE = /^[A-Za-z]:[\\/]/;
+const WINDOWS_LINK_ROOT = /^\/(?=[A-Za-z]:[\\/])/;
 const UNC_PATH = /^\\\\[^\\/\s]+[\\/]/;
 const HOME_PATH = /^~[\\/]./;
 const LINE_SUFFIX = /(?:#L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?|:(\d+)(?::\d+)?(?:-\d+)?)$/;
@@ -133,7 +134,7 @@ function linkPath(href: string, hasCwd: boolean): FileTarget | null {
     return target.path ? target : null;
   }
   if (/^[a-z][a-z0-9+.-]*:/i.test(raw) && !WINDOWS_ABSOLUTE.test(raw)) return null;
-  const target = splitLine(safeDecode(raw));
+  const target = splitLine(safeDecode(raw).replace(WINDOWS_LINK_ROOT, ""));
   if (isAbsolutePath(target.path)) return target.path.length > 1 ? target : null;
   if (!hasCwd) return null;
   const segments = target.path.replace(/^\.{1,2}[\\/]/, "").split(/[\\/]/);

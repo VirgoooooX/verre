@@ -2,6 +2,54 @@ const KEY = "verre:session";
 const REMOTE_KEY = "verre:remote-session";
 let memory: string | null = null;
 
+type AndroidPairingStorage = Pick<EventTarget, "addEventListener" | "removeEventListener"> & {
+  postMessage: (message: string) => void;
+};
+let storageRequestId = 0;
+
+function androidStorage(): AndroidPairingStorage | undefined {
+  return location.protocol === "http:"
+    ? (window as Window & { verreAndroidSession?: AndroidPairingStorage }).verreAndroidSession
+    : undefined;
+}
+
+export function hasAndroidPairingStorage() {
+  return !!androidStorage();
+}
+
+function androidSession(storage: AndroidPairingStorage, action: "load" | "save" | "forget", session?: string) {
+  return new Promise<string | null>((resolve, reject) => {
+    const id = ++storageRequestId;
+    const cleanup = () => {
+      storage.removeEventListener("message", receive);
+      window.clearTimeout(timer);
+    };
+    const receive = (event: Event) => {
+      const result = JSON.parse((event as MessageEvent<string>).data) as { id?: number; ok?: boolean; session?: string };
+      if (result.id !== id) return;
+      cleanup();
+      if (result.ok) resolve(result.session ?? null);
+      else reject(new Error("Android pairing storage failed"));
+    };
+    const timer = window.setTimeout(() => {
+      cleanup();
+      reject(new Error("Android pairing storage did not respond"));
+    }, 2500);
+    storage.addEventListener("message", receive);
+    try {
+      storage.postMessage(JSON.stringify({ id, action, session }));
+    } catch (error) {
+      cleanup();
+      reject(error);
+    }
+  });
+}
+
+export async function restoreAndroidSession() {
+  const storage = androidStorage();
+  if (storage) memory = await androidSession(storage, "load").catch(() => null);
+}
+
 export function newPairingSession(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(48));
   const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -34,8 +82,14 @@ function readSession(storage: "sessionStorage" | "localStorage", key: string) {
   }
 }
 
-export function setSession(session: string, rememberRemote: boolean) {
+export async function setSession(session: string, rememberRemote: boolean, remote: boolean) {
+  const storage = remote ? androidStorage() : undefined;
+  if (storage) await androidSession(storage, rememberRemote ? "save" : "forget", rememberRemote ? session : undefined);
   memory = session;
+  if (storage && rememberRemote) {
+    try { sessionStorage.removeItem(KEY); } catch { /* The session is stored by Android. */ }
+    return;
+  }
   if (rememberRemote && location.protocol === "https:") {
     try {
       localStorage.setItem(REMOTE_KEY, session);
@@ -52,11 +106,15 @@ export function setSession(session: string, rememberRemote: boolean) {
   }
 }
 
-export function clearSession(session: string | null) {
+export async function clearSession(session: string | null) {
   if (!session) return;
   if (memory === session) memory = null;
   removeMatchingSession("sessionStorage", KEY, session);
   if (location.protocol === "https:") removeMatchingSession("localStorage", REMOTE_KEY, session);
+  const storage = androidStorage();
+  if (storage && pairedDraftStorageKey(session)) {
+    await androidSession(storage, "forget", session).catch(() => undefined);
+  }
   const draftsKey = pairedDraftStorageKey(session);
   if (draftsKey) {
     try {

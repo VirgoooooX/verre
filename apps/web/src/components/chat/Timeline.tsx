@@ -306,6 +306,21 @@ function WorkGroup({ items, live, threadId }: { items: Item[]; live: boolean; th
   );
 }
 
+export function TimelineActivity({ items, threadId, running }: { items: Item[]; threadId: string; running: boolean }) {
+  const segments = segment(items, running);
+  return segments.map((entry, index) => (
+    entry.kind === "group" ? (
+      <div key={`group:${entry.id}`} className={spacing(segments[index - 1], entry)}>
+        <WorkGroup items={entry.items} live={entry.live} threadId={threadId} />
+      </div>
+    ) : (
+      <div key={entry.item.id} data-item-id={entry.item.id} className={spacing(segments[index - 1], entry)}>
+        <ItemView item={entry.item} threadId={threadId} />
+      </div>
+    )
+  ));
+}
+
 function WorkingRow({ threadId, turnKey, seedTs }: { threadId: string; turnKey: string; seedTs: number | null }) {
   const t = useT();
   const remote = useStore((s) => !!s.app?.remoteClient);

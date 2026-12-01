@@ -4,7 +4,10 @@ use std::{
     io,
     net::{Ipv4Addr, SocketAddr},
     path::{Component, Path, PathBuf},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::Duration,
 };
 
@@ -24,6 +27,7 @@ use serde_json::json;
 use tokio::{
     net::TcpListener,
     sync::{broadcast, watch},
+    task::JoinHandle,
 };
 use verre_agent_api::Result;
 use verre_proto::rpc::{ErrorCode, HelloParams, RpcRequest, RpcResponse};
@@ -43,7 +47,6 @@ const HEARTBEAT_TIMEOUT_CLOSE_CODE: u16 = 4000;
 
 pub struct Server {
     listener: TcpListener,
-    lan_listener: Option<TcpListener>,
     state: Arc<HttpState>,
     stop: watch::Sender<bool>,
 }
@@ -52,7 +55,6 @@ struct HttpState {
     core: Arc<Core>,
     auth: auth::Auth,
     address: SocketAddr,
-    lan_authority: Option<Authority>,
     web_dir: Option<PathBuf>,
     stopping: watch::Receiver<bool>,
     starts: rpc::StartReceipts,
@@ -61,7 +63,26 @@ struct HttpState {
 #[derive(Clone)]
 enum RequestHost {
     Local,
-    Remote(Authority),
+    Remote(Authority, Option<Arc<AtomicBool>>),
+}
+
+struct LanListener {
+    active: Arc<AtomicBool>,
+    task: JoinHandle<()>,
+}
+
+#[derive(Clone)]
+struct LanAccess {
+    authority: Authority,
+    active: Arc<AtomicBool>,
+}
+
+impl LanListener {
+    async fn stop(self) {
+        self.active.store(false, Ordering::Release);
+        self.task.abort();
+        let _ = self.task.await;
+    }
 }
 
 impl Server {
@@ -72,48 +93,17 @@ impl Server {
         });
         let listener = bind_loopback(configured).await.map_err(internal)?;
         let address = listener.local_addr().map_err(internal)?;
-        // Opt-in only. A separate listener preserves the desktop loopback endpoint.
-        let lan_ip = std::env::var("VERRE_LAN_IP")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .map(|s| s.parse::<Ipv4Addr>().map_err(internal))
-            .transpose()?;
-        if lan_ip.is_some_and(|ip| !ip.is_private()) {
-            return Err(crate::bad_request(
-                "VERRE_LAN_IP must be a private IPv4 address",
-            ));
-        }
-        let (lan_listener, lan_authority) = if let Some(ip) = lan_ip {
-            let listener = TcpListener::bind((ip, address.port()))
-                .await
-                .map_err(internal)?;
-            let authority: Authority = listener
-                .local_addr()
-                .map_err(internal)?
-                .to_string()
-                .parse()
-                .map_err(internal)?;
-            (Some(listener), Some(authority))
-        } else {
-            (None, None)
-        };
-        let auth = auth::Auth::new();
-        if let Some(authority) = &lan_authority {
-            auth.enable_lan(authority.clone());
-        }
         let (stop, stopping) = watch::channel(false);
         let state = Arc::new(HttpState {
             core,
-            auth,
+            auth: auth::Auth::new(),
             address,
-            lan_authority,
             web_dir: std::env::var_os("VERRE_WEB_DIR").map(PathBuf::from),
             stopping,
             starts: rpc::StartReceipts::default(),
         });
         Ok(Self {
             listener,
-            lan_listener,
             state,
             stop,
         })
@@ -141,36 +131,13 @@ impl Server {
     ) -> io::Result<()> {
         let core = self.state.core.clone();
         let state = self.state.clone();
-        let app = Router::new()
-            .route("/api/health", get(health))
-            .route("/api/auth/local", post(auth::local))
-            .route("/api/auth/pair", post(auth::pair))
-            .route("/api/auth/session", get(auth::session))
-            .route("/api/ws", get(upgrade))
-            .fallback(static_ui)
-            .layer(middleware::from_fn_with_state(state.clone(), check_origin))
-            .with_state(self.state);
+        state.auth.restore_lan(&state).await;
+        let app = router(state.clone(), None);
         let history = tokio::spawn(core.clone().history_worker());
         let sessions = tokio::spawn(core.clone().session_worker());
         let serve_watch = tokio::spawn({
             let state = state.clone();
             async move { state.auth.watch_serve(&state).await }
-        });
-        let lan_task = self.lan_listener.map(|listener| {
-            let app = app.clone();
-            let mut stopping = state.stopping.clone();
-            tokio::spawn(async move {
-                axum::serve(
-                    listener,
-                    app.into_make_service_with_connect_info::<SocketAddr>(),
-                )
-                .with_graceful_shutdown(async move {
-                    if !*stopping.borrow() {
-                        let _ = stopping.changed().await;
-                    }
-                })
-                .await
-            })
         });
         let stop_signal = self.stop.clone();
         let result = axum::serve(
@@ -183,14 +150,6 @@ impl Server {
         })
         .await;
         stop_signal.send_replace(true);
-        if let Some(task) = lan_task {
-            if let Ok(Ok(Err(error))) = tokio::time::timeout(Duration::from_secs(5), task).await {
-                state
-                    .core
-                    .home
-                    .log(&format!("LAN listener stopped: {error}"));
-            }
-        }
         serve_watch.abort();
         let _ = serve_watch.await;
         state.auth.stop().await;
@@ -206,6 +165,69 @@ impl Server {
         }
         result
     }
+}
+
+fn router(state: Arc<HttpState>, lan: Option<LanAccess>) -> Router {
+    Router::new()
+        .route("/api/health", get(health))
+        .route("/api/auth/local", post(auth::local))
+        .route("/api/auth/pair", post(auth::pair))
+        .route("/api/auth/session", get(auth::session))
+        .route("/api/ws", get(upgrade))
+        .fallback(static_ui)
+        .layer(middleware::from_fn_with_state(
+            (state.clone(), lan),
+            check_origin,
+        ))
+        .with_state(state)
+}
+
+async fn bind_lan(state: &HttpState, ip: Ipv4Addr) -> Result<(TcpListener, Authority)> {
+    if !ip.is_private() {
+        return Err(crate::bad_request(
+            "Direct LAN access requires a private IPv4 address",
+        ));
+    }
+    let listener = TcpListener::bind((ip, state.address.port()))
+        .await
+        .map_err(|error| {
+            internal(format!(
+                "Could not listen on {ip}:{}: {error}",
+                state.address.port()
+            ))
+        })?;
+    let authority = listener
+        .local_addr()
+        .map_err(internal)?
+        .to_string()
+        .parse()
+        .map_err(internal)?;
+    Ok((listener, authority))
+}
+
+fn serve_lan(state: Arc<HttpState>, listener: TcpListener, authority: Authority) -> LanListener {
+    let active = Arc::new(AtomicBool::new(true));
+    let app = router(
+        state.clone(),
+        Some(LanAccess {
+            authority,
+            active: active.clone(),
+        }),
+    );
+    let task = tokio::spawn(async move {
+        if let Err(error) = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        {
+            state
+                .core
+                .home
+                .log(&format!("LAN listener stopped: {error}"));
+        }
+    });
+    LanListener { active, task }
 }
 
 async fn bind_loopback(port: Option<u16>) -> io::Result<TcpListener> {
@@ -236,7 +258,7 @@ async fn health() -> Json<serde_json::Value> {
 }
 
 async fn check_origin(
-    State(state): State<Arc<HttpState>>,
+    State((state, lan_access)): State<(Arc<HttpState>, Option<LanAccess>)>,
     mut request: Request,
     next: Next,
 ) -> Response {
@@ -248,7 +270,7 @@ async fn check_origin(
     let Some(host) = authority(headers) else {
         return StatusCode::FORBIDDEN.into_response();
     };
-    let lan = state.lan_authority.as_ref() == Some(&host);
+    let lan = lan_access.is_some();
     let forwarded = [
         "forwarded",
         "x-forwarded-for",
@@ -257,13 +279,14 @@ async fn check_origin(
     ]
     .iter()
     .any(|key| headers.contains_key(*key));
-    if lan
-        && (forwarded
+    if lan_access.as_ref().is_some_and(|access| {
+        access.authority != host
+            || forwarded
             || !peer.is_some_and(|ip| match ip.to_canonical() {
                 std::net::IpAddr::V4(ip) => ip.is_private(),
                 _ => false,
-            }))
-    {
+            })
+    }) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let kind = if matches!(
@@ -274,10 +297,12 @@ async fn check_origin(
             return StatusCode::FORBIDDEN.into_response();
         }
         RequestHost::Local
-    } else if state.auth.allows(&host)
-        && (lan || peer.is_some_and(|ip| ip.to_canonical().is_loopback()))
+    } else if state.auth.allows_listener(
+        &host,
+        lan_access.as_ref().map(|access| access.active.as_ref()),
+    ) && (lan || peer.is_some_and(|ip| ip.to_canonical().is_loopback()))
     {
-        RequestHost::Remote(host.clone())
+        RequestHost::Remote(host.clone(), lan_access.map(|access| access.active))
     } else {
         return StatusCode::FORBIDDEN.into_response();
     };
@@ -289,8 +314,7 @@ async fn check_origin(
             .is_some_and(|origin| {
                 matches!(origin.scheme_str(), Some("http" | "https"))
                     && (matches!(kind, RequestHost::Local)
-                        || lan
-                        || origin.scheme_str() == Some("https"))
+                        || origin.scheme_str() == Some(if lan { "http" } else { "https" }))
                     && origin
                         .path_and_query()
                         .is_none_or(|path| path.as_str() == "/")
@@ -326,7 +350,7 @@ async fn upgrade(
 
 async fn handshake(
     socket: &mut WebSocket,
-    state: &HttpState,
+    state: &Arc<HttpState>,
     host: RequestHost,
     connection: &mut rpc::Connection,
 ) -> Option<auth::Client> {

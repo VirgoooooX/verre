@@ -75,6 +75,22 @@ test("logical timeline merges native sessions in chronological order", () => {
   assert.deepEqual(rows.map(row => row.item.id), ["a1", "b1", "a2"]);
 });
 
+test("logical timeline includes tool calls and streaming reasoning from linked sessions", () => {
+  const rows = logicalRows([
+    { summary: { ...source, createdAt: 100 }, items: [
+      { ...first[0], ts: 100 },
+      { id: "source-tool", ordinal: 2, ts: 150, type: "tool_call", status: "completed" },
+    ] },
+    { summary: { ...target, createdAt: 200 }, items: [
+      { ...user("b1", 1, "Continue"), ts: 200 },
+      { id: "target-tool", ordinal: 2, ts: null, type: "tool_call", status: "in_progress" },
+      { id: "thinking", ordinal: 3, ts: null, type: "reasoning", text: "", streaming: true },
+      { id: "empty", ordinal: 4, ts: null, type: "reasoning", text: "", streaming: false },
+    ] },
+  ]);
+  assert.deepEqual(rows.map(({ item }) => item.id), ["a1", "source-tool", "b1", "target-tool", "thinking"]);
+});
+
 test("logical timeline folds transferred context but retains the next instruction", () => {
   const draft = buildHandoffDraft(source, first, null);
   const item = user("b1", 1, draft.text + "Implement C.");

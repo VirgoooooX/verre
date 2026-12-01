@@ -1291,7 +1291,10 @@ impl Thread {
             return Err(bad_request("Agent does not support conversation rollback"));
         }
         let _history_guard = core.history_edits.write().await;
-        self.release(false, Some(Duration::ZERO)).await?;
+        let requires_detach = agent.rollback_requires_detach();
+        if requires_detach {
+            self.release(false, Some(Duration::ZERO)).await?;
+        }
         let last_seen_native_id = {
             let state = self.state.lock().unwrap();
             state.editable_history()?;
@@ -1304,7 +1307,7 @@ impl Thread {
                     "The conversation changed. Reopen the message and try again",
                 ));
             }
-            if state.session.is_some() {
+            if requires_detach && state.session.is_some() {
                 return Err(AgentError::new(
                     ErrorCode::Busy,
                     "Wait for the agent to become idle before editing history",
@@ -1373,7 +1376,9 @@ impl Thread {
             state.native_user_ids.clear();
             state.confirmed_turn_ends.clear();
             state.usage = ThreadUsage::default();
-            state.status = ThreadStatus::Idle;
+            if !state.active() {
+                state.status = ThreadStatus::Idle;
+            }
             let error = match transcript {
                 Ok(transcript) => {
                     for draft in transcript.items {
@@ -1387,6 +1392,7 @@ impl Thread {
             state.history_reload_needed = error.is_some();
             state.update_status();
             state.index_dirty = true;
+            state.last_activity = Instant::now();
             state.summary.updated_at = state.summary.updated_at.max(now());
             state.events.clear();
             state.seq += 1;

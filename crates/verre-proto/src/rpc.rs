@@ -1025,7 +1025,7 @@ pub struct RemoteDevice {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct RemoteStatus {
-    /// Paired devices may connect. The server itself always listens on loopback only.
+    /// Paired devices may connect through the active remote connection method.
     pub enabled: bool,
     pub port: u16,
     pub tailscale: TailscaleStatus,
@@ -1045,6 +1045,10 @@ pub struct RemoteSetParams {
     /// Also start or stop `tailscale serve` for Verre's port.
     #[serde(default)]
     pub tailscale_serve: bool,
+    /// Bind the direct LAN listener on the host's private IPv4 address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub lan: Option<bool>,
     #[serde(default)]
     #[ts(optional)]
     pub external_url: Option<String>,

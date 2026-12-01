@@ -132,7 +132,7 @@ impl Connection {
 }
 
 pub(super) async fn dispatch(
-    state: &HttpState,
+    state: &Arc<HttpState>,
     client: &Client,
     connection: &mut Connection,
     request: RpcRequest,
@@ -153,7 +153,7 @@ pub(super) async fn dispatch(
 }
 
 async fn call(
-    state: &HttpState,
+    state: &Arc<HttpState>,
     client: &Client,
     connection: &mut Connection,
     request: RpcRequest,

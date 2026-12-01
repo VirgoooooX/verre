@@ -6,6 +6,10 @@ export type LogicalRow = {
   orderTime: number;
 };
 
+export function isTimelineActivity(item: Item) {
+  return item.type === "tool_call" || (item.type === "reasoning" && (item.streaming || item.text.trim() !== ""));
+}
+
 /** Merge by recorded timestamps without reordering items inside any native session. */
 export function logicalRows(sessions: ReadonlyArray<{ summary: ThreadSummary; items: readonly Item[] }>): LogicalRow[] {
   const rows: LogicalRow[] = [];
@@ -14,7 +18,7 @@ export function logicalRows(sessions: ReadonlyArray<{ summary: ThreadSummary; it
     let time = summary.createdAt ?? ordered.find((item) => item.ts !== null)?.ts ?? summary.updatedAt;
     for (const item of ordered) {
       if (item.ts !== null) time = Math.max(time, item.ts);
-      if (item.type === "user_message" || item.type === "agent_message" ||
+      if (item.type === "user_message" || item.type === "agent_message" || isTimelineActivity(item) ||
           (item.type === "notice" && item.level !== "info")) rows.push({ thread: summary, item, orderTime: time });
     }
   }

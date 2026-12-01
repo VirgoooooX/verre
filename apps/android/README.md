@@ -1,0 +1,27 @@
+# Verre for Android
+
+The Android app opens the existing Verre remote interface in the system WebView.
+The desktop host runs the agents and manages pairing.
+
+1. On the host, open **Settings → Remote access** and start a connection.
+2. In the Android app, paste the pairing link or enter the host address and then
+   enter the one-time code on Verre's pairing page.
+3. Leave **Remember this device** enabled on direct private LAN HTTP to reconnect
+   after restarting the app. The app encrypts the paired session for the selected
+   host using Android Keystore. This option requires the corresponding host web
+   build. On HTTPS, use **Remember this browser**.
+
+Swipe right from the left edge of the mobile interface to open the conversation
+drawer. Android Back dismisses the keyboard or the open overlay first, then
+returns through page history. At the root it opens the app menu to reload, change
+the host, or close the app. The drawer gesture and overlay handling require a
+Verre host serving the corresponding web build.
+See [Remote access](../../docs/remote.md) for host setup.
+
+## Build
+
+With Android SDK 36 and a Gradle-compatible JDK installed, run
+`gradlew.bat :app:assembleDebug` from this directory on Windows
+(`./gradlew :app:assembleDebug` on Linux or macOS).
+
+The installable debug APK is at `app/build/outputs/apk/debug/app-debug.apk`.

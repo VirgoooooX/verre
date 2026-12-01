@@ -128,6 +128,7 @@ fn app_server() {
             "collaborationMode/list" => {
                 json!({"data": [{"mode": "plan", "name": "Plan", "model": "preset", "reasoning_effort": "low"}, {"mode": "default", "name": "Default"}]})
             }
+            "skills/list" => json!({"data": []}),
             "config/read" => json!({"config": {
                 "sandbox_mode": "read-only",
                 "approval_policy": "on-request",
@@ -364,6 +365,7 @@ fn app_server() {
                 );
                 json!({})
             }
+            "thread/goal/get" => json!({"goal": null}),
             "thread/unsubscribe" if params["threadId"] == "saved" => break,
             "thread/unsubscribe" => json!({"status": "unsubscribed"}),
             _ => panic!("unexpected request: {message}"),

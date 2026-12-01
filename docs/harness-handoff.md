@@ -9,16 +9,16 @@ The application keeps a stable conversation route and draft key (the group's anc
 3. Enter a normal instruction and press Send. The server creates or resumes the target native session, constructs the necessary context, and records delivery metadata.
 4. Switch back in the same window to reuse the earlier native session. For a read-only source, a new writable native continuation is linked while preserving the original historical member.
 5. Type / at the start of the input to select a native skill or command. If the catalog is not loaded, the composer requests it. Codex skills use native typed skill input; Pi and ACP use the commands advertised by their native protocol.
-6. The combined timeline folds server-created handoff wrappers and shows a transfer separator. The optional native session view exposes original messages and detailed tool activity. Linked sessions are grouped in the sidebar when their anchor is loaded.
+6. The combined timeline folds server-created handoff wrappers, shows a transfer separator, and displays expandable tool activity and reasoning from the linked sessions. The native session view exposes original messages. Linked sessions are grouped in the sidebar when their anchor is loaded.
 
 ## Implementation
 
 - `handoff.turn`: server-directed dispatch from an explicitly submitted user request.
 - `handoff.group` / `handoff.groups`: persistent anchor, members, active native session and transfer markers.
 - Durable pending and accepted delivery receipts in Verre's state; retries with the same request ID do not automatically send again. Ambiguous errors are reported, not retried automatically.
-- The full/delta selection uses stable native item IDs and content digests; previously delivered entries are excluded when the delivery marker still exists in the target transcript. The earliest missing user requirement and recent visible messages receive priority.
-- Only visible user/assistant text is selected. Raw tool payloads, hidden reasoning and historical attachments are not transferred. Heuristic filtering removes lines likely to contain credentials; it is not a complete secret scanner.
-- The budget estimates bytes from the reported target context window when available, otherwise uses a conservative fallback. Omitted entries are not marked delivered.
+- The full/delta selection uses stable native item IDs and content digests; previously delivered entries are excluded when the delivery marker still exists in the target transcript. The latest and earliest unsent user requests, recent replies and recent activity receive priority.
+- Visible user/assistant text and concise activity can transfer. Activity includes changed paths, command outcomes and interrupted turns. Raw tool payloads, hidden reasoning and historical attachments are not transferred. Heuristic filtering removes lines likely to contain credentials; it is not a complete secret scanner.
+- The budget uses reported context usage when available and a conservative fallback otherwise. It reserves space for the current message and attachments. Omitted entries are not marked delivered.
 - No automatic background agent delegation, system prompt rewriting, injected MCP server or edits to native databases.
 - Direct Pi RPC: `registry/pi.rs` and `registry/pi/history.rs`. Pi reads its own settings, models, authentication, extensions, MCP and session files.
 - Antigravity slash catalog: ACP `available_commands_update`; the option preparation path gives the asynchronous update a bounded opportunity to arrive.

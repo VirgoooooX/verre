@@ -728,6 +728,7 @@ function RemoteSection() {
     </div>
   ) : <Spinner className="mx-auto my-10 block text-muted-foreground" />;
   const tailscale = remote.tailscale;
+  const lanActive = remote.externalUrl?.startsWith("http://") ?? false;
   const visiblePairing = pairing && pairing.expiresAt === remote.pairingExpiresAt ? pairing : null;
   return (
     <section className="flex flex-col gap-6">
@@ -736,7 +737,18 @@ function RemoteSection() {
         {error ? <p role="alert" className="mb-3 rounded-lg border border-destructive/30 bg-error-surface px-3 py-2 text-sm text-destructive-foreground">{error}</p> : null}
         <Group>
           {embeddedCore ? <CloseToTraySetting /> : null}
-          {remote.enabled ? <Row
+          <Row
+            label={t("settings.remoteLan")}
+            hint={lanActive ? <span className="break-all font-mono">{address}</span> : t("settings.remoteLanHint")}
+          >
+            <Switch
+              checked={lanActive}
+              disabled={busy || (remote.enabled && !lanActive)}
+              aria-label={t("settings.remoteLan")}
+              onCheckedChange={(enabled) => set({ enabled, tailscaleServe: false, lan: enabled })}
+            />
+          </Row>
+          {remote.enabled && !lanActive ? <Row
             label={t("settings.remoteActive")}
             hint={address ? <span className="break-all font-mono">{address}</span> : t("settings.tailscaleStopped")}
           >

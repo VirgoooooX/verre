@@ -1,6 +1,7 @@
 use std::{
     env, fs,
     io::{self, BufRead, Write},
+    process::{Child, Command, Stdio},
     sync::Arc,
 };
 
@@ -116,7 +117,10 @@ pub async fn exercise() {
         .as_str()
         .unwrap();
     assert!(live_user_id.starts_with("local-user:"));
-    client.call("threads.detach", thread.clone()).await;
+    assert_eq!(
+        client.request("threads.detach", thread.clone()).await["error"]["code"],
+        "background_work"
+    );
     let rolled_back = client
         .call(
             "threads.rollback",
@@ -129,6 +133,7 @@ pub async fn exercise() {
         .await;
     assert!(rolled_back["seq"].as_u64().unwrap() > opened["seq"].as_u64().unwrap());
     assert_eq!(rolled_back["items"], json!(items[..2]));
+    assert_eq!(rolled_back["thread"]["live"], true);
     loop {
         let frame = match observer.events.pop_front() {
             Some(frame) => frame,
@@ -143,13 +148,40 @@ pub async fn exercise() {
         observer.call("threads.open", thread.clone()).await["items"],
         rolled_back["items"]
     );
+    assert_eq!(
+        client.request("threads.detach", thread.clone()).await["error"]["code"],
+        "background_work"
+    );
+    client
+        .call(
+            "threads.send",
+            json!({"threadId": THREAD_ID, "content": [{"type":"text","text":"Edited message"}]}),
+        )
+        .await;
+    loop {
+        let frame = match client.events.pop_front() {
+            Some(frame) => frame,
+            None => client.recv().await,
+        };
+        if frame["event"] == "thread.completed" {
+            break;
+        }
+    }
+    let edited = client.call("threads.open", thread.clone()).await;
+    let latest = edited["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rfind(|item| item["type"] == "user_message")
+        .unwrap();
+    assert_eq!(latest["content"][0]["text"], "Edited message");
     let empty = client
         .call(
             "threads.rollback",
             json!({
                 "threadId": THREAD_ID,
                 "beforeTurnId": "turn-1",
-                "lastSeenUserMessageId": items[0]["id"],
+                "lastSeenUserMessageId": latest["id"],
             }),
         )
         .await;
@@ -197,6 +229,7 @@ pub fn fake() {
     let saved = env::var_os("VERRE_FAKE_CODEX_REMAINING").unwrap();
     let mut remaining = fs::read_to_string(&saved).map_or(2, |value| value.parse().unwrap());
     let mut loaded = false;
+    let mut background: Option<Child> = None;
     let mut stdout = io::stdout().lock();
     let mut send = |response: Value| {
         writeln!(stdout, "{response}").unwrap();
@@ -210,7 +243,12 @@ pub fn fake() {
             "initialized" => continue,
             "account/read" => json!({"account": {"type": "chatgpt"}}),
             "account/rateLimits/read" | "configRequirements/read" | "config/read" => json!({}),
-            "thread/list" | "model/list" | "collaborationMode/list" | "permissionProfile/list" => {
+            "thread/goal/get" => json!({"goal": null}),
+            "thread/list"
+            | "model/list"
+            | "collaborationMode/list"
+            | "permissionProfile/list"
+            | "skills/list" => {
                 json!({"data": []})
             }
             "thread/turns/list" => {
@@ -240,6 +278,15 @@ pub fn fake() {
             "turn/start" => {
                 assert!(loaded);
                 assert_eq!(params["threadId"], NATIVE_ID);
+                background.get_or_insert_with(|| {
+                    Command::new(env::current_exe().unwrap())
+                        .arg("--codex-background-fixture")
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                        .unwrap()
+                });
                 remaining += 1;
                 let turn = format!("turn-{remaining}");
                 fs::write(&saved, remaining.to_string()).unwrap();
@@ -288,5 +335,9 @@ pub fn fake() {
             method => panic!("Unexpected Codex method {method}"),
         };
         send(json!({"id": message["id"], "result": response}));
+    }
+    if let Some(mut child) = background {
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }

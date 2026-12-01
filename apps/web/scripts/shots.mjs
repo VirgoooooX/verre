@@ -149,6 +149,33 @@ const shots = [
     {type:"text",text:"model"},{type:"key",key:"Enter"},{type:"wait",ms:300},
     {type:"assert",expression:'[...document.querySelectorAll("input")].some(e=>e.getAttribute("aria-label")==="Search models")'},
   ]],
+  ["handoff-v3-combined-activity", `/t/${MAIN}?theme=light`, desktop, [
+    { type: "clickSelector", selector: "[data-harness-model-picker]" },
+    { type: "wait", ms: 200 },
+    { type: "clickSelector", selector: 'button[aria-label="Claude Code"]' },
+    { type: "wait", ms: 500 },
+    { type: "key", key: "Escape" },
+    { type: "assert", expression: `(() => {
+      const png = document.createElement("canvas").toDataURL("image/png").split(",")[1];
+      const clipboardData = new DataTransfer();
+      clipboardData.items.add(new File([Uint8Array.from(atob(png), c => c.charCodeAt(0))], "test.png", { type: "image/png" }));
+      const composer = document.querySelector("textarea");
+      if (!composer) return false;
+      composer.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData }));
+      return true;
+    })()` },
+    { type: "wait", ms: 150 },
+    ...send("Check the working tree.", 1000),
+    { type: "assert", expression: '(() => { const group = document.querySelector("[data-logical-timeline] [data-work-group=live]"); if (!group?.textContent.includes("git status --short")) return false; group.dataset.testActivity = ""; return true; })()' },
+    { type: "wait", ms: 2000 },
+    { type: "clickSelector", selector: '[data-test-activity][data-work-group=done] [role=button][aria-expanded=false]' },
+    { type: "assert", expression: 'document.querySelector("[data-test-activity]")?.textContent.includes("git status --short")' },
+    { type: "assert", expression: 'document.querySelectorAll("[data-docked-request]").length === 1' },
+    { type: "clickSelector", selector: '[data-logical-timeline] button[aria-haspopup=dialog]:has(img)' },
+    { type: "wait", ms: 200 },
+    { type: "assert", expression: 'document.querySelector("[role=dialog] img")?.naturalWidth === 300' },
+    { type: "clickSelector", selector: '[role=dialog] button[aria-label="Close"]' },
+  ]],
   ["handoff-v3-slash", `/t/${MAIN}?theme=light`, desktop, [
     {type:"focus",selector:"textarea"},{type:"text",text:"/"},{type:"wait",ms:300},
     {type:"assert",expression:'[...document.querySelectorAll("[role=option]")].some(e=>e.textContent.includes("/review"))'},

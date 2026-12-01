@@ -4,6 +4,6 @@ import type { TailscaleStatus } from "./TailscaleStatus";
 
 export type RemoteStatus = { 
 /**
- * Paired devices may connect. The server itself always listens on loopback only.
+ * Paired devices may connect through the active remote connection method.
  */
 enabled: boolean, port: number, tailscale: TailscaleStatus, externalUrl: string | null, pairingExpiresAt: number | null, devices: Array<RemoteDevice>, };

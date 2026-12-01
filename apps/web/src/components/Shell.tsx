@@ -297,6 +297,26 @@ export function Shell() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  useEffect(() => {
+    const onAndroidBack = (event: Event) => {
+      const state = useStore.getState();
+      if (overlayOpen() || state.paletteOpen || state.mobileSidebarOpen) {
+        event.preventDefault();
+        (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", {
+          key: "Escape", code: "Escape", bubbles: true, cancelable: true, composed: true,
+        }));
+      } else if (state.rightDrawer) {
+        event.preventDefault();
+        actions.closeDrawer();
+      } else if ((event as CustomEvent<boolean>).detail === true && matchMedia("(width < 48rem)").matches) {
+        event.preventDefault();
+        useStore.setState({ mobileSidebarOpen: true });
+      }
+    };
+    window.addEventListener("verre:android-back", onAndroidBack);
+    return () => window.removeEventListener("verre:android-back", onAndroidBack);
+  }, []);
+
   return (
     <div
       ref={shellRef}

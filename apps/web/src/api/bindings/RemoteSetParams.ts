@@ -4,4 +4,8 @@ export type RemoteSetParams = { enabled: boolean,
 /**
  * Also start or stop `tailscale serve` for Verre's port.
  */
-tailscaleServe: boolean, externalUrl?: string, };
+tailscaleServe: boolean,
+/**
+ * Bind the direct LAN listener on the host's private IPv4 address.
+ */
+lan?: boolean, externalUrl?: string, };

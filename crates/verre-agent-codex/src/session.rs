@@ -314,6 +314,18 @@ impl Live {
         }
     }
 
+    pub(crate) fn reset_history(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.last_completed = None;
+        state.usage.last_turn = None;
+        state.usage.total = None;
+        state.usage_turn = None;
+        state.items.clear();
+        state.reasoning.clear();
+        state.pending_users.clear();
+        state.user_aliases.clear();
+    }
+
     pub(crate) fn close(&self, error: Option<String>) {
         let mut state = self.state.lock().unwrap();
         if !state.closed {

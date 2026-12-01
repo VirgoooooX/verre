@@ -837,7 +837,9 @@ export class MockTransport implements Transport {
       this.remote.enabled = params.enabled;
       const dns = this.remote.tailscale.dnsName;
       this.remote.tailscale.serveUrl = params.enabled && params.tailscaleServe && dns ? `https://${dns}:8443` : null;
-      this.remote.externalUrl = params.enabled && params.externalUrl ? new URL(params.externalUrl).origin : null;
+      this.remote.externalUrl = !params.enabled ? null
+        : params.lan ? `http://192.168.1.50:${this.remote.port}`
+        : params.externalUrl ? new URL(params.externalUrl).origin : null;
       this.remote.pairingExpiresAt = null;
       this.emit({ event: "remote.updated", data: { status: this.remote } });
       return this.remote;

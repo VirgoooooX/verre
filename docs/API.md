@@ -17,6 +17,8 @@ Types are defined in `crates/verre-proto` and generated for TypeScript into `app
 
 The web client gives each authentication request 15 seconds, including reading the response body. The local retry action keeps the launch token available across temporary errors. The pairing form keeps the code, device name and proposed session after a timeout. The first successful pairing consumes the code. Repeating the same proposal can recover that device while its session is valid, and a different proposal still needs a valid unused code. The host persists the device ID and a hash of its secret.
 
+The Android WebView can also remember a direct LAN HTTP pairing. The wrapper stores only the paired session, encrypted with Android Keystore and scoped to the configured origin. The web client restores it before the authentication check and removes it on HTTP `401`.
+
 After `app.hello`, requests can complete out of order while events continue to arrive. Match responses by `id`. If the server sends `{"event":"app.resync","data":{}}`, reload lists and reopen open threads.
 
 Supply a unique `clientMessageId` on `threads.start` and `threads.send`. IDs are scoped to the originating device and, for `threads.send`, to the thread. After a lost response, repeat the request with the original ID and `recoverOnly: true` to check the result. A confirmed start returns the original thread. A confirmed send returns the original acknowledgement. The host retains up to 256 start attempts and 256 accepted sends per retained thread in memory. If a receipt is missing, including after a host restart, recovery returns `delivery_unknown` without creating a session or submitting a message. Check the thread history before sending again. Use a fresh ID for each new message, including repeated text.
@@ -73,7 +75,7 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `prefs.get` | `Empty` | `Prefs` | UI preferences of the calling device, stored by the core so they survive a WebView without persistent storage. |
 | `prefs.set` | `Prefs` | `Empty` | |
 | `remote.status` | `Empty` | `RemoteStatus` | A remote client sees its own device. Only local clients see the pending pairing expiry. |
-| `remote.set` | `RemoteSetParams` | `RemoteStatus` | Local client only. Enable with `tailscaleServe: true` or `externalUrl` set to an HTTPS origin. Disable with `enabled: false`. |
+| `remote.set` | `RemoteSetParams` | `RemoteStatus` | Local client only. Enable with `lan: true`, `tailscaleServe: true`, or `externalUrl` set to an HTTPS origin. Disable with `enabled: false`. Direct LAN reports its HTTP origin in `externalUrl`. |
 | `remote.createPairing` | `Empty` | `Pairing` | Desktop client only. |
 | `remote.revokeDevice` | `RemoteRevokeParams` | `RemoteStatus` | Remote clients can revoke their own device. |
 | `voice.warmup` | `Empty` | `Empty` | Preloads the configured local voice model in memory when recording begins. |

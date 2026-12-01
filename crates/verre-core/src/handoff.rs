@@ -98,7 +98,7 @@ use std::{collections::HashSet, sync::Arc};
 use verre_agent_api::AgentError;
 use verre_proto::{
     rpc::{ErrorCode, ThreadSetOptionParams, ThreadStartParams},
-    ContentBlock, Item, ItemKind, ThreadStatus,
+    ContentBlock, Item, ItemKind, StopReason, ThreadStatus, ToolContent, ToolKind, ToolStatus,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -261,8 +261,73 @@ struct Row {
     time: i64,
     ordinal: u64,
     source: String,
+    turn: Option<String>,
     role: &'static str,
     text: String,
+}
+fn activity(item: &ItemKind) -> Option<String> {
+    match item {
+        ItemKind::TurnEnd { stop_reason, .. } => Some(
+            match stop_reason {
+                StopReason::EndTurn => return None,
+                StopReason::Cancelled => "Turn interrupted",
+                StopReason::MaxTokens => "Turn stopped at the token limit",
+                StopReason::Refusal => "Turn ended with a refusal",
+                StopReason::Error => "Turn ended with an error",
+            }
+            .into(),
+        ),
+        ItemKind::ToolCall(tool) => {
+            let status = match tool.status {
+                ToolStatus::Completed => "completed",
+                ToolStatus::Failed => "failed",
+                ToolStatus::Cancelled => "interrupted",
+                _ => return None,
+            };
+            match tool.kind {
+                ToolKind::Execute => tool.content.iter().find_map(|content| match content {
+                    ToolContent::Terminal {
+                        command: Some(command),
+                        exit_code,
+                        ..
+                    } => {
+                        let command = redacted(command)
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        let mut preview: String = command.chars().take(240).collect();
+                        if preview.len() < command.len() {
+                            preview.push('…');
+                        }
+                        let result = exit_code.map_or_else(
+                            || status.into(),
+                            |code| format!("{status}, exit code {code}"),
+                        );
+                        Some(format!("Command {result}: {preview}"))
+                    }
+                    _ => None,
+                }),
+                ToolKind::Edit | ToolKind::Delete | ToolKind::Move
+                    if tool.status == ToolStatus::Completed =>
+                {
+                    let mut paths: Vec<_> = tool
+                        .locations
+                        .iter()
+                        .map(|location| location.path.as_str())
+                        .chain(tool.content.iter().filter_map(|content| match content {
+                            ToolContent::Diff { path, .. } => Some(path.as_str()),
+                            _ => None,
+                        }))
+                        .collect();
+                    paths.sort_unstable();
+                    paths.dedup();
+                    (!paths.is_empty()).then(|| format!("File changes: {}", paths.join(", ")))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 fn row(source: &str, item: &Item, markers: &[String]) -> Option<Row> {
     let (role, text) = match &item.kind {
@@ -281,7 +346,7 @@ fn row(source: &str, item: &Item, markers: &[String]) -> Option<Row> {
             text,
             streaming: false,
         } => ("assistant", text.clone()),
-        _ => return None,
+        other => ("activity", activity(other)?),
     };
     if text.trim().is_empty() {
         return None;
@@ -293,6 +358,7 @@ fn row(source: &str, item: &Item, markers: &[String]) -> Option<Row> {
         time: item.ts.unwrap_or(0),
         ordinal: item.ordinal,
         source: source.into(),
+        turn: item.turn_id.clone(),
         role,
         text: redacted(&text),
     })
@@ -307,15 +373,37 @@ fn context(
     let count = rows.len();
     let mut used = 0;
     let mut selected = Vec::new();
-    // Keep the earliest missing user requirement and the most recent messages. Never
-    // mark excluded rows as delivered. No tool output or hidden reasoning is included.
-    let first = rows.iter().position(|r| r.role == "user");
-    let mut order: Vec<usize> = (0..rows.len()).rev().collect();
-    if let Some(i) = first {
-        order.retain(|n| *n != i);
-        order.insert(0, i);
-    }
+    let users: Vec<_> = (0..count)
+        .rev()
+        .filter(|&i| rows[i].role == "user")
+        .collect();
+    let recent = users.iter().take(2).flat_map(|&i| {
+        let user = &rows[i];
+        let reply = user.turn.as_ref().and_then(|turn| {
+            (i + 1..count).rev().find(|&j| {
+                let row = &rows[j];
+                row.role == "assistant"
+                    && row.source == user.source
+                    && row.turn.as_ref() == Some(turn)
+            })
+        });
+        std::iter::once(i).chain(reply)
+    });
+    let order = users
+        .first()
+        .copied()
+        .into_iter()
+        .chain(users.last().copied())
+        .chain(recent)
+        .chain(rows.iter().rposition(|row| row.role == "assistant"))
+        .chain(rows.iter().rposition(|row| row.role == "activity"))
+        .chain(users.iter().copied())
+        .chain((0..count).rev());
+    let mut visited = HashSet::new();
     for i in order {
+        if !visited.insert(i) {
+            continue;
+        }
         let r = &rows[i];
         let rendered = format!("{} / {}:\n{}\n\n", agent_of(&r.source), r.role, r.text);
         if used + rendered.len() > budget {
@@ -398,15 +486,16 @@ pub(crate) async fn turn(core: &Arc<Core>, params: TurnParams, key: String) -> R
     let mut rows = Vec::new();
     let mut target_markers = HashSet::new();
     let switching = target_id.as_deref() != Some(g.active.as_str());
-    let mut budget = 24_000;
-    let user_bytes = params
+    let mut context_room = None;
+    let input_cost = params
         .content
         .iter()
-        .filter_map(|b| match b {
-            ContentBlock::Text { text } => Some(text.len()),
-            _ => None,
+        .map(|block| match block {
+            ContentBlock::Text { text } => text.len(),
+            ContentBlock::Image { .. } => 8_192,
+            ContentBlock::File { .. } => 4_096,
         })
-        .sum::<usize>();
+        .fold(0usize, usize::saturating_add);
     for id in &g.members {
         let thread = core.thread(id).await?;
         let (summary, items, queue) = thread.handoff_snapshot();
@@ -423,16 +512,20 @@ pub(crate) async fn turn(core: &Arc<Core>, params: TurnParams, key: String) -> R
             thread.ensure_switchable().await?;
         }
         if target_id.as_ref() == Some(id) {
-            if let Some(usage) = thread.snapshot(Some(1)).usage.last_turn {
+            let snapshot = thread.snapshot(Some(1));
+            let same_model = params.options.get("model").is_none_or(|model| {
+                snapshot
+                    .options
+                    .iter()
+                    .any(|option| option.id == "model" && &option.current_value == model)
+            });
+            if let Some(usage) = snapshot.usage.last_turn.filter(|_| same_model) {
                 if let Some(window) = usage.context_window {
+                    let reserve = (window / 4).max(16_000).min(window / 2);
                     let available = window
                         .saturating_sub(usage.context_used.unwrap_or(window / 2))
-                        .saturating_sub(2048);
-                    // UTF-8 byte count is a conservative estimate, not a provider tokenizer.
-                    budget = usize::try_from(available)
-                        .unwrap_or(usize::MAX)
-                        .min(64_000)
-                        .saturating_sub(user_bytes);
+                        .saturating_sub(reserve);
+                    context_room = Some(usize::try_from(available).unwrap_or(usize::MAX));
                 }
             }
             if !summary.resumable {
@@ -456,7 +549,14 @@ pub(crate) async fn turn(core: &Arc<Core>, params: TurnParams, key: String) -> R
                 }
             }
         } else if switching {
-            rows.extend(items.iter().filter_map(|i| row(id, i, &g.markers)));
+            let mut time = summary.created_at.unwrap_or(0);
+            for item in &items {
+                time = time.max(item.ts.unwrap_or(time));
+                if let Some(mut row) = row(id, item, &g.markers) {
+                    row.time = time;
+                    rows.push(row);
+                }
+            }
         }
     }
     let covered: HashSet<String> = core.home.read_state(|s| {
@@ -470,6 +570,12 @@ pub(crate) async fn turn(core: &Arc<Core>, params: TurnParams, key: String) -> R
             .flat_map(|r| r.covered.clone())
             .collect()
     });
+    // Keep room for the handoff header, omission notice, and marker delimiters.
+    let budget = context_room
+        .unwrap_or(24_000)
+        .saturating_sub(input_cost)
+        .min(64_000)
+        .saturating_sub(640);
     let (history, keys, omitted) = context(rows, &covered, budget);
     if switching && params.agent_id=="codex" && params.content.iter().any(|b|matches!(b,ContentBlock::Text{text} if text.trim_start().split_whitespace().next().is_some_and(|s|matches!(s,"/goal"|"/feedback"|"/model"|"/usage-limits")))) {
         return Err(bad_request("Finish switching to Codex with a normal message before invoking a thread command"));
@@ -477,7 +583,7 @@ pub(crate) async fn turn(core: &Arc<Core>, params: TurnParams, key: String) -> R
     // ACP/Pi slash commands may consume their complete prompt as arguments. Do not
     // prefix them with handoff text, which would silently disable the native command.
     if switching
-        && (!keys.is_empty() || omitted > 0)
+        && !keys.is_empty()
         && params.agent_id != "codex"
         && params
             .content
@@ -488,7 +594,7 @@ pub(crate) async fn turn(core: &Arc<Core>, params: TurnParams, key: String) -> R
     }
     let marker = crate::home::secret(16)?;
     let mut wire = params.content.clone();
-    if switching && (!keys.is_empty() || omitted > 0) {
+    if switching && !keys.is_empty() {
         let prefix = format!(
             "{}{}{}",
             open_marker(&marker),
@@ -603,6 +709,7 @@ mod v3_tests {
             time,
             ordinal: time as u64,
             source: "pi:a".into(),
+            turn: None,
             role: "user",
             text: text.into(),
         };
@@ -635,6 +742,79 @@ mod v3_tests {
         assert_eq!(clean_text(&wire, &["abc".into()]), "actual request");
         assert_eq!(clean_text(&wire, &[]), wire);
         assert!(!redacted("Authorization: Bearer test-secret\nkeep this").contains("test-secret"));
+    }
+
+    #[test]
+    fn limited_context_keeps_the_correction_reply_and_execution_status() {
+        use verre_proto::ToolCall;
+
+        let item = |ordinal: u64, kind| Item {
+            id: ordinal.to_string(),
+            ordinal,
+            ts: Some(ordinal as i64),
+            turn_id: Some(if ordinal < 3 { "initial" } else { "latest" }.into()),
+            kind,
+        };
+        let user = |text: &str| ItemKind::UserMessage {
+            content: vec![ContentBlock::Text { text: text.into() }],
+        };
+        let items = [
+            item(1, user("Refactor sync")),
+            item(
+                2,
+                ItemKind::AgentMessage {
+                    text: "old explanation ".repeat(30),
+                    streaming: false,
+                },
+            ),
+            item(3, user("Only fix sync")),
+            item(
+                4,
+                ItemKind::AgentMessage {
+                    text: "Edited sync.rs".into(),
+                    streaming: false,
+                },
+            ),
+            item(
+                5,
+                ItemKind::ToolCall(ToolCall {
+                    call_id: "test".into(),
+                    kind: ToolKind::Execute,
+                    name: None,
+                    title: "Run tests".into(),
+                    status: ToolStatus::Failed,
+                    input: None,
+                    output: None,
+                    locations: vec![],
+                    child_thread_ids: vec![],
+                    content: vec![ToolContent::Terminal {
+                        command: Some("cargo test".into()),
+                        cwd: None,
+                        output: "raw output".into(),
+                        exit_code: Some(101),
+                    }],
+                }),
+            ),
+            item(
+                6,
+                ItemKind::TurnEnd {
+                    stop_reason: StopReason::Cancelled,
+                    usage: None,
+                    duration_ms: None,
+                },
+            ),
+        ];
+        let rows = items
+            .iter()
+            .filter_map(|item| row("pi:a", item, &[]))
+            .collect();
+        let (text, _, omitted) = context(rows, &HashSet::new(), 180);
+        assert_eq!(omitted, 1);
+        assert!(text.find("Refactor sync").unwrap() < text.find("Only fix sync").unwrap());
+        assert!(text.contains("Edited sync.rs"));
+        assert!(text.contains("exit code 101: cargo test"));
+        assert!(text.contains("Turn interrupted"));
+        assert!(!text.contains("raw output"));
     }
 }
 

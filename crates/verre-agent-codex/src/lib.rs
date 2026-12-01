@@ -352,6 +352,10 @@ impl Agent for CodexAgent {
         }
     }
 
+    fn rollback_requires_detach(&self) -> bool {
+        false
+    }
+
     async fn rollback_conversation(
         &self,
         native_id: &str,
@@ -363,13 +367,12 @@ impl Agent for CodexAgent {
             return Err(bad_request("Codex rollback requires a turn ID"));
         }
         let app = self.app().await?;
-        if app.live(native_id).is_some() {
-            return Err(AgentError::new(
-                ErrorCode::Busy,
-                "Detach the Codex thread before rolling it back",
-            ));
+        let live = app.live(native_id);
+        if let Some(live) = &live {
+            live.ensure_switchable().await?;
+        } else {
+            app.resume(native_id).await?;
         }
-        app.resume(native_id).await?;
         let result = async {
             let transcript = app.transcript(native_id).await?;
             let latest = transcript
@@ -388,9 +391,15 @@ impl Agent for CodexAgent {
             .await
         }
         .await;
-        let _ = app
-            .call("thread/unsubscribe", json!({"threadId": native_id}))
-            .await;
+        if let Some(live) = live {
+            if result.is_ok() {
+                live.reset_history();
+            }
+        } else {
+            let _ = app
+                .call("thread/unsubscribe", json!({"threadId": native_id}))
+                .await;
+        }
         result.map(|_| ()).map_err(|error| {
             AgentError::new(
                 error.code,
