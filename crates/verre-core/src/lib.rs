@@ -8,6 +8,7 @@ mod handoff;
 mod history;
 pub mod home;
 mod links;
+mod project_icons;
 pub mod registry;
 pub mod server;
 pub mod service;

@@ -1134,6 +1134,17 @@ impl Core {
         agent: Option<&str>,
         parent: Option<&str>,
     ) -> Result<SearchResult> {
+        self.search_project_threads(params, agent, parent, None)
+    }
+
+    pub(crate) fn search_project_threads(
+        &self,
+        params: SearchParams,
+        agent: Option<&str>,
+        parent: Option<&str>,
+        project: Option<&str>,
+    ) -> Result<SearchResult> {
+        let project = project.map(|p| files::normalize(Path::new(p)));
         let hidden: Vec<_> = if params.include_hidden.unwrap_or(false) {
             Vec::new()
         } else {
@@ -1153,6 +1164,14 @@ impl Core {
             agent,
             parent,
             |thread| {
+                if project.as_ref().is_some_and(|p| {
+                    thread
+                        .cwd
+                        .as_ref()
+                        .is_none_or(|cwd| files::normalize(Path::new(cwd)) != *p)
+                }) {
+                    return false;
+                }
                 hidden.is_empty()
                     || thread.cwd.as_ref().is_none_or(|cwd| {
                         let cwd = files::normalize(Path::new(cwd));
@@ -1198,6 +1217,7 @@ impl Core {
                     if let Some(name) = &overlay.name {
                         project.name.clone_from(name);
                     }
+                    project.icon.clone_from(&overlay.icon);
                     project.pinned = overlay.pinned;
                     project.hidden = overlay.hidden;
                 }
@@ -1267,8 +1287,15 @@ impl Core {
         if !self.projects()?.iter().any(|project| project.path == path) {
             return Err(not_found("Unknown project"));
         }
+        if let Some(icon) = &params.icon {
+            let root = files::directory(Path::new(&path))?;
+            crate::project_icons::validate(&root, icon)?;
+        }
         self.home.change_state(|state| {
             let overlay = state.projects.entry(path.clone()).or_default();
+            if let Some(icon) = params.icon {
+                overlay.icon = (!icon.is_empty()).then_some(icon);
+            }
             if params.name.is_some() {
                 overlay.name = params.name;
             }
@@ -1426,6 +1453,7 @@ fn project_at(path: String) -> Project {
         path,
         pinned: false,
         hidden: false,
+        icon: None,
         thread_count: 0,
         last_activity_at: None,
         root_thread_count: 0,

@@ -36,7 +36,9 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
   const isEnabled = (id: string) => settings?.agents[id]?.enabled !== false;
   const enabledInstalled = agents.filter((a) => isEnabled(a.id) && a.installed);
   const pickerAgents = enabledInstalled.length > 0 ? enabledInstalled : agents.filter((a) => isEnabled(a.id));
-  const [cwd, setCwd] = useState<string | null>(projectPath);
+  const selectedProject=usePrefs(s=>s.sidebarProject);
+  const defaultProject=projectPath??projects.find(p=>p.path===selectedProject&&p.exists&&!p.hidden)?.path??null;
+  const [cwd, setCwd] = useState<string | null>(defaultProject);
   const [baseOptions, setBaseOptions] = useState<ConfigOption[]>([]);
   const [commands, setCommands] = useState<SlashCommand[]>([]);
   const [overrides, setOverrides] = useState<Record<string, string>>({});
@@ -50,8 +52,8 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
   const reqSeqRef = useRef(0);
 
   useEffect(() => {
-    setCwd(projectPath);
-  }, [projectPath]);
+    setCwd(defaultProject);
+  }, [defaultProject]);
   useEffect(() => {
     if (routeAgent) setAgentId(routeAgent);
   }, [routeAgent]);

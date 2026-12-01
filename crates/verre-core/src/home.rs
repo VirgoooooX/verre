@@ -79,6 +79,8 @@ pub(crate) struct ThreadOverlay {
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub(crate) struct ProjectOverlay {
     pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     pub pinned: bool,
     pub hidden: bool,
     #[serde(default)]

@@ -89,6 +89,8 @@ export interface Methods {
   "projects.remove": [ProjectAddParams, Empty];
   "projects.archiveThreads": [ProjectAddParams, ProjectArchiveResult];
   "projects.update": [ProjectUpdateParams, Project];
+  "projects.icon": [{path:string;file?:string}, string|null];
+  "projects.images": [{path:string;query:string}, string[]];
   "threads.list": [ThreadsListParams, ThreadsListResult];
   "threads.active": [Empty, ThreadsListResult];
   "threads.open": [ThreadOpenParams, ThreadOpenResult];
@@ -108,7 +110,7 @@ export interface Methods {
   "threads.rollback": [ThreadRollbackParams, ThreadOpenResult];
   "threads.rewindFiles": [ThreadRewindFilesParams, RewindFilesResult];
   "threads.sideQuestion": [ThreadSideQuestionParams, ThreadSideQuestionResult];
-  "search.threads": [SearchParams, SearchResult];
+  "search.threads": [SearchParams & {projectPath?:string}, SearchResult];
   "fs.list": [FsListParams, FsListResult];
   "fs.find": [FsFindParams, FsFindResult];
   "workspace.gitStatus": [WorkspacePathParams, GitStatusResult];

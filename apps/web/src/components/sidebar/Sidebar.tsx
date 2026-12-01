@@ -3,6 +3,8 @@ import {
   ArchiveRestoreIcon,
   ArrowUpCircleIcon,
   ChevronDownIcon,
+  CheckIcon,
+  ImageIcon,
   CircleAlertIcon,
   CodeIcon,
   CopyIcon,
@@ -13,7 +15,6 @@ import {
   FolderMinusIcon,
   FolderOpenIcon,
   FolderPlusIcon,
-  FolderXIcon,
   ListFilterIcon,
   LoaderCircleIcon,
   MessageCircleQuestionIcon,
@@ -36,10 +37,11 @@ import { useT } from "~/i18n";
 import { relativeTime } from "~/lib/format";
 import { cn, copyText, isMac } from "~/lib/utils";
 import { RpcFailure } from "~/api/protocol";
-import { type SidebarScope, setSidebarGroupOpen, setSidebarScope, THREAD_SOURCES, usePrefs } from "~/state/prefs";
+import { type SidebarScope, setSidebarGroupOpen, setSidebarScope, setSidebarProject, THREAD_SOURCES, usePrefs } from "~/state/prefs";
 import { actions, compareActive, hasUnseenFailure, isActiveRootThread, isCatalogStub, needsThreadAttention, useIsLocalDesktop, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
+import { ProjectIcon,ProjectIconDialog } from "../ProjectIcon";
 import { FolderBrowser } from "../FolderBrowser";
 import { useNow } from "../hooks";
 import { RenameDialog } from "../RenameDialog";
@@ -59,6 +61,7 @@ import {
   MenuRadioItem,
   MenuSeparator,
   MenuTrigger,
+  Popover,PopoverPopup,PopoverTrigger,
   Tip,
 } from "../ui/overlay";
 import { Kbd, Spinner } from "../ui/primitives";
@@ -372,7 +375,7 @@ const ThreadRow = memo(function ThreadRow({
   );
 });
 
-function ProjectMenuItems({ project, onArchive, onRemove }: { project: Pick<Project, "path" | "name" | "exists" | "pinned" | "hidden">; onArchive: () => void; onRemove: () => void }) {
+function ProjectMenuItems({ project, onArchive, onRemove,onIcon }: { project: Pick<Project, "path" | "name" | "exists" | "pinned" | "hidden">; onArchive: () => void; onRemove: () => void; onIcon:()=>void }) {
   const t = useT();
   const local = useIsLocalDesktop();
   return (
@@ -381,6 +384,8 @@ function ProjectMenuItems({ project, onArchive, onRemove }: { project: Pick<Proj
         <SquarePenIcon />
         {t("sidebar.newThread")}
       </MenuItem>
+      {project.exists?<MenuItem onClick={onIcon} data-project-icon-action><ImageIcon/>{t("project.icon")}</MenuItem>:null}
+      <MenuItem onClick={()=>{setSidebarProject(project.path);actions.toggleProject(project.path,true);}}><FolderIcon/>{t("project.only")}</MenuItem>
       <MenuItem onClick={() => void actions.updateProject(project.path, { pinned: !project.pinned })}>
         {project.pinned ? <PinOffIcon /> : <PinIcon />}
         {project.pinned ? t("sidebar.unpin") : t("sidebar.pin")}
@@ -427,6 +432,7 @@ const ProjectHeader = memo(function ProjectHeader({ row }: { row: Extract<Sideba
   const t = useT();
   const { project, collapsed, count, attention, suffix } = row;
   const [refusal, setRefusal] = useState<string | null>(null);
+  const [iconOpen,setIconOpen]=useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [archiving, setArchiving] = useState(false);
   const archive = async () => {
@@ -454,19 +460,16 @@ const ProjectHeader = memo(function ProjectHeader({ row }: { row: Extract<Sideba
       });
   return (
     <div className="group/project-folder relative pt-2">
-      <ContextMenu disabled={!real} content={() => <ProjectMenuItems project={project} onArchive={() => setArchiveOpen(true)} onRemove={() => void remove()} />}>
+      <ContextMenu disabled={!real} content={() => <ProjectMenuItems project={project} onArchive={() => setArchiveOpen(true)} onRemove={() => void remove()} onIcon={()=>setIconOpen(true)} />}>
         <button
           type="button"
           aria-expanded={!collapsed}
+          data-project-header={project.path}
           onClick={() => actions.toggleProject(project.path, collapsed)}
           title={project.path || undefined}
           className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-popup-open:bg-sidebar-row-hover"
         >
-          {project.exists ? (
-            <FolderIcon className="size-4 shrink-0 text-sidebar-muted-foreground" />
-          ) : (
-            <FolderXIcon className="size-4 shrink-0 text-sidebar-muted-foreground/70" />
-          )}
+          <ProjectIcon path={project.path}/>
           <span className={cn("min-w-0 flex-1 truncate text-sm font-medium text-sidebar-foreground/90", (!project.exists || project.hidden) && "text-sidebar-muted-foreground")}>
             {project.name}
             {suffix ? <span className="ms-1.5 font-normal text-xs text-sidebar-muted-foreground">{suffix}</span> : null}
@@ -486,7 +489,7 @@ const ProjectHeader = memo(function ProjectHeader({ row }: { row: Extract<Sideba
               <MoreHorizontalIcon />
             </MenuTrigger>
             <MenuPopup align="end">
-              <ProjectMenuItems project={project} onArchive={() => setArchiveOpen(true)} onRemove={() => void remove()} />
+              <ProjectMenuItems project={project} onArchive={() => setArchiveOpen(true)} onRemove={() => void remove()} onIcon={()=>setIconOpen(true)} />
             </MenuPopup>
           </Menu>
           <Tip label={t("sidebar.newThreadIn", { name: project.name })}>
@@ -501,6 +504,7 @@ const ProjectHeader = memo(function ProjectHeader({ row }: { row: Extract<Sideba
           </Tip>
         </span>
       ) : null}
+      {real&&iconOpen?<ProjectIconDialog project={project} open={iconOpen} onOpenChange={setIconOpen}/>:null}
       <Dialog open={archiveOpen} onOpenChange={(open) => !archiving && setArchiveOpen(open)}>
         <DialogPopup className="max-w-md">
           <div className="flex flex-col gap-4 p-5">
@@ -586,6 +590,7 @@ function AddProjectButton() {
             .addProject(path)
             .then((project) => {
               actions.toggleProject(project.path, true);
+              if(usePrefs.getState().sidebarProject)setSidebarProject(project.path);
               actions.navigate({ view: "new", projectPath: project.path, agentId: null });
             })
             .catch((error: unknown) => toast.error(errorMessage(error)));
@@ -888,6 +893,35 @@ function FilterMenu() {
   );
 }
 
+function ProjectFilter({selected,onSelect}:{selected:string|null;onSelect:(v:string|null)=>void}){
+  const t=useT();
+  const projects=useStore(s=>s.projects);
+  const dataDir=useStore(s=>s.app?.dataDir);
+  const showHidden=useStore(s=>s.filters.showHidden);
+  const [open,setOpen]=useState(false);
+  const [query,setQuery]=useState("");
+  const input=useRef<HTMLInputElement>(null);
+  const current=projects.find(p=>p.path===selected);
+  const filtered=projects.filter(p=>(showHidden||!p.hidden)&&!isQuickChatPath(p.path,dataDir)&&!isScratchOrTempPath(p.path)
+    &&(p.name+" "+p.path).toLowerCase().includes(query.trim().toLowerCase()));
+  const choose=(v:string|null)=>{onSelect(v);setOpen(false);};
+  return <Popover open={open} onOpenChange={v=>{setOpen(v);if(v)setQuery("");}}>
+    <PopoverTrigger aria-label={t("project.filter")} title={current?.name??t("project.all")} data-project-filter
+      className={cn("flex h-8 w-8 shrink-0 items-center justify-center rounded-md hover:bg-sidebar-row-hover",current&&"bg-sidebar-row-active ring-1 ring-sidebar-border")}>
+      {current?<ProjectIcon path={current.path}/>:<FolderIcon className="size-4 text-sidebar-muted-foreground"/>}
+    </PopoverTrigger>
+    <PopoverPopup align="start" className="w-[min(19rem,calc(100vw-1rem))]" initialFocus={input}>
+      <div className="flex items-center gap-2 border-b px-2"><SearchIcon className="size-4 text-muted-foreground"/>
+        <input ref={input} value={query} onChange={e=>setQuery(e.target.value)} placeholder={t("project.search")} className="h-9 min-w-0 flex-1 bg-transparent text-sm outline-none" onKeyDown={e=>{if(e.key==="Enter"&&filtered[0]){e.preventDefault();choose(filtered[0].path);}}}/></div>
+      <div className="max-h-[min(24rem,60vh)] overflow-y-auto p-1">
+        <button type="button" data-project-filter-all onClick={()=>choose(null)} className="flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-sm hover:bg-accent"><FolderIcon className="size-4 text-muted-foreground"/><span className="flex-1">{t("project.all")}</span>{!selected?<CheckIcon className="size-4"/>:null}</button>
+        <div className="my-1 border-t"/>
+        {filtered.map(p=><button type="button" key={p.path} data-project-filter-path={p.path} title={p.path} onClick={()=>choose(p.path)} className="flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-sm hover:bg-accent"><ProjectIcon path={p.path}/><span className="min-w-0 flex-1 truncate">{p.name}</span>{selected===p.path?<CheckIcon className="size-4"/>:null}</button>)}
+      </div>
+      <div className="flex items-center gap-2 border-t px-2 py-1 text-xs text-muted-foreground"><AddProjectButton/>{t("sidebar.addProject")}</div>
+    </PopoverPopup>
+  </Popover>;
+}
 function normalize(path: string | null) {
   return (path ?? "").replace(/[\\/]+$/, "").toLowerCase();
 }
@@ -919,6 +953,16 @@ export function SidebarContent() {
   const filtering = filters.agentIds.length > 0 || filters.sources.length > 0;
   const scoped = scope === "verre";
   const sidebarOrder = usePrefs((s) => s.sidebarOrder);
+  const selectedProject=usePrefs(s=>s.sidebarProject);
+  const ready=useStore(s=>s.threadsLoaded);
+  const currentProject=projects.find(p=>p.path===selectedProject&&(!p.hidden||filters.showHidden));
+  const projectPath=currentProject?.path??null;
+  useEffect(()=>{
+    if(ready&&selectedProject&&!currentProject)setSidebarProject(null);
+  },[ready,selectedProject,currentProject]);
+  useEffect(()=>{
+    if(projectPath&&ready){actions.toggleProject(projectPath,true);void actions.loadProjectThreads(projectPath);}
+  },[projectPath,ready]);
 
   const groups = useMemo(() => {
     const hiddenMembers=new Set<string>();
@@ -932,7 +976,7 @@ export function SidebarContent() {
         live:current.live,status:current.status,updatedAt:Math.max(root.updatedAt,current.updatedAt)};
     }
     const all = Object.values(projected)
-      .filter((thread) => !thread.parent && !hiddenMembers.has(thread.id))
+      .filter((thread) => !thread.parent && !hiddenMembers.has(thread.id) && (!projectPath||normalize(thread.cwd)===normalize(projectPath)))
       .sort((a, b) => b.updatedAt - a.updatedAt);
     const disabled = (agentId: string) =>
       hideDisabled && settings?.agents[agentId]?.enabled === false && !filters.agentIds.includes(agentId);
@@ -969,7 +1013,7 @@ export function SidebarContent() {
 
     const shown = projects.filter(
       (project) =>
-        (filters.showHidden || !project.hidden) &&
+        (filters.showHidden || !project.hidden) && (!projectPath||project.path===projectPath) &&
         !quickKey(normalize(project.path)) &&
         (scope === "all" || project.pinned || project.threadCount === 0 || byProject.has(normalize(project.path))),
     );
@@ -1003,7 +1047,7 @@ export function SidebarContent() {
       const containsActive = key === activeKey || list.some((thread) => thread.id === activeId);
       // Folders the user added (no sessions of their own yet) or pinned stay listed even when empty.
       const manual = project.pinned || (project.threadCount === 0 && !scoped);
-      const entry = { project, key, list, latest: latest ?? 0, containsActive, manual, sticky: project.pinned || busy || containsActive };
+      const entry = { project, key, list, latest: latest ?? 0, containsActive, manual: manual||project.path===projectPath, sticky: project.pinned || busy || containsActive || project.path===projectPath };
       if (entry.sticky) workspaces.push(entry);
       else if (!project.exists || isScratchOrTempPath(project.path)) {
         if (list.length > 0) missing.push(entry);
@@ -1014,7 +1058,7 @@ export function SidebarContent() {
     older.sort((a, b) => b.latest - a.latest);
     missing.sort((a, b) => b.latest - a.latest);
     return { workspaces, older, missing, other, quick, attention, suffixes, loaded };
-  }, [threads, handoffGroups, projects, filters, settings, dataDir, hideDisabled, activityDays, minute, activeId, openSummary, scope, scoped]);
+  }, [threads, handoffGroups, projects, filters, settings, dataDir, hideDisabled, activityDays, minute, activeId, openSummary, scope, scoped,projectPath]);
 
   const projectExpanded = useStore((s) => s.projectExpanded);
   const projectCursors = useStore((s) => s.projectCursors);
@@ -1095,7 +1139,7 @@ export function SidebarContent() {
     // A folder discovered from history whose threads are all filtered out (archived, internal,
     // another agent) would render as an empty row; only added, pinned or active folders stay.
     const listed = (entry: ProjectEntry) =>
-      filtering ? entry.list.length > 0 || entry.containsActive : entry.list.length > 0 || entry.manual || entry.sticky || remoteFor(entry) > 0;
+      filtering ? entry.list.length > 0 || entry.containsActive || entry.project.path===projectPath : entry.list.length > 0 || entry.manual || entry.sticky || remoteFor(entry) > 0;
 
     const add = (entry: ProjectEntry, defaultExpanded: boolean, suffix?: string) => {
       const { project, list } = entry;
@@ -1189,7 +1233,7 @@ export function SidebarContent() {
       projectsSection();
       quickSection();
     }
-    if (threadsCursor) out.push({ kind: "loadall", key: "loadall" });
+    if (threadsCursor&&!projectPath) out.push({ kind: "loadall", key: "loadall" });
     return out;
   }, [
     groups,
@@ -1209,7 +1253,7 @@ export function SidebarContent() {
     dataDir,
     projectCursors,
     threadsCursor,
-    sidebarOrder,
+    sidebarOrder,projectPath,
   ]);
 
   return (
@@ -1229,14 +1273,17 @@ export function SidebarContent() {
             icon={SquarePenIcon}
             label={t("sidebar.newThread")}
             active={route.view === "new"}
-            onClick={() => actions.navigate({ view: "new", projectPath: null, agentId: null })}
+            onClick={() => actions.navigate({ view: "new", projectPath, agentId: null })}
           />
-          <SidebarAction
-            icon={SearchIcon}
-            label={t("sidebar.search")}
-            onClick={() => useStore.setState({ paletteOpen: true })}
-            trailing={<Kbd className="pointer-coarse:hidden">{isMac ? "⌘K" : "Ctrl K"}</Kbd>}
-          />
+          <div className="flex items-center gap-0.5">
+            <div className="min-w-0 flex-1"><SidebarAction
+              icon={SearchIcon}
+              label={t("sidebar.search")}
+              onClick={() => useStore.setState({ paletteOpen: true })}
+              trailing={<Kbd className="pointer-coarse:hidden">{isMac ? "⌘K" : "Ctrl K"}</Kbd>}
+            /></div>
+            <ProjectFilter selected={projectPath} onSelect={setSidebarProject}/>
+          </div>
           {scope === "verre" ? (
             <div className="mt-1 flex items-center px-1">
               <button

@@ -86,6 +86,9 @@ export function CommandPalette() {
   const themeId = usePrefs((s) => s.themeId);
   const customThemes = usePrefs((s) => s.customThemes);
   const previewMode = usePreviewMode();
+  const selectedProject=usePrefs(s=>s.sidebarProject);
+  const [globalSearch,setGlobalSearch]=useState(false);
+  const projectPath=globalSearch?null:projects.find(p=>p.path===selectedProject)?.path??null;
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHit[] | null>(null);
   const [searching, setSearching] = useState(false);
@@ -97,7 +100,7 @@ export function CommandPalette() {
   useEffect(() => {
     if (!open) {
       setQuery("");
-      setHits(null);
+      setHits(null);setGlobalSearch(false);
     }
   }, [open]);
 
@@ -108,19 +111,22 @@ export function CommandPalette() {
       void ensureLocale("zh-Hant");
     }
     if (!q) {
+      setSearching(false);
       setHits(null);
       return;
     }
+    setHits(null);
     setSearching(true);
+    let valid=true;
     const handle = setTimeout(() => {
       client()
-        .request("search.threads", { query: q, limit: 30, includeHidden: showHidden })
-        .then((result) => setHits(result.hits.filter((hit) => !isExcludedCodexThread(hit.thread))))
-        .catch(() => setHits([]))
-        .finally(() => setSearching(false));
+        .request("search.threads", { query: q, limit: 30, includeHidden: showHidden,...(projectPath?{projectPath}:{}) })
+        .then((result) => {if(valid)setHits(result.hits.filter((hit) => !isExcludedCodexThread(hit.thread)));})
+        .catch(() => {if(valid)setHits([]);})
+        .finally(() => {if(valid)setSearching(false);});
     }, 120);
-    return () => clearTimeout(handle);
-  }, [query, showHidden]);
+    return () => {valid=false;clearTimeout(handle);};
+  }, [query, showHidden,projectPath]);
 
   const openThread = (thread: ThreadSummary) => {
     close();
@@ -162,7 +168,7 @@ export function CommandPalette() {
       ];
     }
     const recent = Object.values(threads)
-      .filter((thread) => !thread.archived && !isCatalogStub(thread) && visible(thread))
+      .filter((thread) => !thread.archived && !isCatalogStub(thread) && visible(thread) && (!projectPath||thread.cwd===projectPath))
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, 8)
       .map((thread) => threadEntry(thread));
@@ -175,7 +181,7 @@ export function CommandPalette() {
         meta: isMac ? "⌘N" : "Ctrl N",
         run: () => {
           close();
-          actions.navigate({ view: "new", projectPath: null, agentId: null });
+          actions.navigate({ view: "new", projectPath: selectedProject, agentId: null });
         },
       },
       {
@@ -220,7 +226,7 @@ export function CommandPalette() {
       { label: t("palette.recent"), entries: recent },
       { label: t("palette.actions"), entries: commands },
     ];
-  }, [hits, threads, t, visible, agents, projects, query, themeId, customThemes, previewMode]);
+  }, [hits, threads, t, visible, agents, projects, query, themeId, customThemes, previewMode,projectPath,selectedProject]);
 
   const flat = sections.flatMap((section) => section.entries);
   useEffect(() => setActive(0), [hits, query]);
@@ -255,6 +261,7 @@ export function CommandPalette() {
                 }}
                 className="h-12 min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-placeholder sm:text-sm"
               />
+              {selectedProject?<button type="button" onClick={()=>setGlobalSearch(v=>!v)} className="max-w-36 truncate rounded-md border px-2 py-1 text-xs" title={t("project.filter")}>{globalSearch?t("project.all"):projects.find(p=>p.path===projectPath)?.name}</button>:null}
               <Kbd className="max-sm:hidden">Esc</Kbd>
             </div>
             <div ref={listRef} className="min-h-0 overflow-y-auto p-2">

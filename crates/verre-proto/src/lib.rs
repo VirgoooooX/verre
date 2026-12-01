@@ -191,6 +191,9 @@ pub struct Project {
     /// Normalized absolute path; also the project id.
     pub path: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub icon: Option<String>,
     pub exists: bool,
     pub pinned: bool,
     pub hidden: bool,

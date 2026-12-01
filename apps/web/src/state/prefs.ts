@@ -115,6 +115,7 @@ export interface PrefsData {
   sidebarWidth?: number;
   /** `verre` limits the sidebar to threads started in Verre; search still covers everything. */
   sidebarScope?: SidebarScope;
+  sidebarProject?: string | null;
   /** Which of Projects and Quick chats comes first in the sidebar. */
   sidebarOrder?: SidebarOrder;
   /** Explicit open (true) or closed (false) state of sidebar groups (older, missing, automated runs). */
@@ -275,6 +276,7 @@ interface UiPrefs {
   sidebarCollapsed: boolean;
   sidebarWidth: number;
   sidebarScope: SidebarScope;
+  sidebarProject: string | null;
   sidebarOrder: SidebarOrder;
   sidebarGroupsOpen: Record<string, boolean>;
   drawerWidth: number;
@@ -309,6 +311,7 @@ function derived(prefs: PrefsData): UiPrefs {
     sidebarCollapsed: prefs.sidebarCollapsed ?? false,
     sidebarWidth: clampSidebarWidth(prefs.sidebarWidth),
     sidebarScope: prefs.sidebarScope === "verre" ? "verre" : "all",
+    sidebarProject: typeof prefs.sidebarProject==="string"?prefs.sidebarProject:null,
     sidebarOrder: prefs.sidebarOrder === "quickChats" ? "quickChats" : "projects",
     sidebarGroupsOpen: prefs.sidebarGroupsOpen && typeof prefs.sidebarGroupsOpen === "object" ? prefs.sidebarGroupsOpen : {},
     drawerWidth: clampDrawerWidth(typeof prefs.drawerWidth === "number" ? prefs.drawerWidth : 480),
@@ -495,6 +498,10 @@ export function setHideDisabledAgentHistory(hideDisabledAgentHistory: boolean) {
 export function setSidebarCollapsed(sidebarCollapsed: boolean) {
   savePrefs({ sidebarCollapsed });
   usePrefs.setState({ sidebarCollapsed });
+}
+
+export function setSidebarProject(sidebarProject:string|null) {
+  savePrefs({sidebarProject},true);usePrefs.setState({sidebarProject});
 }
 
 export function setSidebarScope(sidebarScope: SidebarScope) {

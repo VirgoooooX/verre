@@ -43,6 +43,7 @@ import { useHeaderChromeClass, useWindowDragProps } from "../WindowChrome";
 import { RpcFailure } from "~/api/protocol";
 import { Composer } from "./Composer";
 import { HeaderUsage } from "./HeaderUsage";
+import { ProjectIcon } from "../ProjectIcon";
 import { RequestItem } from "./Items";
 import { SignInCard } from "./NewThread";
 import { prepare } from "./OptionPicker";
@@ -412,7 +413,7 @@ function ThreadHeader({ thread, threadId, activeId,selectedAgentId }: { thread: 
             {active.live && !editing ? (
               <span className="size-1.5 shrink-0 rounded-full bg-success" aria-label={t("thread.live")} />
             ) : null}
-            {projectLabel ? <span className="max-w-36 truncate">{projectLabel}</span> : null}
+            {projectLabel ? <>{!quickChat?<ProjectIcon path={cwd}/>:null}<span className="max-w-36 truncate">{projectLabel}</span></> : null}
           </button>
         </Tip>
         {projectLabel ? <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground/45" /> : null}

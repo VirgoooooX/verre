@@ -58,6 +58,30 @@ const shots = [
     {type:"clickSelector",selector:"header [data-header-usage]"},{type:"wait",ms:200},
     {type:"assert",expression:'!!document.querySelector("[data-header-usage][data-popup-open]")'},
   ]]),
+  ["project-filter-desktop", "/t/"+MAIN+"?theme=light", desktop, [
+    {type:"wait",ms:300},
+    {type:"clickSelector",selector:"[data-project-filter]"},{type:"wait",ms:200},
+    {type:"assert",expression:'document.querySelectorAll("[data-project-filter-path]").length>=2'},
+    {type:"clickSelector",selector:'[data-project-filter-path$="atlas-api"]'},{type:"wait",ms:450},
+    {type:"assert",expression:'[...document.querySelectorAll("[data-project-header]")].every(e=>e.getAttribute("data-project-header").endsWith("atlas-api"))&&document.querySelectorAll("[data-project-header]").length===1'},
+    {type:"assert",expression:'location.pathname.includes("codex")'},
+    {type:"assert",expression:'JSON.parse(localStorage.getItem("verre:prefs")).sidebarProject.endsWith("atlas-api")'},
+    {type:"reload"},{type:"wait",ms:900},
+    {type:"assert",expression:'document.querySelectorAll("[data-project-header]").length===1&&document.querySelector("[data-project-header]").getAttribute("data-project-header").endsWith("atlas-api")'},
+    {type:"clickSelector",selector:"[data-project-filter]"},{type:"wait",ms:200},
+    {type:"clickSelector",selector:"[data-project-filter-all]"},{type:"wait",ms:300},
+    {type:"assert",expression:'document.querySelectorAll("[data-project-header]").length>1'},
+  ]],
+  ["project-icons-desktop", "/t/"+MAIN+"?theme=light", desktop, [
+    {type:"wait",ms:400},
+    {type:"assert",expression:'!!document.querySelector("[data-project-header] img")'},
+    {type:"contextSelector",selector:'[data-project-header$="verre"]'},
+    {type:"wait",ms:250},{type:"clickSelector",selector:"[data-project-icon-action]"},{type:"wait",ms:400},
+    {type:"assert",expression:'!!document.querySelector("[data-project-icon-dialog]")'},
+    {type:"assert",expression:'document.querySelectorAll("[data-project-image]").length===3'},
+    {type:"clickSelector",selector:'[data-project-image="assets/logo.png"]'},{type:"wait",ms:350},
+    {type:"assert",expression:'!document.querySelector("[data-project-icon-dialog]")'},
+  ]],
   ["sidebar-resize-desktop", `/t/${MAIN}?theme=light`, desktop, [
     {type:"assert",expression:'!!document.querySelector("[data-sidebar-resizer]")'},
     {type:"drag",selector:"[data-sidebar-resizer]",dx:160},
@@ -276,6 +300,12 @@ async function capture(name, path, view, actions = []) {
         await cdp("Page.reload",{},sessionId);
         await loaded;
       }
+      if(action.type==="contextSelector"){
+        const {result}=await cdp("Runtime.evaluate",{expression:"(()=>{const r=document.querySelector("+JSON.stringify(action.selector)+").getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()",returnByValue:true},sessionId);
+        const {x,y}=result.value;
+        await cdp("Input.dispatchMouseEvent",{type:"mousePressed",x,y,button:"right",buttons:2,clickCount:1},sessionId);
+        await cdp("Input.dispatchMouseEvent",{type:"mouseReleased",x,y,button:"right",buttons:0,clickCount:1},sessionId);
+      }
       if(action.type==="clickSelector"){
         const {result}=await cdp("Runtime.evaluate",{expression:`(()=>{const e=document.querySelector(${JSON.stringify(action.selector)});if(!e||e.disabled)return false;e.click();return true;})()`,returnByValue:true},sessionId);
         if(!result.value)throw new Error("Cannot click "+action.selector);
@@ -305,7 +335,7 @@ async function capture(name, path, view, actions = []) {
     writeFileSync(file, Buffer.from(data, "base64"));
     console.log(`✓ ${name} (${view.width}x${view.height}@${view.scale}x) ${file}`);
   } catch (error) {
-    if (name.startsWith("handoff-v3") || name.startsWith("sidebar-resize")) process.exitCode=1;
+    if (name.startsWith("handoff-v3") || name.startsWith("sidebar-resize") || name.startsWith("project-")) process.exitCode=1;
     console.log(`✗ ${name}: ${error.message}`);
   } finally {
     await cdp("Target.closeTarget", { targetId }).catch(() => undefined);

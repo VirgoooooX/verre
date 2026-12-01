@@ -407,6 +407,7 @@ pub(crate) fn read_file(
         .to_ascii_lowercase();
     let image = match extension.as_str() {
         "png" => Some(("image/png", b"\x89PNG\r\n\x1a\n".as_slice())),
+        "ico" => Some(("image/x-icon", b"\x00\x00\x01\x00".as_slice())),
         "jpg" | "jpeg" => Some(("image/jpeg", b"\xff\xd8\xff".as_slice())),
         "webp" => Some(("image/webp", b"RIFF".as_slice())),
         "gif" => Some(("image/gif", b"GIF".as_slice())),

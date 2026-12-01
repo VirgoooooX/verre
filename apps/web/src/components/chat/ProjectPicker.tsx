@@ -1,10 +1,11 @@
-import { CheckIcon, ChevronDownIcon, FolderIcon, FolderPlusIcon, FolderXIcon, MessageSquareIcon, SearchIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, FolderPlusIcon, MessageSquareIcon, SearchIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import type { Project } from "~/api/types";
 import { useT } from "~/i18n";
 import { tildePath } from "~/lib/format";
 import { cn } from "~/lib/utils";
 import { useStore } from "~/state/store";
+import { ProjectIcon } from "../ProjectIcon";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/overlay";
 import { composerControlClass } from "./OptionPicker";
 
@@ -40,7 +41,7 @@ export function ProjectPicker({
       }}
     >
       <PopoverTrigger className={cn(composerControlClass, "max-w-full font-normal text-muted-foreground")} aria-label={t("composer.project")}>
-        {value ? <FolderIcon /> : <MessageSquareIcon />}
+        {value ? <ProjectIcon path={value}/> : <MessageSquareIcon />}
         <span className="min-w-0 truncate">{value ? (current?.name ?? tildePath(value, home)) : t("composer.quickChat")}</span>
         {value ? <span className="hidden min-w-0 truncate font-mono text-[11px] text-muted-foreground/70 sm:inline">{tildePath(value, home)}</span> : null}
         <ChevronDownIcon className="size-3 opacity-70" />
@@ -99,7 +100,7 @@ export function ProjectPicker({
               }}
               className="flex w-full min-w-0 items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent disabled:opacity-50 disabled:hover:bg-transparent"
             >
-              {project.exists ? <FolderIcon className="size-4 shrink-0 text-muted-foreground" /> : <FolderXIcon className="size-4 shrink-0 text-muted-foreground" />}
+              <ProjectIcon path={project.path}/>
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="truncate">{project.name}</span>
                 <span className="truncate font-mono text-[11px] text-muted-foreground">{tildePath(project.path, home)}</span>

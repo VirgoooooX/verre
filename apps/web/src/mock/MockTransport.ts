@@ -468,6 +468,7 @@ export class MockTransport implements Transport {
     const hits: Result<"search.threads">["hits"] = [];
     const hidden = new Set(this.projects.filter((p) => p.hidden).map((p) => p.path));
     for (const thread of this.threads.values()) {
+      if(params.projectPath&&thread.summary.cwd!==params.projectPath)continue;
       if (!params.includeHidden && thread.summary.cwd && hidden.has(thread.summary.cwd)) continue;
       for (const source of [thread.summary.title, ...thread.items.map(textOf)]) {
         const index = source.toLowerCase().indexOf(query);
@@ -621,11 +622,14 @@ export class MockTransport implements Transport {
       const project = this.projects.find((p) => p.path === params.path);
       if (!project) throw new RpcFailure("not_found", "Unknown project");
       if (params.name !== undefined) project.name = params.name;
+      if(params.icon!==undefined){if(params.icon)project.icon=params.icon;else delete project.icon;}
       if (params.pinned !== undefined) project.pinned = params.pinned;
       if (params.hidden !== undefined) project.hidden = params.hidden;
       this.emit({ event: "projects.updated", data: { projects: this.projects } });
       return project;
     },
+    "projects.icon": (params) => params.file||params.path.endsWith("verre")?"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=":null,
+    "projects.images": (params) => ["public/favicon.svg","assets/logo.png","assets/cover.jpg"].filter(p=>p.includes(params.query)),
     "threads.active": () => ({
       threads: [...this.threads.values()].map((thread) => thread.summary).filter((thread) =>
         !thread.parent && (thread.status === "running" || thread.status === "awaiting_input" ||

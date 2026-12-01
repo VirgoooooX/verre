@@ -296,6 +296,7 @@ pub struct ProjectAddParams {
 pub struct ProjectUpdateParams {
     pub path: String,
     pub name: Option<String>,
+    pub icon: Option<String>,
     pub pinned: Option<bool>,
     pub hidden: Option<bool>,
 }

@@ -7,7 +7,7 @@ export type Project = {
 /**
  * Normalized absolute path; also the project id.
  */
-path: string, name: string, exists: boolean, pinned: boolean, hidden: boolean, threadCount: number, lastActivityAt: number | null, 
+path: string, name: string, icon?: string, exists: boolean, pinned: boolean, hidden: boolean, threadCount: number, lastActivityAt: number | null,
 /**
  * Human-initiated root thread count (excludes child and internal/automated sessions).
  */

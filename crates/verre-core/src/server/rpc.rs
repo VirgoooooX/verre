@@ -255,6 +255,42 @@ async fn call(
             empty()
         }
         "projects.update" => output(core.update_project(parse(params)?)?),
+        "projects.icon" | "projects.images" => {
+            #[derive(serde::Deserialize)]
+            struct Params {
+                path: String,
+                file: Option<String>,
+                query: Option<String>,
+            }
+            let params: Params = parse(params)?;
+            let project = core
+                .projects()?
+                .into_iter()
+                .find(|p| p.path == params.path)
+                .ok_or_else(|| bad_request("Unknown project"))?;
+            let root = files::directory(Path::new(&project.path))?;
+            if method == "projects.images" {
+                output(
+                    tokio::task::spawn_blocking(move || {
+                        crate::project_icons::images(&root, &params.query.unwrap_or_default())
+                    })
+                    .await
+                    .map_err(internal)?,
+                )
+            } else {
+                output(
+                    tokio::task::spawn_blocking(move || match params.file {
+                        Some(file) => crate::project_icons::read(&root, &file).map(Some),
+                        None => Ok(crate::project_icons::resolve(
+                            &root,
+                            project.icon.as_deref(),
+                        )),
+                    })
+                    .await
+                    .map_err(internal)??,
+                )
+            }
+        }
         "threads.list" => output(core.threads(parse(params)?)?),
         "threads.active" => output(core.active_threads()?),
         "threads.open" => {
@@ -479,7 +515,17 @@ async fn call(
             let params: ThreadRawParams = parse(params)?;
             output(core.thread(&params.thread_id).await?.raw(params)?)
         }
-        "search.threads" => output(core.search(parse(params)?)?),
+        "search.threads" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Params {
+                #[serde(flatten)]
+                search: SearchParams,
+                project_path: Option<String>,
+            }
+            let p: Params = parse(params)?;
+            output(core.search_project_threads(p.search, None, None, p.project_path.as_deref())?)
+        }
         "fs.list" => {
             let params: FsListParams = parse(params)?;
             let path = params
