@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, path::Path};
 
 use serde_json::{json, Value};
 use verre_agent_api::Result;
-use verre_proto::{ConfigCategory, ConfigChoice, ConfigOption};
+use verre_proto::{ConfigCategory, ConfigChoice, ConfigOption, ContentBlock, SlashCommand};
 
 use crate::{
     bad_request,
@@ -13,6 +13,7 @@ use crate::{
 #[derive(Default)]
 pub(crate) struct Catalog {
     models: Vec<Value>,
+    skills: Vec<Value>,
     modes: Vec<Value>,
     permissions: Vec<Value>,
     approvals: Option<Vec<Value>>,
@@ -49,10 +50,96 @@ impl Catalog {
                 }
             });
         }
+        let params = cwd.map_or_else(
+            || json!({"forceReload":true}),
+            |cwd| json!({"cwds":[cwd],"forceReload":true}),
+        );
+        if let Ok(response) = app.call("skills/list", params).await {
+            catalog.skills = array(&response["data"])
+                .iter()
+                .flat_map(|entry| array(&entry["skills"]))
+                .filter(|skill| skill["enabled"] == true)
+                .cloned()
+                .collect();
+        }
         let requirements = app.requirements().await;
         catalog.approvals = requirements["allowedApprovalPolicies"].as_array().cloned();
         catalog.sandboxes = requirements["allowedSandboxModes"].as_array().cloned();
         Ok(catalog)
+    }
+
+    fn named_skills(&self) -> BTreeMap<String, &Value> {
+        let mut names = BTreeMap::new();
+        for skill in &self.skills {
+            let (Some(name), Some(_path)) = (skill["name"].as_str(), skill["path"].as_str()) else {
+                continue;
+            };
+            if name.is_empty() || name.chars().any(char::is_whitespace) {
+                continue;
+            }
+            let key = if names.contains_key(name) {
+                let plugin = skill["pluginId"].as_str().unwrap_or("local");
+                format!("{plugin}:{name}")
+            } else {
+                name.to_owned()
+            };
+            names.entry(key).or_insert(skill);
+        }
+        names
+    }
+
+    pub(crate) fn commands(&self) -> Vec<SlashCommand> {
+        self.named_skills()
+            .into_iter()
+            .map(|(name, skill)| SlashCommand {
+                name,
+                description: string(&skill["interface"], "shortDescription")
+                    .or_else(|| string(skill, "shortDescription"))
+                    .or_else(|| string(skill, "description")),
+                input_hint: Some("Native Codex skill".into()),
+            })
+            .collect()
+    }
+
+    pub(crate) fn input(&self, content: Vec<ContentBlock>) -> Result<Value> {
+        let names = self.named_skills();
+        let mut selected = BTreeMap::new();
+        for block in &content {
+            let ContentBlock::Text { text } = block else {
+                continue;
+            };
+            // Portable history is a separate prefix, not a command. Only inspect the new user text.
+            let actual = if text.starts_with("[[verre-context-v2:") {
+                text.split_once("\n[[/verre-context-v2:")
+                    .and_then(|(_, rest)| rest.split_once("]]\n"))
+                    .map(|(_, tail)| tail)
+                    .unwrap_or(text)
+            } else {
+                text
+            };
+            if let Some(command) = actual
+                .trim_start()
+                .strip_prefix('/')
+                .or_else(|| actual.trim_start().strip_prefix('$'))
+            {
+                let name = command.split_whitespace().next().unwrap_or_default();
+                if let Some(skill) = names.get(name) {
+                    if let (Some(name), Some(path)) =
+                        (skill["name"].as_str(), skill["path"].as_str())
+                    {
+                        selected.insert(
+                            path.to_owned(),
+                            json!({"type":"skill","name":name,"path":path}),
+                        );
+                    }
+                }
+            }
+        }
+        let mut input = crate::mapping::input(content)?;
+        if let Some(items) = input.as_array_mut() {
+            items.extend(selected.into_values());
+        }
+        Ok(input)
     }
 
     fn model(&self, selected: &BTreeMap<String, String>) -> Option<&Value> {
@@ -406,4 +493,36 @@ fn launch_browser(url: &str) -> Result<()> {
         return Err(unavailable("Could not open the Codex sign-in URL"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod skill_tests {
+    use super::*;
+    #[test]
+    fn native_skill_catalog_and_structured_input() {
+        let catalog = Catalog {
+            skills: vec![
+                json!({"name":"pdf:pdf","path":"C:/skills/pdf/SKILL.md","description":"Read PDF","enabled":true,"pluginId":"pdf"}),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(catalog.commands()[0].name, "pdf:pdf");
+        let input = catalog
+            .input(vec![ContentBlock::Text {
+                text: "/pdf:pdf inspect the document".into(),
+            }])
+            .unwrap();
+        assert_eq!(
+            input[1],
+            json!({"type":"skill","name":"pdf:pdf","path":"C:/skills/pdf/SKILL.md"})
+        );
+        let input=catalog.input(vec![ContentBlock::Text{text:"[[verre-context-v2:abc]]\n/other historical input\n[[/verre-context-v2:abc]]\n/pdf:pdf inspect".into()}]).unwrap();
+        assert_eq!(input[1]["type"], "skill");
+        let input = catalog
+            .input(vec![ContentBlock::Text {
+                text: "/unknown".into(),
+            }])
+            .unwrap();
+        assert_eq!(input.as_array().unwrap().len(), 1);
+    }
 }

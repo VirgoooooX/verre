@@ -909,6 +909,7 @@ export function SidebarContent() {
   const remoteClient = useStore((s) => s.app?.remoteClient ?? false);
   const activeId = route.view === "thread" ? route.threadId : null;
   const openSummary = useStore((s) => (activeId ? s.open[activeId]?.summary : undefined));
+  const handoffGroups=useStore(s=>s.handoffGroups);
   const activityDays = usePrefs((s) => s.sidebarActivityDays);
   const hideDisabled = usePrefs((s) => s.hideDisabledAgentHistory);
   const scope = usePrefs((s) => s.sidebarScope);
@@ -920,8 +921,18 @@ export function SidebarContent() {
   const sidebarOrder = usePrefs((s) => s.sidebarOrder);
 
   const groups = useMemo(() => {
-    const all = Object.values(threads)
-      .filter((thread) => !thread.parent)
+    const hiddenMembers=new Set<string>();
+    const projected={...threads};
+    for(const group of Object.values(handoffGroups)){
+      const root=threads[group.anchor];
+      if(!root)continue;
+      for(const id of group.members)if(id!==group.anchor)hiddenMembers.add(id);
+      const current=threads[group.active];
+      if(current)projected[group.anchor]={...root,agentId:current.agentId,model:current.model,resumable:current.resumable,
+        live:current.live,status:current.status,updatedAt:Math.max(root.updatedAt,current.updatedAt)};
+    }
+    const all = Object.values(projected)
+      .filter((thread) => !thread.parent && !hiddenMembers.has(thread.id))
       .sort((a, b) => b.updatedAt - a.updatedAt);
     const disabled = (agentId: string) =>
       hideDisabled && settings?.agents[agentId]?.enabled === false && !filters.agentIds.includes(agentId);
@@ -1003,7 +1014,7 @@ export function SidebarContent() {
     older.sort((a, b) => b.latest - a.latest);
     missing.sort((a, b) => b.latest - a.latest);
     return { workspaces, older, missing, other, quick, attention, suffixes, loaded };
-  }, [threads, projects, filters, settings, dataDir, hideDisabled, activityDays, minute, activeId, openSummary, scope, scoped]);
+  }, [threads, handoffGroups, projects, filters, settings, dataDir, hideDisabled, activityDays, minute, activeId, openSummary, scope, scoped]);
 
   const projectExpanded = useStore((s) => s.projectExpanded);
   const projectCursors = useStore((s) => s.projectCursors);

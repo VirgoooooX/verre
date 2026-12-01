@@ -24,11 +24,17 @@ export function logicalRows(sessions: ReadonlyArray<{ summary: ThreadSummary; it
 
 /** A handoff is available verbatim in its native thread, but should not duplicate
  * the earlier turns in the logical transcript. Only our explicit marker is folded. */
-export function foldHandoff(item: Extract<Item, { type: "user_message" }>, memberIds: readonly string[]) {
+export function foldHandoff(item: Extract<Item, { type: "user_message" }>, memberIds: readonly string[], markers: readonly string[] = []) {
   let folded = 0;
   const content = item.content.map((block) => {
     if (block.type !== "text") return block;
-    const text = block.text.replace(/\[verre-handoff:v1\](\{[^\n]*\})\n([\s\S]*?)\[\/verre-handoff:v1\]/g,
+    let value = block.text;
+    for (const marker of markers) {
+      const start = "[[verre-context-v2:" + marker + "]]\n";
+      const end = "[[/verre-context-v2:" + marker + "]]\n";
+      if (value.startsWith(start)) { const pos = value.indexOf(end, start.length); if (pos >= 0) { value = value.slice(pos + end.length); folded++; } }
+    }
+    const text = value.replace(/\[verre-handoff:v1\](\{[^\n]*\})\n([\s\S]*?)\[\/verre-handoff:v1\]/g,
       (whole, raw: string) => {
         try {
           const value = JSON.parse(raw);

@@ -237,18 +237,38 @@ async fn call(
             let thread = core.thread(&params.thread_id).await?;
             output(thread.items(params.before, params.limit))
         }
+        "handoff.groups" => output(crate::handoff::groups(core)),
         "handoff.group" => {
             let params: ThreadIdParams = parse(params)?;
             core.thread(&params.thread_id).await?;
-            let members = core.home.read_state(|state| {
-                state
-                    .handoff_groups
-                    .values()
-                    .find(|members| members.contains(&params.thread_id))
-                    .cloned()
-                    .unwrap_or_else(|| vec![params.thread_id])
-            });
-            output(serde_json::json!({ "members": members }))
+            output(crate::handoff::group(core, &params.thread_id))
+        }
+        "handoff.turn" => {
+            let params: crate::handoff::TurnParams = parse(params)?;
+            let recover_only = params.recover_only.unwrap_or_default();
+            let key = client_message_key(client, params.client_message_id.clone(), recover_only)?
+                .ok_or_else(|| bad_request("A client message ID is required"))?;
+            // Check the existing project's path before allowing remote dispatch.
+            if client.remote() && !recover_only {
+                let summary = core
+                    .thread(&params.thread_id)
+                    .await?
+                    .snapshot(Some(1))
+                    .thread;
+                let cwd = summary
+                    .cwd
+                    .ok_or_else(|| bad_request("No conversation workspace"))?;
+                checked_cwd(state, &cwd)?;
+            }
+            let key = serde_json::to_string(&key).map_err(internal)?;
+            let core = core.clone();
+            let result =
+                tokio::spawn(async move { crate::handoff::turn(&core, params, key).await })
+                    .await
+                    .map_err(internal)??;
+            let thread = state.core.thread(&result.thread.id).await?;
+            connection.subscribe(result.thread.id.clone(), thread, 0);
+            output(result)
         }
         "handoff.link" => {
             #[derive(serde::Deserialize)]

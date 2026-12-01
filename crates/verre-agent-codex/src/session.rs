@@ -640,12 +640,19 @@ impl Session for Live {
         &self.id
     }
 
+    fn initial_options(&self) -> Option<verre_agent_api::AgentOptions> {
+        Some(verre_agent_api::AgentOptions {
+            options: self.catalog.options(&self.state.lock().unwrap().selected),
+            commands: self.catalog.commands(),
+        })
+    }
+
     fn current_options(&self) -> Option<Vec<ConfigOption>> {
         Some(self.catalog.options(&self.state.lock().unwrap().selected))
     }
 
     async fn send(&self, content: Vec<ContentBlock>) -> Result<()> {
-        let input = mapping::input(content.clone())?;
+        let input = self.catalog.input(content.clone())?;
         let _operation = self.operations.lock().await;
         let active = {
             let state = self.state.lock().unwrap();

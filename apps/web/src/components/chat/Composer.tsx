@@ -86,6 +86,7 @@ export interface ComposerProps {
   options: ConfigOption[];
   defaultOptions?: Record<string, string>;
   commands: SlashCommand[];
+  onDiscoverCommands?: () => void;
   onOptionChange: (optionId: string, value: string) => void;
   onSubmit: (content: ContentBlock[]) => Promise<void>;
   onStop?: () => void;
@@ -189,6 +190,7 @@ export function Composer(props: ComposerProps) {
   const updateTrigger = (text: string, caret: number) => {
     const next = findTrigger(text, caret);
     setTrigger(next);
+    if (next?.kind === "command" && trigger?.kind !== "command" && !props.commands.length) props.onDiscoverCommands?.();
     if (next?.kind !== trigger?.kind || next?.query !== trigger?.query) setHighlight(0);
   };
 
@@ -214,7 +216,9 @@ export function Composer(props: ComposerProps) {
 
   const openTrigger = (next: string, caret: number) => {
     setDraft(next);
-    setTrigger(findTrigger(next, caret));
+    const found = findTrigger(next, caret);
+    setTrigger(found);
+    if (found?.kind === "command" && !props.commands.length) props.onDiscoverCommands?.();
     setHighlight(0);
     requestAnimationFrame(() => {
       textareaRef.current?.focus();
@@ -361,7 +365,7 @@ export function Composer(props: ComposerProps) {
   const contextVisible = showContext && !!contextUsed && contextUsed > 0 && !!contextWindow && contextWindow > 0;
   const limitsVisible = showLimits && limits.limits.length > 0;
   const canMention = Boolean(props.cwd) && !props.readOnly;
-  const canCommand = props.commands.length > 0 && !props.readOnly;
+  const canCommand = !props.readOnly;
 
   const queuedPreview = (content: ContentBlock[]) => {
     const text = content
@@ -443,7 +447,7 @@ export function Composer(props: ComposerProps) {
           void addFiles(event.dataTransfer.files);
         }}
       >
-        {trigger && (suggestions.length > 0 || trigger.kind === "mention") ? (
+        {trigger ? (
           <div className="dropdown-glass absolute inset-x-0 bottom-full z-20 mb-2 overflow-hidden rounded-xl shadow-[0_16px_40px_-18px_rgb(0_0_0/55%)]">
             <div className="px-3 pt-2 pb-1 text-xs font-medium text-muted-foreground">
               {trigger.kind === "command" ? t("composer.commands") : t("composer.files")}

@@ -327,6 +327,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
           options={options}
           defaultOptions={defaults}
           commands={commands}
+          onDiscoverCommands={()=>{if(!loadingOptions)prepareOptions();}}
           onOptionChange={changeOption}
           onSubmit={async (content) => {
             if (!agent) return;

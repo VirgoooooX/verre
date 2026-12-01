@@ -1,52 +1,47 @@
-# Harness Handoff — prototype v2
+# Harness Handoff — V3
 
-This fork adds an opt-in, human-directed context transfer without replacing Verre's native agents or its thread IDs. It borrows the full/delta approach from T3 Code, not its orchestration runtime or prompt injection. It does not automatically send prompts.
+The application keeps a stable conversation route and draft key (the group's anchor), while the server chooses the active native session. The user chooses a harness/model in the composer and sends a normal request. No preview/paste/new-window handoff is needed.
 
-## Try it
+## Usage
 
-1. Open an idle conversation with a completed turn.
-2. Select **Switch harness / 接力** above the composer.
-3. Select an installed target agent. Pick a new session or an existing, resumable native session in the same workspace.
-4. Select **Prepare handoff**. Review the context and edit it if necessary. If you delete substantive history, also remove the cursor marker; otherwise the next transfer may incorrectly consider it received.
-5. Select **Open target draft**. Add your own next instruction and explicitly send from the target composer.
-6. For the return trip, the linked native session is selected automatically. Use the combined timeline or switch back to the native view for full tool details. The first transfer is full visible text; later transfers use the latest source cursor actually present in the target transcript. Existing drafts are not overwritten.
+1. Open a conversation, including imported read-only native history with a valid workspace.
+2. Choose an installed harness in the composer. The selected agent's model options and native slash-command catalog are loaded.
+3. Enter a normal instruction and press Send. The server creates or resumes the target native session, constructs the necessary context, and records delivery metadata.
+4. Switch back in the same window to reuse the earlier native session. For a read-only source, a new writable native continuation is linked while preserving the original historical member.
+5. Type / at the start of the input to select a native skill or command. If the catalog is not loaded, the composer requests it. Codex skills use native typed skill input; Pi and ACP use the commands advertised by their native protocol.
+6. The combined timeline folds server-created handoff wrappers and shows a transfer separator. The optional native session view exposes original messages and detailed tool activity. Linked sessions are grouped in the sidebar when their anchor is loaded.
 
-## What this version does not do
+## Implementation
 
-- No background dispatch, automatic delegation or account rotation. Logical groups persist in Verre state; one native session per harness per group. Native sidebar entries remain separate. A pending new-session association is not persisted before Send.
-- It uses the thread inventory currently loaded by Verre; an existing target outside that inventory may need to be opened first.
-- The input is limited to 32,000 characters approximately, not model tokens. It transfers user/assistant text, file references, tool names/status and notices, but not tool payloads, images, hidden reasoning or model state.
-- If earlier entries are truncated, the draft warns and omits the delivery cursor.
-- The cursor is a prototype marker carried in a normal, editable user message, not a trusted receipt or exactly-once server-side ledger. A changed/rolled-back history can require a full rebuild; editing the marker or its body can invalidate its meaning.
-- Native live history freshness depends on Verre's existing adapter and refresh mechanism. Do not write concurrently to the same native session. Check the working tree and any background processes before continuing with another agent.
-- Antigravity uses the same human-directed draft flow. Consumer sign-in must not be used for autonomous cross-agent dispatch. Use user-authored instructions and review any context before sending.
-- Pi uses its installed native CLI in RPC mode, with read-only JSONL history, native resume, models, thinking level, stream events and basic extension dialogs. Advanced branch/compaction reconstruction, steering, rollback and all extension UI variants are not covered. No ACP shim or extra Pi runtime is installed.
+- `handoff.turn`: server-directed dispatch from an explicitly submitted user request.
+- `handoff.group` / `handoff.groups`: persistent anchor, members, active native session and transfer markers.
+- Durable pending and accepted delivery receipts in Verre's state; retries with the same request ID do not automatically send again. Ambiguous errors are reported, not retried automatically.
+- The full/delta selection uses stable native item IDs and content digests; previously delivered entries are excluded when the delivery marker still exists in the target transcript. The earliest missing user requirement and recent visible messages receive priority.
+- Only visible user/assistant text is selected. Raw tool payloads, hidden reasoning and historical attachments are not transferred. Heuristic filtering removes lines likely to contain credentials; it is not a complete secret scanner.
+- The budget estimates bytes from the reported target context window when available, otherwise uses a conservative fallback. Omitted entries are not marked delivered.
+- No automatic background agent delegation, system prompt rewriting, injected MCP server or edits to native databases.
+- Direct Pi RPC: `registry/pi.rs` and `registry/pi/history.rs`. Pi reads its own settings, models, authentication, extensions, MCP and session files.
+- Antigravity slash catalog: ACP `available_commands_update`; the option preparation path gives the asynchronous update a bounded opportunity to arrive.
+- Codex slash catalog: `skills/list`; a recognized skill is represented as native `SkillUserInput` with the catalog-provided name and path. This does not emulate Desktop-only controls or all plugin UI.
+
+## Current limits
+
+This is a first server-owned orchestration iteration, not a complete port of T3's independent AppThread/Run database. The anchor is a stable native-root identifier, and the displayed history remains a projection of native histories. The portable context fallback is still delivered in the next native user prompt, but is hidden from the default app timeline. Native structured history injection and cross-client history mirroring are deferred. Some adapters may not preserve delivery markers in reloaded history; in that case context can be transferred again rather than silently skipped. Native reload freshness still depends on the adapter. Imported read-only Antigravity sessions are not made writable.
+
+For ACP/Pi, finish a context-bearing switch with a normal message before executing native slash commands. Prepending history to a native slash command could change its parsing or arguments; the server explicitly refuses that combined operation. Only advertised commands and enabled skills are listed. Desktop-only plugin tools not exposed by the runtime are not promised.
 
 ## Verification
 
-With Node 24:
-
 ```sh
-pnpm --dir apps/web install --frozen-lockfile
 pnpm --dir apps/web test:handoff
 pnpm --dir apps/web typecheck
 pnpm --dir apps/web build
+cargo test -p verre-core --all-features --lib --locked
+cargo test -p verre-agent-codex --lib --locked
+pnpm --dir apps/web shots handoff-v3-slash
+cargo build -p verre-desktop --locked
 ```
 
-Unit coverage: first transfer, return/delta, source rollback, round-trip echo avoidance, truncation, duplicate items, omission of reasoning. For native integration, test Codex → another installed agent → original Codex session, including an externally added codeword. Verify the original native session ID, target history and that nothing was dispatched before Send.
+The Rust round-trip test uses two simulated native agents to verify same-anchor dispatch, delta transfer, original session reuse and duplicate-request recovery. The browser fixture checks switching selection and the selected agent's slash popup without navigating. Actual native catalog discovery and end-to-end real model handoff are separate checks.
 
-## Native Pi adapter
-
-Implemented in `crates/verre-core/src/registry/pi.rs` and `registry/pi/history.rs`. It reuses Verre process supervision, launches the installed Pi with `--mode rpc`, and resumes using the original session file. Native settings, authentication, skills, extensions and MCP are inherited. Native history is read-only; session writes are performed by Pi itself.
-
-## Logical conversation
-
-The group association is persisted in Verre state. Combined view merges visible messages and warning/error notices by timestamp and folds marked transferred context. Switch to native view for tool calls, approvals and complete original messages. No native session file is rewritten by the association layer.
-
-Reference implementation (MIT):
-- [T3 ContextHandoffService](https://github.com/pingdotgg/t3code/blob/18757dfdb244070f4037953cb08f0350fe5d31ec/apps/server/src/orchestration-v2/ContextHandoffService.ts)
-- [T3 Pi adapter](https://github.com/pingdotgg/t3code/blob/18757dfdb244070f4037953cb08f0350fe5d31ec/packages/provider-pi/src/server/adapter.ts)
-- [T3 ProviderSwitch integration tests](https://github.com/pingdotgg/t3code/blob/18757dfdb244070f4037953cb08f0350fe5d31ec/apps/server/src/orchestration-v2/testkit/ProviderSwitch.integration.test.ts)
-- [Verre Agent API](../crates/verre-agent-api/src/lib.rs)
-
-The handoff code is a new implementation in Verre's existing UI/RPC architecture, not a copied T3 source file.
+Reference: [T3 ProviderSwitchService](https://github.com/pingdotgg/t3code/blob/ca38eab688115ef3f19728f387902bd1f70a734f/apps/server/src/orchestration-v2/ProviderSwitchService.ts), [ContextHandoffDelivery](https://github.com/pingdotgg/t3code/blob/ca38eab688115ef3f19728f387902bd1f70a734f/apps/server/src/orchestration-v2/ContextHandoffDelivery.ts), [handoffBudget](https://github.com/pingdotgg/t3code/blob/ca38eab688115ef3f19728f387902bd1f70a734f/packages/provider-core/src/server/handoffBudget.ts). This is a new Rust implementation informed by T3's design.

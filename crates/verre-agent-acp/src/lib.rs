@@ -656,6 +656,15 @@ impl Agent for AcpAgent {
         let mut selected = selected.clone();
         selected.remove(KIRO_PERMISSIONS);
         let applied = apply_options(&session, &selected, true).await;
+        // Native ACP servers often publish their slash catalog after session/new returns.
+        if self.id == "antigravity" && session.options().commands.is_empty() {
+            for _ in 0..20 {
+                tokio::time::sleep(Duration::from_millis(75)).await;
+                if !session.options().commands.is_empty() {
+                    break;
+                }
+            }
+        }
         let options = session.options();
         *runtime.prepared.lock().unwrap() = Some((Instant::now(), session));
         applied?;

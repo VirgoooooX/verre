@@ -43,6 +43,18 @@ const shots = [
   ["new-thread-started", `/new?theme=light`, desktop, send("Reply with one word.", 1500)],
   ["new-thread-dark", `/new?theme=dark`, desktop],
   ["new-thread-light", `/new?theme=light&agent=antigravity`, desktop],
+  ["handoff-v3-slash", `/t/${MAIN}?theme=light`, desktop, [
+    {type:"focus",selector:"textarea"},{type:"text",text:"/"},{type:"wait",ms:300},
+    {type:"assert",expression:'[...document.querySelectorAll("[role=option]")].some(e=>e.textContent.includes("/review"))'},
+    {type:"key",key:"Escape"},
+    {type:"select",selector:'select[aria-label="Harness"]',value:"claude"},
+    {type:"wait",ms:500},{type:"focus",selector:"textarea"},
+    {type:"assert",expression:'document.body.innerText.includes("Next message switches harness")'},
+    {type:"assert",expression:'location.pathname.includes("codex")'},
+    {type:"key",key:"End"},{type:"text",text:"security"},
+    {type:"wait",ms:400},
+    {type:"assert",expression:'[...document.querySelectorAll("[role=option]")].some(e=>e.textContent.includes("/security-review"))'},
+  ]],
   ["mention-popup", `/new?theme=dark`, desktop, [{ type: "focus", selector: "textarea" }, { type: "text", text: "Explain @comp" }, { type: "wait", ms: 600 }]],
   ["settings-agents", `/settings/agents?theme=dark`, desktop],
   ["settings-custom-agent", `/settings/agents?theme=light`, desktop, [{ type: "click", text: "Add agent" }, { type: "wait", ms: 400 }, { type: "focus", selector: "#custom-name" }, { type: "text", text: "Echo ACP" }, { type: "wait", ms: 300 }]],
@@ -198,6 +210,14 @@ async function capture(name, path, view, actions = []) {
     await sleep(1200);
     for (const action of actions) {
       if (action.type === "wait") await sleep(action.ms);
+      if (action.type === "select") {
+        const {result}=await cdp("Runtime.evaluate",{expression:`(()=>{const e=document.querySelector(${JSON.stringify(action.selector)});if(!e||e.disabled)return false;e.value=${JSON.stringify(action.value)};e.dispatchEvent(new Event("change",{bubbles:true}));return true;})()`,returnByValue:true},sessionId);
+        if(!result.value)throw new Error("Cannot select "+action.selector);
+      }
+      if (action.type === "assert") {
+        const {result}=await cdp("Runtime.evaluate",{expression:action.expression,returnByValue:true},sessionId);
+        if(!result.value)throw new Error("Assertion failed: "+action.expression);
+      }
       if (action.type === "focus")
         await cdp("Runtime.evaluate", { expression: `document.querySelector(${JSON.stringify(action.selector)})?.focus()` }, sessionId);
       if (action.type === "click")
@@ -215,6 +235,7 @@ async function capture(name, path, view, actions = []) {
     writeFileSync(file, Buffer.from(data, "base64"));
     console.log(`✓ ${name} (${view.width}x${view.height}@${view.scale}x) ${file}`);
   } catch (error) {
+    if (name.startsWith("handoff-v3")) process.exitCode=1;
     console.log(`✗ ${name}: ${error.message}`);
   } finally {
     await cdp("Target.closeTarget", { targetId }).catch(() => undefined);

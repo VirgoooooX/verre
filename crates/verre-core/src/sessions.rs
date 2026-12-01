@@ -553,6 +553,15 @@ impl Thread {
         }
     }
 
+    pub(crate) fn handoff_snapshot(&self) -> (ThreadSummary, Vec<Item>, bool) {
+        let state = self.state.lock().unwrap();
+        (
+            state.summary.clone(),
+            state.items.clone(),
+            !state.queue.is_empty() || !state.pending.is_empty(),
+        )
+    }
+
     pub(crate) fn snapshot(&self, limit: Option<u32>) -> ThreadOpenResult {
         let mut state = self.state.lock().unwrap();
         state.last_access = Instant::now();

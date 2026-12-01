@@ -22,25 +22,27 @@ import {
   UnplugIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ContentBlock, ThreadSummary } from "~/api/types";
+import type { ContentBlock, ConfigOption, SlashCommand, ThreadSummary } from "~/api/types";
+import { client } from "~/api/client";
+import type { HandoffGroup } from "~/api/protocol";
 import { useT } from "~/i18n";
 import { basename, tildePath } from "~/lib/format";
 import { cn, copyText, isMac } from "~/lib/utils";
 import { type OpenThread, actions, useIsLocalDesktop, useStore } from "~/state/store";
-import { rememberAgentOption, usePrefs } from "~/state/prefs";
-import { toast } from "~/state/toast";
+
+import { toast, errorMessage } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
 import { useEditedFiles } from "../drawer/ChangesPanel";
 import { RightDrawer } from "../RightDrawer";
 import { MobileSidebarButton } from "../Shell";
-import { isQuickChatPath, isScratchOrTempPath } from "../sidebar/Sidebar";
+import { isQuickChatPath } from "../sidebar/Sidebar";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger, Tip } from "../ui/overlay";
 import { Badge, Spinner } from "../ui/primitives";
 import { useHeaderChromeClass, useWindowDragProps } from "../WindowChrome";
 import { RpcFailure } from "~/api/protocol";
 import { Composer } from "./Composer";
-import { HandoffPanel } from "./HandoffPanel";
+import { composerControlClass } from "./OptionPicker";
 import { RequestItem } from "./Items";
 import { SignInCard } from "./NewThread";
 import { prepare } from "./OptionPicker";
@@ -56,6 +58,30 @@ export function ThreadView({ threadId }: { threadId: string }) {
   const summary = useStore((s) => s.threads[threadId] ?? s.open[threadId]?.summary);
   const [failure, setFailure] = useState<unknown>(null);
   const [attempt, setAttempt] = useState(0);
+  const [group, setGroup] = useState<HandoffGroup | null>(null);
+  const [groupError, setGroupError] = useState("");
+  const persistedGroup = useStore(s=>s.handoffGroups[threadId]);
+  useEffect(()=>{if(persistedGroup)setGroup(persistedGroup);},[persistedGroup]);
+  const activeId = group?.active ?? threadId;
+  const activeThread = useStore((s) => s.open[activeId]);
+  useEffect(() => {
+    let cancelled = false;
+    client().request("handoff.group", { threadId }).then((value) => {
+      if (cancelled) return;
+      if (value.anchor !== threadId) {
+        actions.navigate({ view: "thread", threadId: value.anchor });
+        return;
+      }
+      setGroup(value); setGroupError("");
+    }).catch((error: unknown) => { if (!cancelled) setGroupError(errorMessage(error)); });
+    return () => { cancelled = true; };
+  }, [threadId, attempt]);
+  useEffect(() => {
+    if (!group) return;
+    const other = group.members.filter((id) => id !== threadId);
+    for (const id of other) actions.retain(id);
+    return () => { for (const id of other) actions.release(id); };
+  }, [group, threadId]);
   const agent = useStore((s) => s.agents.find((a) => a.id === (summary?.agentId ?? threadId.split(":")[0])));
 
   useEffect(() => {
@@ -79,7 +105,7 @@ export function ThreadView({ threadId }: { threadId: string }) {
   return (
     <div className="flex min-h-0 min-w-0 flex-1">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {summary ? <ThreadHeader thread={thread} threadId={threadId} /> : <BareHeader />}
+        {summary ? <ThreadHeader thread={activeThread ?? thread} threadId={threadId} activeId={activeId} /> : <BareHeader />}
         {failure && !thread ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 px-(--workspace-gutter) text-sm text-muted-foreground">
             {needsAuth(failure) && agent ? (
@@ -96,20 +122,20 @@ export function ThreadView({ threadId }: { threadId: string }) {
           </div>
         ) : (
           <>
-            <LogicalTimeline key={threadId} threadId={threadId} />
+            <LogicalTimeline key={threadId} threadId={threadId} group={group ?? { anchor: threadId, active: threadId, members: [threadId], markers: [] }} />
             <div className="shrink-0 px-(--workspace-gutter) pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
               {thread ? (
                 <>
-                  <DockedRequests thread={thread} />
-                  <HandoffPanel key={threadId} source={summary ?? thread.summary} />
-                  <ThreadComposer thread={thread} />
+                  {activeThread ? <DockedRequests thread={activeThread} /> : null}
+                  {groupError ? <div className="mx-auto mb-2 flex max-w-(--chat-content-max-width) gap-2 text-xs text-destructive">{groupError}<Button size="xs" variant="outline" onClick={() => setAttempt((n) => n + 1)}>Retry</Button></div> : null}
+                  <ThreadComposer root={thread} activeThread={activeThread} group={group} onGroup={setGroup} />
                 </>
               ) : null}
             </div>
           </>
         )}
       </div>
-      <RightDrawer threadId={threadId} />
+      <RightDrawer threadId={activeId} />
     </div>
   );
 }
@@ -312,10 +338,11 @@ function OpenMenu({ cwd }: { cwd: string }) {
   );
 }
 
-function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; threadId: string }) {
+function ThreadHeader({ thread, threadId, activeId }: { thread: OpenThread | undefined; threadId: string; activeId:string }) {
   const t = useT();
   const summary = useStore((s) => s.threads[threadId] ?? s.open[threadId]?.summary)!;
-  const agent = useStore((s) => s.agents.find((a) => a.id === summary.agentId));
+  const active=useStore(s=>s.threads[activeId]??s.open[activeId]?.summary)??summary;
+  const agent = useStore((s) => s.agents.find((a) => a.id === active.agentId));
   const home = useStore((s) => s.app?.homeDir);
   const dataDir = useStore((s) => s.app?.dataDir);
   const parent = useStore((s) => (summary.parent ? s.threads[summary.parent.threadId] : undefined));
@@ -332,9 +359,9 @@ function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; th
   const branch = useStore((s) => (cwd && !quickChat ? s.gitStatus[cwd]?.branch : null));
   const worktrees = useStore((s) => (cwd && !quickChat ? s.worktrees[cwd] : undefined));
   const currentWorktree = worktrees?.isRepo ? worktrees.worktrees.find((w) => w.isCurrent && !w.isMain) : undefined;
-  const idle = summary.status === "idle" || summary.status === "error";
+  const idle = active.status === "idle" || active.status === "error";
   const modelOption = thread?.options.find((option) => option.category === "model");
-  const model = (modelOption && prepare(modelOption).find((choice) => choice.value === modelOption.currentValue)?.label) ?? summary.model;
+  const model = (modelOption && prepare(modelOption).find((choice) => choice.value === modelOption.currentValue)?.label) ?? active.model;
   const source = summary.source !== "verre" ? t("thread.from", { source: sourceLabel(summary, agent?.name, t) }) : null;
   const projectLabel = cwd ? (quickChat ? t("sidebar.quickChats") : (projectName ?? basename(cwd))) : null;
 
@@ -379,8 +406,8 @@ function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; th
             aria-label={agent?.name ?? summary.agentId}
             className="inline-flex min-w-0 shrink cursor-default items-center gap-1.5 rounded-sm text-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <AgentIcon agentId={summary.agentId} className="size-3.5 shrink-0" />
-            {summary.live && !editing ? (
+            <AgentIcon agentId={active.agentId} className="size-3.5 shrink-0" />
+            {active.live && !editing ? (
               <span className="size-1.5 shrink-0 rounded-full bg-success" aria-label={t("thread.live")} />
             ) : null}
             {projectLabel ? <span className="max-w-36 truncate">{projectLabel}</span> : null}
@@ -407,7 +434,7 @@ function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; th
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-1">
-        {!summary.resumable ? (
+        {!active.resumable ? (
           <Tip label={t("thread.readOnlyHint", { agent: agent?.name ?? summary.agentId })}>
             <Badge variant="warning">
               <LockIcon />
@@ -436,8 +463,8 @@ function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; th
               {summary.archived ? <ArchiveRestoreIcon /> : <ArchiveIcon />}
               {summary.archived ? t("thread.unarchive") : t("thread.archive")}
             </MenuItem>
-            {agent?.capabilities.fork.whole && summary.resumable ? (
-              <MenuItem disabled={!idle} onClick={() => void actions.forkThread(threadId)}>
+            {agent?.capabilities.fork.whole && active.resumable ? (
+              <MenuItem disabled={!idle} onClick={() => void actions.forkThread(activeId)}>
                 <GitForkIcon />
                 {t("thread.fork")}
               </MenuItem>
@@ -454,7 +481,7 @@ function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; th
               </MenuItem>
             ) : null}
             <MenuSeparator />
-            <MenuItem onClick={() => void copyText(summary.nativeId).then(() => toast.success(t("common.copied")))}>
+            <MenuItem onClick={() => void copyText(active.nativeId).then(() => toast.success(t("common.copied")))}>
               <CopyIcon />
               {t("thread.copyId")}
             </MenuItem>
@@ -465,8 +492,8 @@ function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; th
               </MenuItem>
             ) : null}
             <MenuItem
-              disabled={!summary.live}
-              onClick={() => void actions.detach(threadId).then((done) => done && toast.info(t("thread.detached")))}
+              disabled={!active.live}
+              onClick={() => void actions.detach(activeId).then((done) => done && toast.info(t("thread.detached")))}
             >
               <UnplugIcon />
               {t("thread.detach")}
@@ -487,68 +514,131 @@ function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; th
   );
 }
 
-function ThreadComposer({ thread }: { thread: OpenThread }) {
+function ThreadComposer({ root, activeThread, group, onGroup }: {
+  root: OpenThread; activeThread: OpenThread | undefined; group: HandoffGroup | null;
+  onGroup: (group: HandoffGroup) => void;
+}) {
   const t = useT();
-  const summary = useStore((s) => s.threads[thread.summary.id] ?? thread.summary);
-  const agent = useStore((s) => s.agents.find((a) => a.id === summary.agentId));
-  const dataDir = useStore((s) => s.app?.dataDir);
-  const bypassMemoryScope = usePrefs((s) => s.bypassMemoryScope);
-  const agentName = agent?.name ?? summary.agentId;
-  const running = summary.status === "running" || summary.status === "awaiting_input";
+  const summary = root.summary;
+  const activeId = group?.active ?? summary.id;
+  const active = activeThread?.summary ?? (activeId === summary.id ? summary : undefined);
+  const agents = useStore((s) => s.agents);
+  const settings = useStore((s) => s.settings);
+  const open = useStore((s) => s.open);
+  const summaries = useStore((s) => s.threads);
+  const [choice, setChoice] = useState<string | null>(null);
+  const agentId = choice ?? active?.agentId ?? summary.agentId;
+  const agent = agents.find((a) => a.id === agentId);
+  const priorTargetId = [...(group?.members ?? [summary.id])].reverse().find(id=>id.startsWith(agentId+":"));
+  const priorTarget = priorTargetId ? summaries[priorTargetId] ?? open[priorTargetId]?.summary : undefined;
+  const replacingReadonly = priorTarget?.resumable === false;
+  const targetId = replacingReadonly ? undefined : priorTargetId;
+  const target = targetId ? open[targetId] : undefined;
+  const switching = replacingReadonly || agentId !== (active?.agentId ?? summary.agentId);
+  const [loaded, setLoaded] = useState<ConfigOption[]>([]);
+  const [loadedCommands, setLoadedCommands] = useState<SlashCommand[]>([]);
+  const [overrides, setOverrides] = useState<Record<string,string>>({});
+  const [loading, setLoading] = useState(false);
+  const [optionError, setOptionError] = useState("");
+  const [optionAttempt, setOptionAttempt] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
   const [signIn, setSignIn] = useState(false);
-  const sideQuestion = !!agent?.capabilities.sideQuestion && summary.resumable && !thread.commands.some((command) => command.name === "btw");
-  const commands = useMemo(
-    () => (sideQuestion ? [...thread.commands, { name: "btw", description: t("side.command"), inputHint: null }] : thread.commands),
-    [sideQuestion, thread.commands, t],
-  );
+  const running = (group?.members ?? [summary.id]).some((id) => {
+    const status = summaries[id]?.status ?? open[id]?.summary.status;
+    return status === "running" || status === "awaiting_input";
+  });
+  const activeRunning = active?.status === "running" || active?.status === "awaiting_input";
+  const queued = (group?.members ?? [summary.id]).some((id) => !!open[id]?.queue.length);
+  const eligible = agents.filter((a) => a.id === active?.agentId || (a.installed && !a.error && settings?.agents[a.id]?.enabled !== false));
+  const requestSeq = useRef(0);
+  useEffect(() => {
+    const seq = ++requestSeq.current;
+    setOverrides({}); setLoaded([]); setLoadedCommands([]); setOptionError(""); setLoading(false); setSignIn(false);
+    if (!agent || agent.auth.state === "required" || !summary.cwd) return;
+    // Existing session commands arrive through native event updates. Discover missing catalogs.
+    if (!switching && !optionAttempt && activeThread?.commands.length && activeThread?.options.length) return;
+    setLoading(true);
+    client().request("agents.options", { agentId, cwd: summary.cwd, prepare: switching || optionAttempt > 0 })
+      .then((result) => {
+        if (requestSeq.current !== seq) return;
+        setLoaded(result.options); setLoadedCommands(result.commands);
+        if (result.needsSession && switching) setOptionError("Load native model and command options before switching.");
+      })
+      .catch((error: unknown) => { if (requestSeq.current === seq) setOptionError(errorMessage(error)); })
+      .finally(() => { if (requestSeq.current === seq) setLoading(false); });
+    return () => { requestSeq.current++; };
+  }, [agentId, switching, summary.cwd, targetId, optionAttempt]);
+  const modelChanged = Object.keys(overrides).some(id=>(target?.options??loaded).find(o=>o.id===id)?.category==="model");
+  const baseOptions = switching
+    ? (target?.options.length && !modelChanged ? target.options : loaded.length ? loaded : target?.options ?? [])
+    : (activeThread?.options.length ? activeThread.options : loaded);
+  const options = baseOptions.map((o) => overrides[o.id] !== undefined ? {...o,currentValue:overrides[o.id]!} : o);
+  const commands = [...new Map([...(switching ? target?.commands ?? [] : activeThread?.commands ?? []), ...loadedCommands].map(c=>[c.name,c])).values()];
+  const sideQuestion = !switching && !!agent?.capabilities.sideQuestion && !!active?.resumable && !commands.some(c=>c.name==="btw");
   const needsSignIn = agent && (signIn || agent.auth.state === "required") && agent.auth.methods.length > 0;
-  const realProjectCwd =
-    summary.cwd && !isScratchOrTempPath(summary.cwd) && !isQuickChatPath(summary.cwd, dataDir) ? summary.cwd : null;
-  return (
-    <>
-    {needsSignIn ? <SignInCard agent={agent} onDone={() => setSignIn(false)} /> : null}
+  const readOnly = !agent || !summary.cwd || (!switching && !active?.resumable);
+  const canSwitch = !!group && !!summary.cwd && !running && !queued && !submitting;
+  const blocked = !group ? "Loading conversation…" : switching && (!canSwitch || loading || !!optionError) ? "Wait until the selected harness is ready" : !switching && !activeThread ? "Loading native session…" : null;
+  return <>
+    {needsSignIn ? <SignInCard agent={agent} onDone={() => {setSignIn(false);setOptionAttempt(n=>n+1);}} /> : null}
     <Composer
       draftKey={summary.id}
-      agentName={agentName}
+      agentName={agent?.name ?? agentId}
       cwd={summary.cwd}
-      options={thread.options}
-      commands={commands}
-      queue={thread.queue}
-      onCancelQueued={(queueId) => void actions.cancelQueued(summary.id, queueId)}
-      onOptionChange={(optionId, value) => {
-        const option = thread.options.find((entry) => entry.id === optionId);
-        void actions.setOption(summary.id, optionId, value).then((applied) => {
-          if (!option || !applied) return;
-          const activeModel =
-            option.category === "model" ? value : thread.options.find((entry) => entry.category === "model")?.currentValue;
-          rememberAgentOption(summary.agentId, realProjectCwd, option, value, undefined, activeModel, bypassMemoryScope);
-        });
-      }}
-      onSubmit={async (content) => {
-        const question = sideQuestion ? sideQuestionOf(content) : null;
-        if (question !== null) {
-          if (content.some((block) => block.type === "image")) throw new Error(t("side.textOnly"));
-          actions.openSideDrawer();
-          if (question) actions.askSide(summary.id, question);
-          return;
+      options={options}
+      commands={sideQuestion ? [...commands,{name:"btw",description:t("side.command"),inputHint:null}] : commands}
+      onDiscoverCommands={()=>{if(!loading)setOptionAttempt(n=>n+1);}}
+      queue={activeThread?.queue ?? []}
+      onCancelQueued={(id)=>void actions.cancelQueued(activeId,id)}
+      onOptionChange={(id,value)=>{
+        if (!switching && activeThread?.options.some(o=>o.id===id)) {void actions.setOption(activeId,id,value);return;}
+        setOverrides(prev=>({...prev,[id]:value}));
+        if (options.find(o=>o.id===id)?.category==="model" && summary.cwd) {
+          const seq=++requestSeq.current;setLoading(true);setOptionError("");
+          client().request("agents.options",{agentId,cwd:summary.cwd,selected:{[id]:value},prepare:true})
+            .then(result=>{if(requestSeq.current===seq){setLoaded(result.options);setLoadedCommands(result.commands);}})
+            .catch((err:unknown)=>{if(requestSeq.current===seq)setOptionError(errorMessage(err));})
+            .finally(()=>{if(requestSeq.current===seq)setLoading(false);});
         }
-        await actions.send(summary.id, content).catch((error: unknown) => {
-          if (needsAuth(error)) setSignIn(true);
-          throw error;
-        });
       }}
-      onStop={() => void actions.interrupt(summary.id)}
-      running={running}
-      midTurnInput={agent?.capabilities.midTurnInput}
+      onSubmit={async content=>{
+        if (!group) throw new Error("Conversation is loading");
+        const question=sideQuestion?sideQuestionOf(content):null;
+        if(question!==null){if(content.some(b=>b.type==="image"))throw new Error(t("side.textOnly"));actions.openSideDrawer();if(question)actions.askSide(activeId,question);return;}
+        setSubmitting(true);
+        try {
+          if(switching || group.members.length>1){
+            const result=await actions.handoffTurn(group.anchor,agentId,content,overrides);
+            onGroup(result.group);setChoice(null);
+            if(result.omitted)toast.info(result.omitted+" historical entries omitted by context budget");
+          } else {
+            for(const [id,value] of Object.entries(overrides)) {
+              if(!await actions.setOption(activeId,id,value))throw new Error("Could not apply selected option");
+            }
+            await actions.send(activeId,content,summary.id);
+          }
+        }catch(error){if(needsAuth(error))setSignIn(true);throw error;}finally{setSubmitting(false);}
+      }}
+      onStop={()=>void actions.interrupt(activeId)}
+      running={!!activeRunning}
+      midTurnInput={!switching && agent?.capabilities.midTurnInput}
       imageInput={agent?.capabilities.imageInput ?? false}
-      readOnly={!summary.resumable}
-      placeholder={summary.resumable ? t("composer.placeholder", { agent: agentName }) : t("composer.readOnly")}
-      usage={thread.usage}
+      readOnly={readOnly}
+      sendBlocked={blocked}
+      placeholder={readOnly?t("composer.readOnly"):t("composer.placeholder",{agent:agent?.name??agentId})}
+      usage={switching?null:activeThread?.usage}
       agent={agent}
+      leading={<>
+        <select aria-label="Harness" title="Switch harness" className={cn(composerControlClass,"max-w-36 bg-background text-xs")} value={agentId} disabled={!canSwitch} onChange={e=>setChoice(e.target.value)}>
+          {eligible.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}
+        </select>
+        {loading?<Spinner className="size-3.5"/>:null}
+        {!loading && (!commands.length || optionError)?<Button size="xs" variant="ghost-muted" title={optionError||"Discover native commands and skills"} onClick={()=>setOptionAttempt(n=>n+1)}>Load /</Button>:null}
+      </>}
+      below={switching?<span className="text-xs text-muted-foreground">{optionError || (replacingReadonly ? "Continue here with a new native session (original history is read-only)" : "Next message switches harness in this conversation")}</span>:null}
       autoFocus
     />
-    </>
-  );
+  </>;
 }
 
 /** The question behind `/btw`, or null for any other message. */

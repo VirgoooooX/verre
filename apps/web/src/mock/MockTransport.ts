@@ -516,10 +516,32 @@ export class MockTransport implements Transport {
   }
 
   private handoffGroups: string[][] = [];
+  private handoffActive = new Map<string, string>();
   private handlers: { [M in Method]: (params: Params<M>) => Result<M> | Promise<Result<M>> } = {
-    "handoff.group": ({ threadId }) => ({
-      members: this.handoffGroups.find((group) => group.includes(threadId)) ?? [threadId],
-    }),
+    "handoff.groups": () => this.handoffGroups.map(members=>({anchor:members[0]!,members:[...members],active:this.handoffActive.get(members[0]!)??members[0]!,markers:[]})),
+    "handoff.group": ({ threadId }) => {
+      const members = this.handoffGroups.find((group) => group.includes(threadId)) ?? [threadId];
+      return { anchor: members[0]!, members, active: this.handoffActive.get(members[0]!) ?? members[0]!, markers: [] };
+    },
+    "handoff.turn": (params) => {
+      const members = this.handoffGroups.find((group) => group.includes(params.threadId)) ?? [params.threadId];
+      const anchor = members[0]!;
+      const id = [...members].reverse().find((id) => id.startsWith(params.agentId + ":") && this.thread(id).summary.resumable);
+      let thread;
+      if (id) {
+        const target = this.thread(id);
+        if (!target.summary.resumable || this.runs.has(id)) throw new RpcFailure("busy", "Target unavailable");
+        target.options = target.options.map((o) => ({...o, currentValue: params.options[o.id] ?? o.currentValue}));
+        setTimeout(() => void this.runTurn(target, params.content), 10);
+        thread = target.summary;
+      } else {
+        thread = this.startThread({ agentId: params.agentId, cwd: this.thread(anchor).summary.cwd ?? "", content: params.content, options: params.options }).thread;
+        if (members.length === 1) this.handoffGroups.push(members);
+        members.push(thread.id);
+      }
+      this.handoffActive.set(anchor, thread.id);
+      return { thread, group: { anchor, members: [...members], active: thread.id, markers: [] }, omitted: 0 };
+    },
     "handoff.link": ({ sourceId, targetId }) => {
       const source = this.handoffGroups.find((group) => group.includes(sourceId));
       const target = this.handoffGroups.find((group) => group.includes(targetId));

@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { authApi, client } from "~/api/client";
-import { type ConnectionStatus, RpcFailure } from "~/api/protocol";
+import { type ConnectionStatus, type HandoffGroup, RpcFailure } from "~/api/protocol";
 import { getSession, pairedDraftStorageKey } from "~/api/session";
 import type {
   AgentInfo,
@@ -120,6 +120,7 @@ interface State {
   settings: Settings | null;
   threads: Record<string, ThreadSummary>;
   threadsLoaded: boolean;
+  handoffGroups: Record<string,HandoffGroup>;
   open: Record<string, OpenThread>;
   remote: RemoteStatus | null;
   route: Route;
@@ -196,6 +197,7 @@ export const useStore = create<State>(() => ({
   settings: null,
   threads: {},
   threadsLoaded: false,
+  handoffGroups: {},
   open: {},
   remote: null,
   route: routeFromLocation(),
@@ -349,6 +351,14 @@ function applyThreadEvent(threadId: string, event: ThreadEvent) {
   }
 }
 
+let handoffRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+async function loadHandoffGroups() {
+  try {
+    const groups=await client().request("handoff.groups",{});
+    const next=Object.fromEntries(groups.map(g=>[g.anchor,g]));
+    if(JSON.stringify(next)!==JSON.stringify(get().handoffGroups))set({handoffGroups:next});
+  }catch { /* A reconnect refresh will retry. */ }
+}
 function handleEvent(event: ServerEvent) {
   switch (event.event) {
     case "thread.event": {
@@ -365,6 +375,7 @@ function handleEvent(event: ServerEvent) {
     }
     case "threads.upserted":
       mergeSummaries(event.data.threads);
+      if (!handoffRefreshTimer) handoffRefreshTimer=setTimeout(()=>{handoffRefreshTimer=undefined;void loadHandoffGroups();},300);
       break;
     case "thread.completed":
       noticeCompletion(event.data.thread);
@@ -443,6 +454,7 @@ async function loadLists() {
   ]);
   set({ agents: agents.agents, projects: projects.projects, ...(settings ? { settings } : {}), ...(voice ? { voice } : {}) });
   await loadThreads();
+  await loadHandoffGroups();
 }
 
 export function isCatalogStub(thread: Pick<ThreadSummary, "origin">) {
@@ -779,12 +791,7 @@ const generations = new Map<string, number>();
 /** Views left while the thread was still loading; close its subscription once the open lands. */
 const closeAfterOpen = new Set<string>();
 
-let pendingNewHandoff: { sourceId: string; agentId: string; cwd: string | null } | null = null;
-
 export const actions = {
-  setPendingHandoff(sourceId: string, agentId: string, cwd: string | null) {
-    pendingNewHandoff = { sourceId, agentId, cwd };
-  },
   navigate(route: Route, replace = false) {
     const url = routeToUrl(route);
     if (replace) history.replaceState(null, "", url);
@@ -949,11 +956,23 @@ export const actions = {
     }
   },
 
-  async send(threadId: string, content: ContentBlock[]) {
+  async send(threadId: string, content: ContentBlock[], draftKey = threadId) {
     patchOpen(threadId, (thread) => ({ scrollSignal: thread.scrollSignal + 1 }));
-    await submitDraft(threadId, threadId, (receipt) =>
+    await submitDraft(draftKey, threadId, (receipt) =>
       client().request("threads.send", { threadId, content, ...receipt }),
     );
+  },
+
+  async handoffTurn(threadId: string, agentId: string, content: ContentBlock[], options: Record<string, string>) {
+    const target = JSON.stringify(["handoff", threadId, agentId, Object.entries(options).sort()]);
+    const result = await submitDraft(threadId, target, (receipt) =>
+      client().request("handoff.turn", { threadId, agentId, content, options, ...receipt }),
+    );
+    mergeSummaries([result.thread]);
+    set({handoffGroups:{...get().handoffGroups,[result.group.anchor]:result.group}});
+    // Delivery already happened. A failed subscription must not cause a resend.
+    void actions.openThread(result.thread.id, true).catch((error) => toast.error(errorMessage(error)));
+    return result;
   },
 
   async forkThread(threadId: string, turnId?: string) {
@@ -978,17 +997,6 @@ export const actions = {
       client().request("threads.start", { agentId, cwd, content, options, ...receipt }),
     );
     mergeSummaries([thread]);
-    const handoff = pendingNewHandoff;
-    pendingNewHandoff = null;
-    if (handoff && handoff.agentId === agentId && (handoff.cwd ?? "") === cwd &&
-        content.some((block) => block.type === "text" && block.text.includes("Handoff context for review"))) {
-      try {
-        await client().request("handoff.link", { sourceId: handoff.sourceId, targetId: thread.id });
-      } catch (error) {
-        // Prompt already sent successfully. Never turn a failed local association into a resend.
-        toast.error("Handoff sent, but the logical link could not be saved: " + errorMessage(error));
-      }
-    }
     await actions.openThread(thread.id, true);
     actions.navigate({ view: "thread", threadId: thread.id });
     return thread;
@@ -1239,7 +1247,6 @@ export const actions = {
     const drafts = { ...get().drafts };
     const previous = drafts[key] ?? emptyDraft;
     const draft = update(previous);
-    if (key === "new" && !draft.text.trim()) pendingNewHandoff = null;
     const changed = draft.text !== previous.text || draft.attachments !== previous.attachments || draft.mentioned !== previous.mentioned;
     if (changed) {
       sendAttempts.delete(key);

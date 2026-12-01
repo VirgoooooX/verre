@@ -84,3 +84,12 @@ test("logical timeline folds transferred context but retains the next instructio
   assert.match(result.item.content[0].text, /Implement C/);
   assert.equal(foldHandoff(item, [target.id]).folded, 0);
 });
+
+test("server-owned transfer marker is folded without changing user input", () => {
+  const wire = "[[verre-context-v2:server-id]]\nprior history\n[[/verre-context-v2:server-id]]\n/skill actual request";
+  const item = user("x", 1, wire);
+  const view = foldHandoff(item, [source.id,target.id], ["server-id"]);
+  assert.equal(view.folded,1);
+  assert.equal(view.item.content[0].text,"/skill actual request");
+  assert.equal(foldHandoff(item,[source.id,target.id],[]).item.content[0].text,wire);
+});

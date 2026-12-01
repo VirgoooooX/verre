@@ -208,9 +208,10 @@ impl Agent for CodexAgent {
         selected: &BTreeMap<String, String>,
     ) -> Result<AgentOptions> {
         let app = self.app().await?;
+        let catalog = catalog::Catalog::load(&app, cwd).await?;
         Ok(AgentOptions {
-            options: catalog::Catalog::load(&app, cwd).await?.options(selected),
-            commands: Vec::new(),
+            options: catalog.options(selected),
+            commands: catalog.commands(),
         })
     }
 
@@ -253,9 +254,9 @@ impl Agent for CodexAgent {
 
     async fn start(&self, req: StartRequest, sink: EventSink) -> Result<Arc<dyn Session>> {
         let content = req.content;
-        let input = mapping::input(content.clone())?;
         let app = self.app().await?;
         let catalog = catalog::Catalog::load(&app, Some(&req.cwd)).await?;
+        let input = catalog.input(content.clone())?;
         let (params, turn_options) = catalog.start_params(&req.cwd, &req.options)?;
         let response = app.call("thread/start", params).await?;
         let id = mapping::string(&response["thread"], "id")

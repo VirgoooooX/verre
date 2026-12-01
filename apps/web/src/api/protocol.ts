@@ -69,10 +69,13 @@ import type { WorkspacePathParams } from "./bindings/WorkspacePathParams";
 import type { WorktreesResult } from "./bindings/WorktreesResult";
 
 export const PROTOCOL_VERSION = 1;
+export type HandoffGroup = { anchor: string; members: string[]; active: string; markers: string[] };
 
 export interface Methods {
   "app.hello": [HelloParams, AppInfo];
-  "handoff.group": [ThreadIdParams, { members: string[] }];
+  "handoff.group": [ThreadIdParams, HandoffGroup];
+  "handoff.groups": [Empty, HandoffGroup[]];
+  "handoff.turn": [{ threadId: string; agentId: string; content: ThreadStartParams["content"]; options: Record<string, string>; clientMessageId: string; recoverOnly?: boolean }, ThreadResult & { group: HandoffGroup; omitted: number }];
   "handoff.link": [{ sourceId: string; targetId: string }, { members: string[] }];
   "app.ping": [Empty, Empty];
   "agents.list": [Empty, AgentsResult];
