@@ -191,6 +191,42 @@ async fn call(
             client.desktop()?;
             output(core.authenticate(parse(params)?).await?)
         }
+        "agents.codexUsageLimits" => {
+            core.check_agent_enabled("codex")?;
+            let registry = core.registry();
+            let agent = registry.get("codex")?;
+            output(agent.codex_usage_limits().await?)
+        }
+        "threads.codexCommand" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Params {
+                thread_id: String,
+                command: String,
+                #[serde(default)]
+                argument: String,
+                #[serde(default)]
+                confirmed: bool,
+            }
+            let params: Params = parse(params)?;
+            if params.command == "feedback" && !params.confirmed {
+                return Err(bad_request("Explicit log-upload confirmation is required"));
+            }
+            if !matches!(params.command.as_str(), "feedback" | "goal") {
+                return Err(bad_request("Unknown native command"));
+            }
+            let _guard = core.handoff_operations.lock().await;
+            let group = crate::handoff::group(core, &params.thread_id);
+            if group.active != params.thread_id {
+                return Err(bad_request("Select the active Codex session first"));
+            }
+            let thread = core.thread(&params.thread_id).await?;
+            output(
+                thread
+                    .codex_command(&params.command, &params.argument)
+                    .await?,
+            )
+        }
         "agents.options" => {
             let mut params: AgentOptionsParams = parse(params)?;
             if client.remote() {

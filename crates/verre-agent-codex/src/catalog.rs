@@ -123,6 +123,7 @@ impl Catalog {
                 .or_else(|| actual.trim_start().strip_prefix('$'))
             {
                 let name = command.split_whitespace().next().unwrap_or_default();
+                let name = name.strip_prefix("skill:").unwrap_or(name);
                 if let Some(skill) = names.get(name) {
                     if let (Some(name), Some(path)) =
                         (skill["name"].as_str(), skill["path"].as_str())
@@ -509,7 +510,7 @@ mod skill_tests {
         assert_eq!(catalog.commands()[0].name, "pdf:pdf");
         let input = catalog
             .input(vec![ContentBlock::Text {
-                text: "/pdf:pdf inspect the document".into(),
+                text: "/skill:pdf:pdf inspect the document".into(),
             }])
             .unwrap();
         assert_eq!(

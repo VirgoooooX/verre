@@ -82,6 +82,8 @@ export interface Methods {
   "agents.refresh": [Empty, AgentsResult];
   "agents.authenticate": [AuthenticateParams, AuthenticateResult];
   "agents.options": [AgentOptionsParams, AgentOptionsResult];
+  "agents.codexUsageLimits": [Empty, import("./bindings/RateLimit").RateLimit[]];
+  "threads.codexCommand": [{threadId:string;command:"goal"|"feedback";argument:string;confirmed?:boolean}, {goal?:{objective:string;status:string;tokensUsed:number;tokenBudget?:number|null}|null;feedbackId?:string}];
   "projects.list": [Empty, ProjectsResult];
   "projects.add": [ProjectAddParams, Project];
   "projects.remove": [ProjectAddParams, Empty];

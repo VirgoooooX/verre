@@ -419,6 +419,9 @@ pub(crate) async fn turn(core: &Arc<Core>, params: TurnParams, key: String) -> R
         {
             return Err(busy());
         }
+        if switching {
+            thread.ensure_switchable().await?;
+        }
         if target_id.as_ref() == Some(id) {
             if let Some(usage) = thread.snapshot(Some(1)).usage.last_turn {
                 if let Some(window) = usage.context_window {
@@ -468,6 +471,9 @@ pub(crate) async fn turn(core: &Arc<Core>, params: TurnParams, key: String) -> R
             .collect()
     });
     let (history, keys, omitted) = context(rows, &covered, budget);
+    if switching && params.agent_id=="codex" && params.content.iter().any(|b|matches!(b,ContentBlock::Text{text} if text.trim_start().split_whitespace().next().is_some_and(|s|matches!(s,"/goal"|"/feedback"|"/model"|"/usage-limits")))) {
+        return Err(bad_request("Finish switching to Codex with a normal message before invoking a thread command"));
+    }
     // ACP/Pi slash commands may consume their complete prompt as arguments. Do not
     // prefix them with handoff text, which would silently disable the native command.
     if switching

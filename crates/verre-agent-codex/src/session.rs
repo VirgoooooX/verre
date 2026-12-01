@@ -138,6 +138,90 @@ impl Live {
         self.emit(SessionEvent::Options(self.catalog.options(&state.selected)));
     }
 
+    async fn read_goal(&self) -> Result<Value> {
+        Ok(self
+            .app
+            .call("thread/goal/get", json!({"threadId":self.id}))
+            .await?["goal"]
+            .clone())
+    }
+
+    async fn pause_goal(&self) -> Result<()> {
+        let goal = self.read_goal().await?;
+        if goal["status"] == "active" {
+            self.app
+                .call(
+                    "thread/goal/set",
+                    json!({"threadId":self.id,"status":"paused","origin":"user"}),
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn activate_goal(
+        &self,
+        objective: &str,
+        resume: bool,
+        extra: Value,
+        mode: Option<&str>,
+    ) -> Result<Value> {
+        {
+            let state = self.state.lock().unwrap();
+            check_open(&state)?;
+            if state.active.is_some() || !state.pending.is_empty() {
+                return Err(bad_request(
+                    "Finish the current turn before starting a goal",
+                ));
+            }
+        }
+        let current = self.read_goal().await?;
+        if resume {
+            if current.is_null() || current["status"] == "complete" {
+                return Err(bad_request("No resumable goal is set"));
+            }
+            if current["status"] == "active" {
+                return Err(bad_request("Goal is already active"));
+            }
+        } else {
+            if objective.trim().is_empty() {
+                return Err(bad_request("Enter a goal objective"));
+            }
+            if !current.is_null() {
+                return Err(bad_request(
+                    "A goal already exists. Use /goal clear before replacing it.",
+                ));
+            }
+        }
+        let mut params = json!({"threadId":self.id,"status":"paused","origin":"user"});
+        if !resume {
+            params["objective"] = json!(objective);
+        }
+        self.app.call("thread/goal/set", params).await?;
+        let objective = if resume {
+            current["objective"].as_str().unwrap_or("")
+        } else {
+            objective
+        };
+        let text=format!("This thread's native goal is already set. Do not create another goal. Work on the existing goal: {objective}");
+        let blocks = vec![ContentBlock::Text { text }];
+        let input = crate::mapping::input(blocks.clone())?;
+        // Leave the goal paused if turn/start fails; do not retry automatically.
+        self.start_turn(blocks, input, extra, mode).await?;
+        let state = self.read_goal().await?;
+        if state["status"] == "complete" || state["status"] == "blocked" {
+            return Ok(state);
+        }
+        Ok(self
+            .app
+            .call(
+                "thread/goal/set",
+                json!({"threadId":self.id,"status":"active","origin":"user"}),
+            )
+            .await?["goal"]
+            .clone())
+    }
+
     pub(crate) async fn start_turn(
         &self,
         content: Vec<ContentBlock>,
@@ -651,6 +735,58 @@ impl Session for Live {
         Some(self.catalog.options(&self.state.lock().unwrap().selected))
     }
 
+    async fn ensure_switchable(&self) -> Result<()> {
+        // An active native goal can wake another turn even while the thread looks idle.
+        match self.read_goal().await {
+            Ok(goal) if goal["status"] == "active" => Err(bad_request(
+                "Pause the Codex goal with /goal pause before switching harnesses",
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    async fn codex_command(&self, command: &str, argument: &str) -> Result<Value> {
+        let _operation = self.operations.lock().await;
+        check_open(&self.state.lock().unwrap())?;
+        match command {
+            "goal" => {
+                let goal = match argument.trim() {
+                    "" | "show" | "status" => self.read_goal().await?,
+                    "pause" => {
+                        self.pause_goal().await?;
+                        self.read_goal().await?
+                    }
+                    "clear" => {
+                        self.pause_goal().await?;
+                        self.app
+                            .call(
+                                "thread/goal/clear",
+                                json!({"threadId":self.id,"origin":"user"}),
+                            )
+                            .await?;
+                        Value::Null
+                    }
+                    "resume" => self.activate_goal("", true, json!({}), None).await?,
+                    objective => {
+                        self.activate_goal(
+                            objective.strip_prefix("set ").unwrap_or(objective),
+                            false,
+                            json!({}),
+                            None,
+                        )
+                        .await?
+                    }
+                };
+                Ok(json!({"goal":goal}))
+            }
+            "feedback" => {
+                let result=self.app.call("feedback/upload",json!({"classification":"bug","threadId":self.id,"includeLogs":true,"reason":argument})).await?;
+                Ok(json!({"feedbackId":result["threadId"]}))
+            }
+            _ => Err(bad_request("Unknown Codex native command")),
+        }
+    }
+
     async fn send(&self, content: Vec<ContentBlock>) -> Result<()> {
         let input = self.catalog.input(content.clone())?;
         let _operation = self.operations.lock().await;
@@ -695,6 +831,8 @@ impl Session for Live {
             check_open(&state)?;
             state.active.clone()
         };
+        // Stop should also stop native goal wake-ups. Older Codex versions may not implement goals.
+        let _ = self.pause_goal().await;
         if let Some(turn) = active {
             self.app
                 .call(
@@ -797,6 +935,7 @@ impl Session for Live {
         if self.state.lock().unwrap().closed {
             return;
         }
+        let _ = self.pause_goal().await;
         let _ = self
             .app
             .call("thread/unsubscribe", json!({"threadId": self.id}))
@@ -908,4 +1047,31 @@ fn reconcile(item: &mut ItemDraft, previous: ItemDraft) {
         }
         _ => {}
     }
+}
+
+pub(crate) fn parse_new_goal(content: &[ContentBlock]) -> Result<Option<String>> {
+    let Some(ContentBlock::Text { text }) = content.first() else {
+        return Ok(None);
+    };
+    let Some(rest) = text.trim().strip_prefix("/goal") else {
+        return Ok(None);
+    };
+    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+        return Ok(None);
+    }
+    let objective = rest.trim();
+    if content.len() != 1
+        || objective.is_empty()
+        || matches!(objective, "show" | "status" | "pause" | "clear" | "resume")
+    {
+        return Err(bad_request(
+            "For a new conversation use /goal <objective> without attachments",
+        ));
+    }
+    Ok(Some(
+        objective
+            .strip_prefix("set ")
+            .unwrap_or(objective)
+            .to_owned(),
+    ))
 }

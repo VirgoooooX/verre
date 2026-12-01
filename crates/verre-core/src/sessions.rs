@@ -151,6 +151,32 @@ impl Core {
                 .log(&format!("Opening {id} failed ({:?}): {error}", error.code));
         })?;
         let mut snapshot = thread.snapshot(limit);
+        // Refresh imported desktop history on open, not just on the background indexing cadence.
+        // Never attach the runtime or mutate the original store for this read.
+        if snapshot.thread.agent_id == "antigravity"
+            && snapshot.thread.source == ThreadSource::Desktop
+            && !snapshot.thread.live
+        {
+            let registry = self.registry();
+            if let Ok(agent) = registry.get("antigravity") {
+                match agent.read_without_runtime(&snapshot.thread.native_id).await {
+                    Ok(Some(transcript)) => {
+                        let summary = self
+                            .store
+                            .get(id)?
+                            .unwrap_or_else(|| snapshot.thread.clone());
+                        thread.refresh_history(summary, transcript);
+                        snapshot = thread.snapshot(limit);
+                    }
+                    Ok(None) => self.home.log(&format!(
+                        "Desktop history unavailable for {id}; keeping prior cached transcript"
+                    )),
+                    Err(error) => self
+                        .home
+                        .log(&format!("Desktop history refresh for {id}: {error}")),
+                }
+            }
+        }
         if !snapshot.thread.live {
             let cached = self.cached_thread_options(&snapshot.thread);
             if !cached.options.is_empty() {
@@ -1095,6 +1121,27 @@ impl Thread {
         Ok(())
     }
 
+    pub(crate) async fn codex_command(
+        self: &Arc<Self>,
+        command: &str,
+        argument: &str,
+    ) -> Result<serde_json::Value> {
+        let _operation = self.operations.lock().await;
+        let core = self.core();
+        if self.state.lock().unwrap().summary.agent_id != "codex" {
+            return Err(bad_request("This is not a Codex session"));
+        }
+        let session = self.attach(None).await?;
+        core.user_agent_call("codex", || session.codex_command(command, argument))
+            .await
+    }
+    pub(crate) async fn ensure_switchable(&self) -> Result<()> {
+        let session = self.state.lock().unwrap().session.clone();
+        if let Some(session) = session {
+            session.ensure_switchable().await?;
+        }
+        Ok(())
+    }
     pub(crate) async fn set_option(
         self: &Arc<Self>,
         params: ThreadSetOptionParams,
@@ -1424,6 +1471,14 @@ impl Thread {
                 ErrorCode::BackgroundWork,
                 "Wait for the agent's background processes before editing history",
             ));
+        }
+        if idle.is_some() {
+            if let Err(error) = self.ensure_switchable().await {
+                if automatic {
+                    return Ok(());
+                }
+                return Err(error);
+            }
         }
         let (session, id) = {
             let mut state = self.state.lock().unwrap();

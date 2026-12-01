@@ -223,7 +223,19 @@ fn desktop_store() -> (TempDir, Store) {
     drop(create_conversation(
         &conversations.join("aaaa-1.db"),
         None,
-        &[user_step(0, "hello")],
+        &[(
+            0,
+            14,
+            3,
+            step(
+                14,
+                3,
+                meta(1_767_323_000_000),
+                19,
+                Enc::new().str(2, "hello"),
+            ),
+            None,
+        )],
     ));
     drop(create_conversation(
         &conversations.join("bbbb-2.db"),
@@ -852,4 +864,34 @@ fn wal_without_shm_defers_without_creating_files() {
     assert_eq!(error.code, verre_proto::rpc::ErrorCode::Busy);
     assert_eq!(snapshot(&root), before);
     assert!(!root.join("conversations/5678-8.db-shm").exists());
+}
+
+#[test]
+fn committed_steps_newer_than_summary_advance_activity() {
+    let (_tmp, store) = desktop_store();
+    let path = store.root().join("conversations/aaaa-1.db");
+    let conn = Connection::open(&path).unwrap();
+    let later = T0 + 120_000;
+    conn.execute(
+        "INSERT INTO steps(idx,step_type,status,step_payload) VALUES (1,14,3,?1)",
+        [step(
+            14,
+            3,
+            meta(later),
+            19,
+            Enc::new().str(2, "newer request"),
+        )],
+    )
+    .unwrap();
+    drop(conn);
+    let records = store.list().unwrap();
+    assert_eq!(
+        records
+            .iter()
+            .find(|r| r.native_id == "aaaa-1")
+            .unwrap()
+            .updated_at,
+        later
+    );
+    assert!(format!("{:?}", store.read("aaaa-1").unwrap().items).contains("newer request"));
 }

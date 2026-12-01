@@ -42,7 +42,6 @@ import { Badge, Spinner } from "../ui/primitives";
 import { useHeaderChromeClass, useWindowDragProps } from "../WindowChrome";
 import { RpcFailure } from "~/api/protocol";
 import { Composer } from "./Composer";
-import { composerControlClass } from "./OptionPicker";
 import { RequestItem } from "./Items";
 import { SignInCard } from "./NewThread";
 import { prepare } from "./OptionPicker";
@@ -584,6 +583,12 @@ function ThreadComposer({ root, activeThread, group, onGroup }: {
     <Composer
       draftKey={summary.id}
       agentName={agent?.name ?? agentId}
+      nativeThreadId={!switching && active?.resumable ? activeId : undefined}
+      switchingHarness={switching}
+      pickerAgents={eligible}
+      pickerDisabled={!canSwitch}
+      pickerLoading={loading}
+      onAgentChange={setChoice}
       cwd={summary.cwd}
       options={options}
       commands={sideQuestion ? [...commands,{name:"btw",description:t("side.command"),inputHint:null}] : commands}
@@ -629,9 +634,6 @@ function ThreadComposer({ root, activeThread, group, onGroup }: {
       usage={switching?null:activeThread?.usage}
       agent={agent}
       leading={<>
-        <select aria-label="Harness" title="Switch harness" className={cn(composerControlClass,"max-w-36 bg-background text-xs")} value={agentId} disabled={!canSwitch} onChange={e=>setChoice(e.target.value)}>
-          {eligible.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}
-        </select>
         {loading?<Spinner className="size-3.5"/>:null}
         {!loading && (!commands.length || optionError)?<Button size="xs" variant="ghost-muted" title={optionError||"Discover native commands and skills"} onClick={()=>setOptionAttempt(n=>n+1)}>Load /</Button>:null}
       </>}

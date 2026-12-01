@@ -586,6 +586,8 @@ export class MockTransport implements Transport {
       this.emit({ event: "agents.updated", data: { agents: this.agents } });
       return { message: null, url: null, code: null };
     },
+    "agents.codexUsageLimits": () => this.agents.find(a=>a.id==="codex")?.rateLimits??[],
+    "threads.codexCommand": (params) => params.command==="feedback" ? {feedbackId:"mock-feedback"} : {goal:params.argument==="clear"?null:{objective:"Mock goal",status:"paused",tokensUsed:123}},
     "agents.options": (params) => {
       const options = agentOptions[params.agentId];
       if (!options) throw new RpcFailure("agent_unavailable", "This agent is not available");

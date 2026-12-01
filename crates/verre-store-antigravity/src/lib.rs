@@ -436,7 +436,16 @@ impl Store {
                     || s.created_at.is_none()
                     || (s.title.is_empty() && s.role.is_none())
             });
-            let needs_activity = summary.and_then(|s| s.updated_at).is_none();
+            // The desktop summary may lag behind committed conversation steps. Use the
+            // database and WAL timestamps as an inexpensive freshness hint.
+            let wal = sibling(&path, "-wal");
+            let wal_time = fs::metadata(&wal)
+                .ok()
+                .filter(|m| m.len() > 0)
+                .and_then(|_| mtime_ms(&wal));
+            let file_time = mtime_ms(&path).max(wal_time);
+            let summary_time = summary.and_then(|s| s.updated_at);
+            let needs_activity = summary_time.is_none() || file_time > summary_time;
             let facts = if needs_facts || needs_activity {
                 read_file_facts(&path, needs_activity).unwrap_or_default()
             } else {
@@ -444,12 +453,7 @@ impl Store {
             };
             let empty = Summary::default();
             let s = summary.unwrap_or(&empty);
-            let wal = sibling(&path, "-wal");
-            let wal_time = fs::metadata(&wal)
-                .ok()
-                .filter(|m| m.len() > 0)
-                .and_then(|_| mtime_ms(&wal));
-            let file_time = mtime_ms(&path).max(wal_time);
+
             let preview = Some(s.preview.trim())
                 .filter(|p| !p.is_empty())
                 .map(str::to_owned)
@@ -483,7 +487,7 @@ impl Store {
                 _ => base,
             };
             let created_at = s.created_at.or(facts.created_at);
-            let native_activity = s.updated_at.or(facts.updated_at.max(created_at));
+            let native_activity = s.updated_at.max(facts.updated_at).or(created_at);
             let record = SessionRecord {
                 native_id: id.to_owned(),
                 title,

@@ -177,15 +177,34 @@ impl Agent for Antigravity {
         let roots = self.roots.clone();
         let id = native_id.to_owned();
         tokio::task::spawn_blocking(move || {
-            roots.into_iter().find_map(|root| {
-                Store::open(root)
-                    .read(&id)
-                    .ok()
-                    .filter(|transcript| !transcript.items.is_empty())
-            })
+            let mut best: Option<Transcript> = None;
+            let mut error = None;
+            for root in roots {
+                let path = root.join("conversations").join(format!("{id}.db"));
+                if !path.is_file() {
+                    continue;
+                }
+                match Store::open(root).read(&id) {
+                    Ok(transcript) => {
+                        if best
+                            .as_ref()
+                            .is_none_or(|current| transcript.items.len() > current.items.len())
+                        {
+                            best = Some(transcript);
+                        }
+                    }
+                    Err(e) => error = Some(e),
+                }
+            }
+            if best.is_none() {
+                if let Some(e) = error {
+                    return Err(e);
+                }
+            }
+            Ok(best)
         })
         .await
-        .map_err(internal)
+        .map_err(internal)?
     }
 
     async fn start(&self, req: StartRequest, sink: EventSink) -> Result<Arc<dyn Session>> {

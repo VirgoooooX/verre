@@ -43,11 +43,27 @@ const shots = [
   ["new-thread-started", `/new?theme=light`, desktop, send("Reply with one word.", 1500)],
   ["new-thread-dark", `/new?theme=dark`, desktop],
   ["new-thread-light", `/new?theme=light&agent=antigravity`, desktop],
+  ["handoff-v3-unified-picker", `/t/${MAIN}?theme=light`, desktop, [
+    {type:"clickSelector",selector:"[data-harness-model-picker]"},{type:"wait",ms:250},
+    {type:"assert",expression:'[...document.querySelectorAll("input")].some(e=>e.getAttribute("aria-label")==="Search models")'},
+    {type:"assert",expression:`!!document.querySelector('button[aria-label="Claude Code"]')`},
+    {type:"assert",expression:'document.querySelector("[data-harness-model-picker]").parentElement.classList.contains("flex-nowrap")'},
+    {type:"clickSelector",selector:'button[aria-label="Claude Code"]'},{type:"wait",ms:500},
+    {type:"assert",expression:`location.pathname.includes("codex") && document.querySelector('button[aria-label="Claude Code"]').getAttribute("aria-pressed")==="true"`},
+  ]],
+  ["handoff-v3-native-commands", `/t/${MAIN}?theme=light`, desktop, [
+    {type:"focus",selector:"textarea"},{type:"text",text:"/"},{type:"wait",ms:250},
+    {type:"assert",expression:'["/model","/goal","/feedback","/usage-limits"].every(n=>[...document.querySelectorAll("[role=option]")].some(e=>e.textContent.startsWith(n)))'},
+    {type:"text",text:"model"},{type:"key",key:"Enter"},{type:"wait",ms:300},
+    {type:"assert",expression:'[...document.querySelectorAll("input")].some(e=>e.getAttribute("aria-label")==="Search models")'},
+  ]],
   ["handoff-v3-slash", `/t/${MAIN}?theme=light`, desktop, [
     {type:"focus",selector:"textarea"},{type:"text",text:"/"},{type:"wait",ms:300},
     {type:"assert",expression:'[...document.querySelectorAll("[role=option]")].some(e=>e.textContent.includes("/review"))'},
     {type:"key",key:"Escape"},
-    {type:"select",selector:'select[aria-label="Harness"]',value:"claude"},
+    {type:"clickSelector",selector:"[data-harness-model-picker]"},
+    {type:"wait",ms:150},{type:"clickSelector",selector:'button[aria-label="Claude Code"]'},
+    {type:"wait",ms:500},{type:"key",key:"Escape"},
     {type:"wait",ms:500},{type:"focus",selector:"textarea"},
     {type:"assert",expression:'document.body.innerText.includes("Next message switches harness")'},
     {type:"assert",expression:'location.pathname.includes("codex")'},
@@ -210,6 +226,10 @@ async function capture(name, path, view, actions = []) {
     await sleep(1200);
     for (const action of actions) {
       if (action.type === "wait") await sleep(action.ms);
+      if(action.type==="clickSelector"){
+        const {result}=await cdp("Runtime.evaluate",{expression:`(()=>{const e=document.querySelector(${JSON.stringify(action.selector)});if(!e||e.disabled)return false;e.click();return true;})()`,returnByValue:true},sessionId);
+        if(!result.value)throw new Error("Cannot click "+action.selector);
+      }
       if (action.type === "select") {
         const {result}=await cdp("Runtime.evaluate",{expression:`(()=>{const e=document.querySelector(${JSON.stringify(action.selector)});if(!e||e.disabled)return false;e.value=${JSON.stringify(action.value)};e.dispatchEvent(new Event("change",{bubbles:true}));return true;})()`,returnByValue:true},sessionId);
         if(!result.value)throw new Error("Cannot select "+action.selector);

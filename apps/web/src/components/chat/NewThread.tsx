@@ -1,9 +1,9 @@
-import { ChevronDownIcon, FolderGit2Icon, KeyRoundIcon, SlidersHorizontalIcon } from "lucide-react";
+import { ChevronDownIcon, FolderGit2Icon, SlidersHorizontalIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { client } from "~/api/client";
 import type { AgentInfo, ConfigOption, SlashCommand, WorktreeInfo, WorktreesResult } from "~/api/types";
 import { useT } from "~/i18n";
-import { basename, shortVersion, tildePath } from "~/lib/format";
+import { basename, tildePath } from "~/lib/format";
 import { cn } from "~/lib/utils";
 import { getPrefs, rememberAgentOption, resolveSavedAgentOptions, savePrefs, usePrefs } from "~/state/prefs";
 import { actions, useStore } from "~/state/store";
@@ -323,6 +323,9 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
         <Composer
           draftKey="new"
           agentName={agentName}
+          pickerAgents={pickerAgents.length ? pickerAgents : agents}
+          onAgentChange={setAgentId}
+          pickerLoading={loadingOptions}
           cwd={effectiveCwd}
           options={options}
           defaultOptions={defaults}
@@ -347,7 +350,6 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
           autoFocus
           leading={
             <>
-              <AgentPicker agents={pickerAgents.length > 0 ? pickerAgents : agents} current={agent} onChange={setAgentId} />
               {loadingOptions ? <Spinner className="mx-1.5 size-3.5 text-muted-foreground" /> : null}
               {needsSession && !loadingOptions && agent ? (
                 <button
@@ -383,53 +385,6 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
       </div>
       <FolderBrowser open={browsing} onOpenChange={setBrowsing} onChoose={(path) => void chooseProject(path)} />
     </div>
-  );
-}
-
-function AgentPicker({ agents, current, onChange }: { agents: AgentInfo[]; current: AgentInfo | undefined; onChange: (id: string) => void }) {
-  const t = useT();
-  return (
-    <Menu>
-      <MenuTrigger className={cn(composerControlClass, "max-w-[8rem]")} aria-label={t("composer.agent")}>
-        {current ? <AgentIcon agentId={current.id} className="size-4 shrink-0" /> : null}
-        <span className="min-w-0 truncate">{current?.name ?? t("composer.agent")}</span>
-        <ChevronDownIcon className="-me-1 size-3 opacity-70" />
-      </MenuTrigger>
-      <MenuPopup side="top" align="start" className="w-72">
-        <MenuGroupLabel>{t("composer.agent")}</MenuGroupLabel>
-        <MenuRadioGroup value={current?.id ?? ""} onValueChange={(value) => onChange(String(value))}>
-          {agents.map((agent) => {
-            const unavailable = !agent.installed || !!agent.error;
-            return (
-              <MenuRadioItem key={agent.id} value={agent.id} disabled={unavailable} className="items-start py-1.5">
-                <AgentIcon agentId={agent.id} className="mt-0.5" />
-                <span className="flex min-w-0 flex-col">
-                  <span className="flex items-center gap-1.5">
-                    <span className="truncate">{agent.name}</span>
-                    {agent.version ? <span className="truncate text-xs text-muted-foreground tabular-nums" title={agent.version}>{shortVersion(agent.version)}</span> : null}
-                  </span>
-                  {unavailable ? (
-                    <span className="text-xs text-muted-foreground">{agent.error ?? t("composer.unavailable")}</span>
-                  ) : agent.auth.state === "required" ? (
-                    <span className="inline-flex items-center gap-1 text-xs text-warning-foreground">
-                      <KeyRoundIcon className="size-3" />
-                      {t("composer.needsSignIn")}
-                    </span>
-                  ) : agent.auth.provider ? (
-                    <span className="truncate text-xs text-muted-foreground">
-                      {t("settings.via", { provider: agent.auth.provider })}
-                      {agent.auth.endpoint ? <span className="font-mono text-[11px]"> · {agent.auth.endpoint}</span> : null}
-                    </span>
-                  ) : agent.auth.account ? (
-                    <span className="text-xs text-muted-foreground">{agent.auth.account}</span>
-                  ) : null}
-                </span>
-              </MenuRadioItem>
-            );
-          })}
-        </MenuRadioGroup>
-      </MenuPopup>
-    </Menu>
   );
 }
 

@@ -252,8 +252,17 @@ impl Agent for CodexAgent {
         }
     }
 
+    async fn codex_usage_limits(&self) -> Result<Vec<RateLimit>> {
+        let app = self.app().await?;
+        app.refresh_limits()
+            .await
+            .map(|(limits, _)| limits)
+            .ok_or_else(|| unavailable("Codex did not return a fresh usage-limit snapshot"))
+    }
+
     async fn start(&self, req: StartRequest, sink: EventSink) -> Result<Arc<dyn Session>> {
         let content = req.content;
+        let goal = session::parse_new_goal(&content)?;
         let app = self.app().await?;
         let catalog = catalog::Catalog::load(&app, Some(&req.cwd)).await?;
         let input = catalog.input(content.clone())?;
@@ -263,15 +272,25 @@ impl Agent for CodexAgent {
             .ok_or_else(|| unavailable("Codex returned a thread without an id"))?;
         let live = Live::register(app, id, sink, catalog)?;
         live.hydrate(&response, 0, &req.options);
-        if let Err(error) = live
-            .start_turn(
+        let started = if let Some(objective) = goal {
+            live.activate_goal(
+                &objective,
+                false,
+                turn_options,
+                req.options.get("mode").map(String::as_str),
+            )
+            .await
+            .map(|_| ())
+        } else {
+            live.start_turn(
                 content,
                 input,
                 turn_options,
                 req.options.get("mode").map(String::as_str),
             )
             .await
-        {
+        };
+        if let Err(error) = started {
             live.detach().await;
             return Err(error);
         }

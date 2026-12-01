@@ -1,4 +1,4 @@
-import { AlertTriangleIcon, FileIcon, ImagePlusIcon, PlusIcon, SlashIcon, SlidersHorizontalIcon, XIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, SearchIcon, AlertTriangleIcon, FileIcon, ImagePlusIcon, PlusIcon, SlashIcon, SlidersHorizontalIcon, XIcon } from "lucide-react";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { client } from "~/api/client";
 import type { AgentInfo, ConfigOption, ContentBlock, QueuedMessage, SlashCommand, ThreadUsage } from "~/api/types";
@@ -11,6 +11,7 @@ import { type DraftAttachment, actions, emptyDraft, nextAttachmentId, useStore }
 import { errorMessage, toast } from "~/state/toast";
 import { Menu, MenuItem, MenuItemHint, MenuPopup, MenuTrigger, Popover, PopoverPopup, PopoverTrigger, Tip } from "../ui/overlay";
 import { Spinner } from "../ui/primitives";
+import { AgentIcon } from "../AgentIcon";
 import { OptionPicker, composerControlClass, isDangerChoice } from "./OptionPicker";
 import { RateLimitBadge, type UsageTone, rateLimitSource, usageChipClass, usageValueClass } from "./RateLimits";
 import { VoiceButton } from "./VoiceButton";
@@ -87,6 +88,12 @@ export interface ComposerProps {
   defaultOptions?: Record<string, string>;
   commands: SlashCommand[];
   onDiscoverCommands?: () => void;
+  nativeThreadId?: string;
+  switchingHarness?: boolean;
+  pickerAgents?: AgentInfo[];
+  onAgentChange?: (id:string)=>void;
+  pickerDisabled?: boolean;
+  pickerLoading?: boolean;
   onOptionChange: (optionId: string, value: string) => void;
   onSubmit: (content: ContentBlock[]) => Promise<void>;
   onStop?: () => void;
@@ -110,6 +117,14 @@ export function Composer(props: ComposerProps) {
   const t = useT();
   const { text: draft, attachments, mentioned } = useStore((s) => s.drafts[props.draftKey] ?? emptyDraft);
   const [trigger, setTrigger] = useState<Trigger | null>(null);
+  const codex=props.agent?.id==="codex";
+  const [modelMenu,setModelMenu]=useState(false);
+  const [modelSearch,setModelSearch]=useState("");
+  const [commandResult,setCommandResult]=useState("");
+  const [feedback,setFeedback]=useState<{threadId:string;reason:string}|null>(null);
+  const [feedbackBusy,setFeedbackBusy]=useState(false);
+  useEffect(()=>{setFeedback(null);setCommandResult("");},[props.nativeThreadId,props.agent?.id,props.draftKey]);
+  useEffect(()=>{setModelMenu(false);setModelSearch("");},[props.draftKey]);
   const [highlight, setHighlight] = useState(0);
   const [files, setFiles] = useState<string[]>([]);
   const [sending, setSending] = useState(false);
@@ -180,12 +195,19 @@ export function Composer(props: ComposerProps) {
     if (!trigger) return [];
     if (trigger.kind === "command") {
       const query = trigger.query.toLowerCase();
-      return props.commands
-        .filter((command) => command.name.toLowerCase().includes(query))
-        .map((command) => ({ key: command.name, label: `/${command.name}`, detail: command.description ?? command.inputHint ?? "" }));
+      const native = codex ? [
+        {name:"model",description:"Switch the model for this conversation"},
+        {name:"goal",description:"Set, show, pause, resume or clear a native Codex goal"},
+        {name:"feedback",description:"Send this conversation and logs to OpenAI after confirmation"},
+        {name:"usage-limits",description:"Show current Codex account usage limits"},
+      ] : [];
+      const commands = [...native, ...props.commands.map(c=>({...c,name:codex && c.inputHint==="Native Codex skill"?"skill:"+c.name:c.name}))];
+      return [...new Map(commands.map(c=>[c.name,c])).values()]
+        .filter(command=>command.name.toLowerCase().includes(query))
+        .map(command=>({key:command.name,label:`/${command.name}`,detail:command.description??("inputHint" in command?command.inputHint??"":"")}));
     }
     return files.map((path) => ({ key: path, label: basename(path), detail: path }));
-  }, [trigger, props.commands, files]);
+  }, [trigger, props.commands, files, codex]);
 
   const updateTrigger = (text: string, caret: number) => {
     const next = findTrigger(text, caret);
@@ -197,6 +219,9 @@ export function Composer(props: ComposerProps) {
   const accept = (index: number) => {
     const choice = suggestions[index];
     if (!trigger || !choice) return;
+    if(codex && trigger.kind==="command" && choice.key==="model"){
+      setModelSearch("");setModelMenu(true);setTrigger(null);setDraft(draft.slice(trigger.end));return;
+    }
     const insert = trigger.kind === "command" ? `/${choice.key} ` : `@${choice.key} `;
     const next = draft.slice(0, trigger.start) + insert + draft.slice(trigger.end);
     actions.updateDraft(props.draftKey, (current) => ({
@@ -327,7 +352,27 @@ export function Composer(props: ComposerProps) {
     for (const path of mentioned) if (text.includes(`@${path}`)) content.push({ type: "file", path, name: basename(path) });
     setSending(true);
     try {
-      await props.onSubmit(content);
+      const match=codex? /^\/(model|usage-limits|goal|feedback)(?:\s+([\s\S]*))?$/.exec(text.trim()):null;
+      if(match){
+        const command=match[1]!, argument=(match[2]??"").trim();
+        if(attachments.length || mentioned.length)throw new Error("Native commands do not accept attachments");
+        if(command==="model"){
+          setModelSearch(argument);setModelMenu(true);setTrigger(null);
+        }else if(command==="usage-limits"){
+          const limits=await client().request("agents.codexUsageLimits",{});
+          setCommandResult(limits.length?limits.map(l=>l.label+": "+Math.round(l.usedPercent)+"% used"+(l.resetsAt?" · resets "+new Date(l.resetsAt).toLocaleString():"")).join("\n"):"No usage limits returned");
+        }else if(command==="feedback"){
+          if(!props.nativeThreadId)throw new Error("Open an existing active Codex conversation before sending feedback");
+          setFeedback({threadId:props.nativeThreadId,reason:argument});
+        }else if(props.nativeThreadId){
+          const result=await client().request("threads.codexCommand",{threadId:props.nativeThreadId,command:"goal",argument});
+          setCommandResult(result.goal?result.goal.status+" · "+result.goal.objective+" · "+result.goal.tokensUsed+" tokens":"No goal is set.");
+        }else{
+          if(props.switchingHarness)throw new Error("Finish switching to Codex with a normal message first");
+          if(!argument||["show","status","pause","resume","clear"].includes(argument))throw new Error("Start a new goal with /goal <objective>");
+          await props.onSubmit(content);
+        }
+      }else await props.onSubmit(content);
       actions.updateDraft(props.draftKey, (current) => {
         const keptAttachments = current.attachments.filter((attachment) => !attachments.includes(attachment));
         if (current.text === text) {
@@ -355,7 +400,13 @@ export function Composer(props: ComposerProps) {
     }
   };
 
-  const { primary, extra } = useMemo(() => partitionOptions(props.options), [props.options]);
+  const { primary, extra } = useMemo(() => {
+    if(!props.pickerAgents && !codex)return partitionOptions(props.options);
+    return {primary:props.options.filter(o=>(!props.pickerAgents&&o.category==="model")||o.category==="thought_level"),
+      extra:props.options.filter(o=>o.category!=="model"&&o.category!=="thought_level")};
+  }, [props.options,codex,props.pickerAgents]);
+  const model=props.options.find(o=>o.category==="model");
+  const dangerOverflow=extra.some(o=>o.choices.some(c=>c.value===o.currentValue&&isDangerChoice(o,c)));
   const showStop = !!props.running && !!props.onStop;
   const contextUsed = props.usage?.lastTurn?.contextUsed ?? props.usage?.lastTurn?.input ?? null;
   const contextWindow = props.usage?.lastTurn?.contextWindow ?? props.usage?.total?.contextWindow ?? null;
@@ -447,6 +498,12 @@ export function Composer(props: ComposerProps) {
           void addFiles(event.dataTransfer.files);
         }}
       >
+        {feedback ? <div className="mx-3 mt-2 rounded-md border p-2 text-sm">
+          <p>Upload this Codex conversation and logs to OpenAI? Logs may contain project information or sensitive data.</p>
+          <div className="mt-2 flex gap-3"><button type="button" disabled={feedbackBusy} onClick={()=>setFeedback(null)}>Cancel</button>
+          <button type="button" disabled={feedbackBusy} className="font-medium text-destructive" onClick={async()=>{setFeedbackBusy(true);try{const r=await client().request("threads.codexCommand",{threadId:feedback.threadId,command:"feedback",argument:feedback.reason,confirmed:true});setCommandResult("Feedback uploaded"+(r.feedbackId?" · "+r.feedbackId:""));setFeedback(null);}catch(error){toast.error(errorMessage(error));}finally{setFeedbackBusy(false);}}}>Confirm upload</button></div>
+        </div>:null}
+        {commandResult?<div className="mx-3 mt-2 flex items-start gap-2 rounded-md border p-2 text-xs"><span className="min-w-0 flex-1 whitespace-pre-wrap">{commandResult}</span><button type="button" aria-label="Dismiss command result" onClick={()=>setCommandResult("")}><XIcon className="size-3.5"/></button></div>:null}
         {trigger ? (
           <div className="dropdown-glass absolute inset-x-0 bottom-full z-20 mb-2 overflow-hidden rounded-xl shadow-[0_16px_40px_-18px_rgb(0_0_0/55%)]">
             <div className="px-3 pt-2 pb-1 text-xs font-medium text-muted-foreground">
@@ -469,7 +526,7 @@ export function Composer(props: ComposerProps) {
                     onClick={() => accept(index)}
                     className={cn("flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm", index === highlight && "bg-accent")}
                   >
-                    {trigger.kind === "command" ? <SlashIcon className="size-3.5 shrink-0 text-muted-foreground" /> : <FileIcon className="size-3.5 shrink-0 text-muted-foreground" />}
+                    {trigger.kind === "command" ? null : <FileIcon className="size-3.5 shrink-0 text-muted-foreground" />}
                     <span className={cn("shrink-0 font-medium", trigger.kind === "command" && "font-mono text-[13px]")}>{suggestion.label}</span>
                     <span className="min-w-0 truncate text-xs text-muted-foreground">{suggestion.detail}</span>
                   </button>
@@ -575,7 +632,7 @@ export function Composer(props: ComposerProps) {
           className="block max-h-[calc(var(--verre-viewport-height,100dvh)*0.4)] min-h-[3.25rem] w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-base leading-relaxed text-foreground outline-none placeholder:text-placeholder disabled:cursor-not-allowed sm:text-sm"
         />
         <div className="flex items-end gap-1.5 px-2 pt-1 pb-2">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-0.5 gap-y-1">
+          <div className={cn("flex min-w-0 flex-1 items-center gap-x-0.5 gap-y-1",props.pickerAgents||codex?"flex-nowrap":"flex-wrap")}>
             <Menu>
               <Tip label={t("composer.add")}>
                 <MenuTrigger disabled={props.readOnly} className={cn(composerControlClass, "px-1.5")} aria-label={t("composer.add")}>
@@ -606,6 +663,27 @@ export function Composer(props: ComposerProps) {
                 ) : null}
               </MenuPopup>
             </Menu>
+            {props.pickerAgents ? <Popover open={modelMenu} onOpenChange={value=>{setModelMenu(value);if(!value)setModelSearch("");}}>
+              <PopoverTrigger aria-label="Harness and model" data-harness-model-picker disabled={props.pickerDisabled||props.readOnly} className={cn(composerControlClass,"min-w-0 shrink max-w-64")}>
+                {props.agent ? <AgentIcon agentId={props.agent.id} className="size-4 shrink-0"/>:null}
+                <span className="min-w-0 truncate">{model?.choices.find(c=>c.value===model.currentValue)?.name??props.agentName??"Select model"}</span>
+                <ChevronDownIcon className="size-3 shrink-0 opacity-70"/>
+              </PopoverTrigger>
+              <PopoverPopup side="top" align="start" className="w-[min(30rem,calc(100vw-1rem))] max-w-[calc(100vw-1rem)] overflow-hidden p-0">
+                <div className="flex h-[min(22rem,48dvh)] min-h-0">
+                  <div className="flex w-12 shrink-0 flex-col gap-1 overflow-y-auto border-r bg-muted/30 p-1">
+                    {props.pickerAgents.map(a=><button type="button" key={a.id} title={a.name} aria-label={a.name} aria-pressed={a.id===props.agent?.id} disabled={!a.installed||!!a.error} onClick={()=>{setModelSearch("");props.onAgentChange?.(a.id);}} className={cn("flex h-10 shrink-0 items-center justify-center rounded-md hover:bg-accent disabled:opacity-40",a.id===props.agent?.id&&"bg-accent ring-1 ring-inset ring-border")}><AgentIcon agentId={a.id} className="size-5"/></button>)}
+                  </div>
+                  <div className="flex min-w-0 flex-1 flex-col">
+                    <div className="flex items-center gap-2 border-b px-3 py-2"><SearchIcon className="size-4 shrink-0 text-muted-foreground"/><input aria-label="Search models" value={modelSearch} onChange={e=>setModelSearch(e.target.value)} placeholder="Search models..." className="min-w-0 flex-1 bg-transparent text-sm outline-none"/></div>
+                    <div className="min-h-0 flex-1 overflow-y-auto p-1">
+                      <div className="px-2 py-1 text-xs font-medium text-muted-foreground">{props.agentName}</div>
+                      {props.pickerLoading?<div className="flex items-center gap-2 px-2 py-3 text-xs text-muted-foreground"><Spinner className="size-4"/>Loading models...</div>:model?.choices.length?model.choices.filter(c=>(c.name+" "+c.value).toLowerCase().includes(modelSearch.toLowerCase())).map(c=><button type="button" key={c.value} onClick={()=>{props.onOptionChange(model.id,c.value);setModelMenu(false);}} className={cn("flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-sm hover:bg-accent",c.value===model.currentValue&&"bg-accent")}><span className="min-w-0 flex-1 truncate" title={c.name}>{c.name}</span>{c.value===model.currentValue?<CheckIcon className="size-4 shrink-0"/>:null}</button>):<div className="px-2 py-2 text-xs text-muted-foreground"><p>No model options reported.</p><button type="button" className="mt-2 underline" onClick={()=>props.onDiscoverCommands?.()}>Load native options</button><button type="button" className="mt-2 ml-3 underline" onClick={()=>setModelMenu(false)}>Use current harness</button></div>}
+                    </div>
+                  </div>
+                </div>
+              </PopoverPopup>
+            </Popover>:null}
             {props.leading}
             {primary.map((option) => (
               <OptionPicker
@@ -620,7 +698,7 @@ export function Composer(props: ComposerProps) {
             {extra.length > 0 ? (
               <Popover>
                 <Tip label={t("composer.moreOptions")}>
-                  <PopoverTrigger disabled={props.readOnly} className={cn(composerControlClass, "px-1.5")} aria-label={t("composer.moreOptions")}>
+                  <PopoverTrigger disabled={props.readOnly} className={cn(composerControlClass, "shrink-0 px-1.5",dangerOverflow&&"text-warning-foreground")} aria-label={t("composer.moreOptions")}>
                     <SlidersHorizontalIcon />
                   </PopoverTrigger>
                 </Tip>

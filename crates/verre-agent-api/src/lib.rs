@@ -435,6 +435,12 @@ pub trait Agent: Send + Sync + 'static {
             "Agent does not support conversation rollback",
         ))
     }
+    async fn codex_usage_limits(&self) -> Result<Vec<verre_proto::RateLimit>> {
+        Err(AgentError::new(
+            ErrorCode::BadRequest,
+            "Codex usage limits are not available for this agent",
+        ))
+    }
     async fn shutdown(&self);
 }
 
@@ -449,6 +455,15 @@ pub trait Session: Send + Sync + 'static {
     }
     fn can_send_during_turn(&self, _content: &[ContentBlock], awaiting_input: bool) -> bool {
         !awaiting_input
+    }
+    async fn codex_command(&self, _command: &str, _argument: &str) -> Result<serde_json::Value> {
+        Err(AgentError::new(
+            ErrorCode::BadRequest,
+            "Native Codex command is not available",
+        ))
+    }
+    async fn ensure_switchable(&self) -> Result<()> {
+        Ok(())
     }
     async fn send(&self, content: Vec<ContentBlock>) -> Result<()>;
     async fn interrupt(&self) -> Result<()>;
