@@ -48,6 +48,7 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `threads.fork` | `ThreadForkParams` | `ThreadResult` | Forks an idle native session and subscribes to the new one. The new session reports its own effective options. A checkpoint requires native support. |
 | `threads.send` | `ThreadSendParams` | `Empty` | Resumes the native session if needed. During a running turn: steers when the agent supports it, otherwise queues. |
 | `threads.interrupt` | `ThreadIdParams` | `Empty` | |
+| `threads.compact` | `{threadId, instructions?}` | `Empty` | Requests native compaction of the active, idle session when its agent reports `manualCompaction`. Pi accepts optional summary instructions. ACP commands use the normal prompt path. |
 | `threads.setOption` | `ThreadSetOptionParams` | `OptionsResult` | Model, mode, thinking level, ... |
 | `threads.respond` | `ThreadRespondParams` | `Empty` | Answers a permission request or question. |
 | `projects.archiveThreads` | `ProjectAddParams` | `ProjectArchiveResult` | Archives inactive, unpinned root threads in the specified project in one Verre-local state update. |

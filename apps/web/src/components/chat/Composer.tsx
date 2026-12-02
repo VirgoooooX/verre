@@ -1,18 +1,21 @@
 import { AlertTriangleIcon, FileIcon, ImagePlusIcon, PlusIcon, SlashIcon, XIcon } from "lucide-react";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { client } from "~/api/client";
-import type { AgentInfo, ConfigOption, ContentBlock, QueuedMessage, SlashCommand, ThreadUsage } from "~/api/types";
+import type { AgentInfo, ConfigOption, ContentBlock, QueuedMessage, SlashCommand, ThreadSummary, ThreadUsage } from "~/api/types";
 import { useT } from "~/i18n";
 import { basename } from "~/lib/format";
 import { getDesktopChrome, listenFileDrops, pickSystemFiles } from "~/lib/desktopChrome";
 import { cn } from "~/lib/utils";
 import { type DraftAttachment, actions, emptyDraft, nextAttachmentId, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
-import { Menu, MenuItem, MenuItemHint, MenuPopup, MenuTrigger, Tip } from "../ui/overlay";
+import { Dialog, DialogDescription, DialogPopup, DialogTitle, Menu, MenuItem, MenuItemHint, MenuPopup, MenuTrigger, Tip } from "../ui/overlay";
+import { Button } from "../ui/button";
+import { OverlayScrollArea } from "../ui/OverlayScrollArea";
 import { Spinner } from "../ui/primitives";
 import { composerControlClass } from "./OptionPicker";
 import { HarnessModelPicker } from "./HarnessModelPicker";
 import { ComposerUsage } from "./ComposerUsage";
+import { rateLimitSource } from "./RateLimits";
 import { VoiceButton } from "./VoiceButton";
 
 type Trigger = { kind: "mention" | "command"; query: string; start: number; end: number };
@@ -54,6 +57,7 @@ export interface ComposerProps {
   commands: SlashCommand[];
   onDiscoverCommands?: () => void;
   nativeThreadId?: string;
+  conversation?: ThreadSummary;
   switchingHarness?: boolean;
   pickerAgents?: AgentInfo[];
   onAgentChange?: (id:string)=>void;
@@ -86,9 +90,14 @@ export function Composer(props: ComposerProps) {
   const [modelMenu,setModelMenu]=useState(false);
   const [modelSearch,setModelSearch]=useState("");
   const [commandResult,setCommandResult]=useState("");
+  const [forkPicker, setForkPicker] = useState(false);
+  const [forkBusy, setForkBusy] = useState(false);
+  const forkThread = useStore(s => forkPicker && props.nativeThreadId ? s.open[props.nativeThreadId] : undefined);
+  const forkPoints = forkThread?.items.flatMap(item => item.type === "turn_end" && item.turnId ? [item.turnId] : []) ?? [];
+  const forkPrompts = new Map(forkThread?.items.flatMap(item => item.type === "user_message" && item.turnId ? [[item.turnId, queuedPreview(item.content)] as const] : []));
   const [feedback,setFeedback]=useState<{threadId:string;reason:string}|null>(null);
   const [feedbackBusy,setFeedbackBusy]=useState(false);
-  useEffect(()=>{setFeedback(null);setCommandResult("");},[props.nativeThreadId,props.agent?.id,props.draftKey]);
+  useEffect(()=>{setFeedback(null);setCommandResult("");setForkPicker(false);},[props.nativeThreadId,props.agent?.id,props.draftKey]);
   useEffect(()=>{setModelMenu(false);setModelSearch("");},[props.draftKey]);
   const [highlight, setHighlight] = useState(0);
   const [files, setFiles] = useState<string[]>([]);
@@ -170,13 +179,24 @@ export function Composer(props: ComposerProps) {
         {name:"feedback",description:"Send this conversation and logs to OpenAI after confirmation"},
         {name:"usage-limits",description:"Show current Codex account usage limits"},
       ] : [];
-      const commands = [...native, ...props.commands.map(c=>({...c,name:codex && c.inputHint==="Native Codex skill"?"skill:"+c.name:c.name}))];
+      if (props.nativeThreadId && codex) {
+        native.push({ name: "plan", description: "Toggle Plan mode" }, { name: "diff", description: "Show working tree changes" });
+      }
+      if (props.nativeThreadId && (codex || props.agent?.id === "pi") && props.agent?.capabilities.fork.whole) {
+        native.push({ name: "fork", description: "Fork the current conversation" });
+        if (!codex) native.push({ name: "clone", description: "Copy the current Pi conversation" });
+      }
+      if (props.nativeThreadId && props.agent?.capabilities.manualCompaction) {
+        native.push({ name: "compact", description: "Compact the current conversation context" });
+      }
+      const status = props.conversation ? [{ name: "status", description: t("command.status") }] : [];
+      const commands = props.readOnly ? status : [...native, ...props.commands.map(c=>({...c,name:codex && c.inputHint==="Native Codex skill"?"skill:"+c.name:c.name})), ...status];
       return [...new Map(commands.map(c=>[c.name,c])).values()]
         .filter(command=>command.name.toLowerCase().includes(query))
         .map(command=>({key:command.name,label:`/${command.name}`,detail:command.description??("inputHint" in command?command.inputHint??"":"")}));
     }
     return files.map((path) => ({ key: path, label: basename(path), detail: path }));
-  }, [trigger, props.commands, files, codex]);
+  }, [trigger, props.commands, props.conversation, props.nativeThreadId, props.agent, props.readOnly, files, codex, t]);
 
   const updateTrigger = (text: string, caret: number) => {
     const next = findTrigger(text, caret);
@@ -309,7 +329,8 @@ export function Composer(props: ComposerProps) {
   };
 
   const hasContent = draft.trim().length > 0 || attachments.length > 0;
-  const canSend = hasContent && !props.readOnly && !props.sendBlocked && !sending;
+  const statusCommand = !!props.conversation && draft.trim() === "/status";
+  const canSend = hasContent && !sending && (statusCommand || (!props.readOnly && !props.sendBlocked));
   const unconfirmed = useStore((s) => !!s.unconfirmedDrafts[props.draftKey]);
 
   const submit = async () => {
@@ -321,8 +342,48 @@ export function Composer(props: ComposerProps) {
     for (const path of mentioned) if (text.includes(`@${path}`)) content.push({ type: "file", path, name: basename(path) });
     setSending(true);
     try {
+      const compact = props.agent?.capabilities.manualCompaction
+        ? /^\/compact(?:\s+([\s\S]*))?$/.exec(text.trim())
+        : null;
       const match=codex? /^\/(model|usage-limits|goal|feedback)(?:\s+([\s\S]*))?$/.exec(text.trim()):null;
-      if(match){
+      const command = text.trim();
+      if (statusCommand && props.conversation) {
+        if (attachments.length || mentioned.length) throw new Error("Native commands do not accept attachments");
+        const session = props.conversation;
+        const used = props.usage?.lastTurn?.contextUsed ?? props.usage?.lastTurn?.input;
+        const contextWindow = props.usage?.lastTurn?.contextWindow ?? props.usage?.total?.contextWindow;
+        const limits = rateLimitSource(props.usage, props.switchingHarness ? undefined : props.agent).limits;
+        setCommandResult([
+          [session.agentId, session.model].filter(Boolean).join(" · "),
+          session.nativeId,
+          session.cwd,
+          t(session.status === "idle" ? "command.idle" : `status.${session.status}`),
+          used != null && contextWindow ? t("composer.contextUsed", { n: Math.round(Math.min(100, 100 * used / contextWindow)) }) : null,
+          ...limits.map(limit => `${limit.label} · ${t("usage.used", { n: Math.round(limit.usedPercent) })}`),
+        ].filter(Boolean).join("\n"));
+      } else if (props.nativeThreadId && codex && command === "/diff") {
+        if (attachments.length || mentioned.length) throw new Error("Native commands do not accept attachments");
+        actions.openChangesDrawer();
+      } else if (props.nativeThreadId && codex && command === "/plan") {
+        if (attachments.length || mentioned.length) throw new Error("Native commands do not accept attachments");
+        if (props.running) throw new Error(t("command.waitForTurn"));
+        const mode = props.options.find(option => option.id === "mode");
+        const value = mode?.currentValue === "plan" ? "default" : "plan";
+        if (!mode?.choices.some(choice => choice.value === value)) throw new Error(t("command.planUnavailable"));
+        if (!await actions.setOption(props.nativeThreadId, mode.id, value)) return;
+      } else if (props.nativeThreadId && props.agent?.capabilities.fork.whole && (
+        (codex && command === "/fork") || (props.agent.id === "pi" && (command === "/fork" || command === "/clone"))
+      )) {
+        if (attachments.length || mentioned.length) throw new Error("Native commands do not accept attachments");
+        if (props.running) throw new Error(t("command.waitForTurn"));
+        if (props.agent.id === "pi" && command === "/fork") setForkPicker(true);
+        else if (!await actions.forkThread(props.nativeThreadId)) return;
+      } else if (compact) {
+        if (!props.nativeThreadId) throw new Error("Open an existing conversation before compacting");
+        if (attachments.length || mentioned.length) throw new Error("Native commands do not accept attachments");
+        await client().request("threads.compact", { threadId: props.nativeThreadId, instructions: (compact[1] ?? "").trim() });
+        setCommandResult("Context compaction requested.");
+      } else if(match){
         const command=match[1]!, argument=(match[2]??"").trim();
         if(attachments.length || mentioned.length)throw new Error("Native commands do not accept attachments");
         if(command==="model"){
@@ -371,16 +432,16 @@ export function Composer(props: ComposerProps) {
 
   const showStop = !!props.running && !!props.onStop;
   const canMention = Boolean(props.cwd) && !props.readOnly;
-  const canCommand = !props.readOnly;
+  const canCommand = !props.readOnly || !!props.conversation;
 
-  const queuedPreview = (content: ContentBlock[]) => {
+  function queuedPreview(content: ContentBlock[]) {
     const text = content
       .map((block) => (block.type === "text" ? block.text : block.type === "image" ? `[${t("item.image")}]` : `@${block.name ?? block.path}`))
       .join(" ")
       .replace(/\s+/g, " ")
       .trim();
     return text || "…";
-  };
+  }
 
   return (
     <div className="mx-auto w-full max-w-(--chat-content-max-width)">
@@ -458,7 +519,30 @@ export function Composer(props: ComposerProps) {
           <div className="mt-2 flex gap-3"><button type="button" disabled={feedbackBusy} onClick={()=>setFeedback(null)}>Cancel</button>
           <button type="button" disabled={feedbackBusy} className="font-medium text-destructive" onClick={async()=>{setFeedbackBusy(true);try{const r=await client().request("threads.codexCommand",{threadId:feedback.threadId,command:"feedback",argument:feedback.reason,confirmed:true});setCommandResult("Feedback uploaded"+(r.feedbackId?" · "+r.feedbackId:""));setFeedback(null);}catch(error){toast.error(errorMessage(error));}finally{setFeedbackBusy(false);}}}>Confirm upload</button></div>
         </div>:null}
-        {commandResult?<div className="mx-3 mt-2 flex items-start gap-2 rounded-md border p-2 text-xs"><span className="min-w-0 flex-1 whitespace-pre-wrap">{commandResult}</span><button type="button" aria-label="Dismiss command result" onClick={()=>setCommandResult("")}><XIcon className="size-3.5"/></button></div>:null}
+        {commandResult?<div className="mx-3 mt-2 flex items-start gap-2 rounded-md border p-2 text-xs"><span className="min-w-0 flex-1 whitespace-pre-wrap break-words">{commandResult}</span><button type="button" aria-label="Dismiss command result" onClick={()=>setCommandResult("")}><XIcon className="size-3.5"/></button></div>:null}
+        <Dialog open={forkPicker} onOpenChange={open => { if (!forkBusy) setForkPicker(open); }}>
+          <DialogPopup className="p-4">
+            <DialogTitle>{t("thread.fork")}</DialogTitle>
+            <DialogDescription>{t("command.forkAfterTurn")}</DialogDescription>
+            <OverlayScrollArea className="mt-3 flex max-h-[50dvh] flex-col gap-1">
+              {forkPoints.toReversed().map(turnId => (
+                <Button key={turnId} variant="ghost-muted" className="min-w-0 justify-start" disabled={forkBusy} onClick={async () => {
+                  if (!props.nativeThreadId) return;
+                  setForkBusy(true);
+                  try {
+                    if (await actions.forkThread(props.nativeThreadId, turnId)) setForkPicker(false);
+                  } finally { setForkBusy(false); }
+                }}><span className="truncate">{forkPrompts.get(turnId) || t("item.forkFromHere")}</span></Button>
+              ))}
+              {forkThread?.hasMore && props.nativeThreadId ? (
+                <Button variant="ghost-muted" disabled={forkBusy || forkThread.loadingOlder} onClick={() => void actions.loadOlder(props.nativeThreadId!)}>
+                  {t(forkThread.loadingOlder ? "thread.loadingOlder" : "thread.loadOlder")}
+                </Button>
+              ) : null}
+              {!forkPoints.length && !forkThread?.hasMore ? <p className="text-sm text-muted-foreground">{t("command.noForkTurns")}</p> : null}
+            </OverlayScrollArea>
+          </DialogPopup>
+        </Dialog>
         {trigger ? (
           <div className="dropdown-glass absolute inset-x-0 bottom-full z-20 mb-2 overflow-hidden rounded-xl shadow-[0_16px_40px_-18px_rgb(0_0_0/55%)]">
             <div className="px-3 pt-2 pb-1 text-xs font-medium text-muted-foreground">
@@ -515,7 +599,7 @@ export function Composer(props: ComposerProps) {
           data-composer={props.draftKey}
           value={draft}
           rows={1}
-          disabled={props.readOnly}
+          disabled={props.readOnly && !props.conversation}
           placeholder={props.placeholder}
           onChange={(event) => {
             voiceCaretRef.current = {

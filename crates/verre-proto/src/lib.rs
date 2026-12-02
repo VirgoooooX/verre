@@ -105,6 +105,8 @@ pub struct AgentCapabilities {
     pub history_edit: HistoryEditCapabilities,
     #[serde(default)]
     pub side_question: bool,
+    #[serde(default)]
+    pub manual_compaction: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

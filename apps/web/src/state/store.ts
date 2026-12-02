@@ -1148,8 +1148,10 @@ export const actions = {
       const result = await client().request("threads.fork", { threadId, ...(turnId ? { turnId } : {}) });
       set({ threads: { ...get().threads, [result.thread.id]: result.thread } });
       actions.navigate({ view: "thread", threadId: result.thread.id });
+      return true;
     } catch (error) {
       toast.error(errorMessage(error));
+      return false;
     }
   },
 

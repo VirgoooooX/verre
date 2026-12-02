@@ -298,6 +298,31 @@ fn active_branch(rows: &[Value]) -> Vec<&Value> {
     branch.reverse();
     branch
 }
+pub(super) fn user_entry_after_turn(path: &Path, turn: &str) -> Result<Option<String>> {
+    let rows = read_rows(path)?;
+    let branch = active_branch(&rows);
+    let mut users = branch
+        .iter()
+        .copied()
+        .filter(|row| row["type"] == "message" && row["message"]["role"] == "user");
+    if !users
+        .by_ref()
+        .any(|row| message_id(&row["message"]) == turn)
+    {
+        return Err(super::bad(
+            "Pi fork checkpoint was not found in the active session",
+        ));
+    }
+    users
+        .next()
+        .map(|row| {
+            str_at(row, "id")
+                .map(str::to_owned)
+                .ok_or_else(|| super::bad("Pi fork boundary has no native entry ID"))
+        })
+        .transpose()
+}
+
 fn transcript(rows: &[Value]) -> Transcript {
     let mut items = Vec::new();
     let mut turn: Option<String> = None;
@@ -512,6 +537,22 @@ mod tests {
         let result = transcript(&rows);
         assert!(!format!("{:?}", result.items).contains("abandoned"));
         assert!(format!("{:?}", result.items).contains("latest"));
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        use std::io::Write;
+        for row in &rows {
+            writeln!(file, "{row}").unwrap();
+        }
+        assert_eq!(
+            user_entry_after_turn(file.path(), "pi-msg:1:user")
+                .unwrap()
+                .as_deref(),
+            Some("c")
+        );
+        assert_eq!(
+            user_entry_after_turn(file.path(), "pi-msg:3:user").unwrap(),
+            None
+        );
+        assert!(user_entry_after_turn(file.path(), "missing").is_err());
     }
 
     #[test]

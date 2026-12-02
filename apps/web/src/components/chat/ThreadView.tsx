@@ -632,6 +632,7 @@ function ThreadComposer({ root, activeThread, group, onGroup, choice, setChoice 
       draftKey={summary.id}
       agentName={agent?.name ?? agentId}
       usage={!switching && active?.resumable ? activeThread?.usage : null}
+      conversation={active}
       nativeThreadId={!switching && active?.resumable ? activeId : undefined}
       switchingHarness={switching}
       pickerAgents={eligible}

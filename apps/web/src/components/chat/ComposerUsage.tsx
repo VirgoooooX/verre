@@ -38,18 +38,19 @@ export function ComposerUsage({ agent, usage, modelId }: { agent?: AgentInfo | n
       ratio !== null ? t("composer.contextUsed", { n: percent }) : null,
       ...shown.map((limit) => `${shortLimitLabel(limit.label)} ${t(primaryKey, { n: shownPercent(limit, display) })}`),
     ].filter(Boolean).join(" · ")}
-      className={`${composerControlClass} px-1.5 font-normal tabular-nums`}>
-      {ratio!==null?<span className="inline-flex items-center gap-1">
+      className={`${composerControlClass} px-1.5 font-normal tabular-nums max-sm:px-1 max-sm:text-xs`}>
+      {ratio!==null?<span className={`inline-flex items-center gap-1 ${shown.length ? "max-sm:hidden" : ""}`}>
         <svg viewBox="0 0 16 16" className="size-3.5 shrink-0 -rotate-90" aria-hidden>
           <circle cx="8" cy="8" r="6" fill="none" strokeWidth="2.25" className="stroke-muted-foreground/25"/>
           <circle cx="8" cy="8" r="6" fill="none" strokeWidth="2.25" strokeLinecap="round" strokeDasharray={2*Math.PI*6} strokeDashoffset={2*Math.PI*6*(1-ratio)} className={tone==="error"?"stroke-error":tone==="warning"?"stroke-warning":"stroke-muted-foreground"}/>
         </svg>
         <span className={usageValueClass(tone)+" max-sm:hidden"}>{percent}%</span>
       </span>:null}
-      {shown.length ? <span className="inline-flex items-center gap-1.5">
-        <GaugeIcon className="size-3.5 shrink-0"/>
-        {shown.map((limit) => <span key={limit.label} className={`${usageValueClass(limitLevel(limit))} max-sm:hidden`}>
-          {shortLimitLabel(limit.label)} {shownPercent(limit, display)}%
+      {shown.length ? <span className="inline-flex items-center gap-1.5 max-[380px]:grid max-[380px]:gap-0 max-[380px]:leading-[13px]">
+        <GaugeIcon className="size-3.5 shrink-0 max-sm:hidden" aria-hidden/>
+        {shown.map((limit) => <span key={limit.label} className={`inline-flex items-baseline justify-between gap-1 ${usageValueClass(limitLevel(limit))}`}>
+          <span className="max-sm:max-w-[4ch] max-sm:truncate">{shortLimitLabel(limit.label)}</span>
+          <span>{shownPercent(limit, display)}%</span>
         </span>)}
       </span> : null}
     </PopoverTrigger>

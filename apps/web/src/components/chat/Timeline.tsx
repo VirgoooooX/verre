@@ -131,7 +131,7 @@ function isFoldable(item: Item, preambles: Set<string>) {
     case "reasoning":
       return true;
     case "tool_call":
-      return item.status !== "failed" && item.childThreadIds.length === 0;
+      return item.childThreadIds.length === 0;
     case "notice":
       return item.level === "info" || (item.level === "warning" && isStartupConfigNotice(item.text));
     case "request":
@@ -362,13 +362,20 @@ function GroupItems({ items, threadId }: { items: Item[]; threadId: string }) {
 function WorkGroup({ items, live, threadId }: { items: Item[]; live: boolean; threadId: string }) {
   const t = useT();
   const [open, setOpen] = useState(false);
-  if (items.length === 1 && items[0]!.type !== "agent_message") {
+  const failures = items.filter((item) => item.type === "tool_call" && item.status === "failed").length;
+  if (items.length === 1 && items[0]!.type !== "agent_message" && failures === 0) {
     return (
       <div data-item-id={items[0]!.id}>
         <ItemView item={items[0]!} threadId={threadId} />
       </div>
     );
   }
+
+  const failureLabel = failures > 0 ? (
+    <span className="text-[#c80000]/40 dark:text-red-400/38">
+      {t("group.failed", { n: failures })}
+    </span>
+  ) : null;
 
   if (live) {
     const runningItems = items.filter(isLive);
@@ -382,7 +389,7 @@ function WorkGroup({ items, live, threadId }: { items: Item[]; live: boolean; th
             icon={<LayersIcon className="size-4" />}
             expanded={open}
             onToggle={() => setOpen(!open)}
-            label={<span className="text-secondary-label">{plural(t, done.length, "group.completedOne", "group.completed")}</span>}
+            label={<WorkSummaryLabel parts={[plural(t, done.length, "group.completedOne", "group.completed"), failureLabel]} />}
           >
             {open ? <GroupItems items={done} threadId={threadId} /> : null}
           </WorkLogRow>
@@ -396,28 +403,27 @@ function WorkGroup({ items, live, threadId }: { items: Item[]; live: boolean; th
     );
   }
 
-  const parts = workSummary(items, t);
   return (
     <div data-work-group="done">
       <WorkLogRow
         icon={<LayersIcon className="size-4" />}
         expanded={open}
         onToggle={() => setOpen(!open)}
-        label={
-          <span className="text-secondary-label">
-            {parts.map((part, index) => (
-              <Fragment key={index}>
-                {index > 0 ? <span className="text-muted-foreground/60"> · </span> : null}
-                {part}
-              </Fragment>
-            ))}
-          </span>
-        }
+        label={<WorkSummaryLabel parts={[...workSummary(items, t), failureLabel]} />}
       >
         {open ? <GroupItems items={items} threadId={threadId} /> : null}
       </WorkLogRow>
     </div>
   );
+}
+
+function WorkSummaryLabel({ parts }: { parts: ReactNode[] }) {
+  return parts.filter((part) => part !== null).map((part, index) => (
+    <Fragment key={index}>
+      {index > 0 ? <span className="text-muted-foreground/60"> · </span> : null}
+      {part}
+    </Fragment>
+  ));
 }
 
 export function TimelineActivity({ items, threadId, running, preambles }: { items: Item[]; threadId: string; running: boolean; preambles: Set<string> }) {
@@ -516,21 +522,20 @@ function TimelineRows({ items, threadId, dockRequests }: { items: Item[]; thread
   );
 
   const { turnKey, seedTs, hasVisibleLive } = useMemo(() => {
-    let lastEndIdx = -1;
-    for (let index = items.length - 1; index >= 0; index -= 1) {
-      if (items[index]!.type === "turn_end") {
-        lastEndIdx = index;
-        break;
-      }
-    }
-    const tail = items.slice(lastEndIdx + 1);
-    const firstUser = tail.find((entry) => entry.type === "user_message");
+    const lastEndIdx = loaded.findLastIndex((item) => item.type === "turn_end");
+    const lastEnd = loaded[lastEndIdx];
+    const tail = loaded.slice(lastEndIdx + 1);
+    const latestUser = tail.findLast((item) => item.type === "user_message");
+    const opener = latestUser?.turnId
+      ? tail.find((item) => item.type === "user_message" && item.turnId === latestUser.turnId)
+      : latestUser;
+    const startOrdinal = opener?.ordinal ?? (lastEnd?.ordinal ?? -1) + 1;
     return {
-      turnKey: lastEndIdx >= 0 ? items[lastEndIdx]!.id : "init",
-      seedTs: firstUser?.ts ?? null,
-      hasVisibleLive: tail.some(isUnsettled),
+      turnKey: opener?.id ?? lastEnd?.id ?? "init",
+      seedTs: opener?.ts ?? null,
+      hasVisibleLive: items.some((item) => item.ordinal >= startOrdinal && isUnsettled(item)),
     };
-  }, [items]);
+  }, [items, loaded]);
 
   const showWorkingRow = working && !hasVisibleLive;
 
@@ -946,27 +951,20 @@ function ScrollingTimeline({
     if (!current || !scroller) return;
     const all = current.items;
     const first = all.findIndex((item) => item.ordinal >= effectiveStart);
-    if (first > 0) {
-      const nextStart = all[Math.max(0, first - PAGE)]!.ordinal;
-      if (nextStart !== effectiveStart) {
-        prependAnchorRef.current = captureVisibleAnchor(scroller);
-        setStartOrdinal(nextStart);
-      }
-      return;
+    if (first <= 0 && (!current.hasMore || current.loadingOlder)) return;
+    commitRelease(scroller);
+
+    if (first <= 0) {
+      await actions.loadOlder(threadId);
+      if (!mountedRef.current || followRef.current !== "released" || effectiveStartRef.current !== effectiveStart) return;
     }
-    if (!current.hasMore || current.loadingOlder) return;
-    await actions.loadOlder(threadId);
-    const currentScroller = scrollerRef.current;
-    if (!mountedRef.current || !currentScroller) return;
-    const after = useStore.getState().open[threadId]?.items ?? [];
-    const index = after.findIndex((item) => item.ordinal >= effectiveStart);
+
+    const loadedItems = first > 0 ? all : (useStore.getState().open[threadId]?.items ?? []);
+    const index = first > 0 ? first : loadedItems.findIndex((item) => item.ordinal >= effectiveStart);
     if (index <= 0) return;
-    const nextStart = after[Math.max(0, index - PAGE)]!.ordinal;
-    if (nextStart !== effectiveStart) {
-      prependAnchorRef.current = captureVisibleAnchor(currentScroller);
-      setStartOrdinal(nextStart);
-    }
-  }, [threadId, effectiveStart]);
+    prependAnchorRef.current = scroller.scrollHeight > scroller.clientHeight ? captureVisibleAnchor(scroller) : null;
+    setStartOrdinal(loadedItems[Math.max(0, index - PAGE)]!.ordinal);
+  }, [threadId, effectiveStart, commitRelease]);
 
   const loaded = !!thread;
   const threadStatus = thread?.summary.status;
@@ -1267,7 +1265,7 @@ function ScrollingTimeline({
     if (!sentinel || !scroller || !canLoadMore) return;
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting) && scroller.scrollTop > 0) void revealOlder();
+        if (followRef.current === "released" && entries.some((entry) => entry.isIntersecting) && scroller.scrollTop > 0) void revealOlder();
       },
       { root: scroller, rootMargin: "600px 0px 0px 0px" },
     );
@@ -1330,8 +1328,9 @@ function ScrollingTimeline({
             return;
           }
 
-          const movedDownNow = delta > 0 && maxTop >= prev.maxTop && downwardAccumRef.current >= 1;
-          const explicitDownAtEnd = now <= userDownUntilRef.current && distanceFromBottom <= 2;
+          const scrolledDown = delta > 0 && maxTop === prev.maxTop && el.scrollHeight === prev.height;
+          const movedDownNow = scrolledDown && downwardAccumRef.current >= 1;
+          const explicitDownAtEnd = scrolledDown && now <= userDownUntilRef.current && distanceFromBottom <= 2;
           if (nearBottom && !pointerScrollRef.current && (movedDownNow || explicitDownAtEnd)) {
             enterFollow(false);
             return;

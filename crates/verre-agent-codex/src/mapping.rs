@@ -83,13 +83,15 @@ pub(crate) fn input(content: Vec<ContentBlock>) -> Result<Value> {
     Ok(json!(items?))
 }
 
-fn user_content(input: &Value) -> Option<ContentBlock> {
+pub fn user_content(input: &Value) -> Option<ContentBlock> {
     Some(match input["type"].as_str()? {
-        "text" => ContentBlock::Text {
+        "text" | "input_text" => ContentBlock::Text {
             text: string(input, "text")?,
         },
-        "image" => {
-            let url = string(input, "url").or_else(|| string(input, "fileId"))?;
+        "image" | "input_image" => {
+            let url = string(input, "url")
+                .or_else(|| string(input, "image_url"))
+                .or_else(|| string(input, "fileId"))?;
             if let Some((mime, data)) = url
                 .strip_prefix("data:")
                 .and_then(|value| value.split_once(";base64,"))

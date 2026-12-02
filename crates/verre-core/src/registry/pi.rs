@@ -658,6 +658,13 @@ impl PiAgent {
         selected: &BTreeMap<String, String>,
     ) -> Result<Arc<PiSession>> {
         let rpc = Rpc::launch(self.spec()?, cwd, file, false, Some(sink))?;
+        self.register(rpc, selected).await
+    }
+    async fn register(
+        &self,
+        rpc: Arc<Rpc>,
+        selected: &BTreeMap<String, String>,
+    ) -> Result<Arc<PiSession>> {
         let state = rpc.state().await?;
         let id = str_at(&state, "sessionId")
             .filter(|id| !id.is_empty())
@@ -723,6 +730,11 @@ impl Agent for PiAgent {
                 image_input: true,
                 resume: true,
                 list_sessions: true,
+                fork: verre_proto::ForkCapabilities {
+                    whole: true,
+                    at_turn: true,
+                },
+                manual_compaction: true,
                 ..Default::default()
             },
             error: if installed {
@@ -824,6 +836,37 @@ impl Agent for PiAgent {
         }
         Ok(session)
     }
+    async fn fork(
+        &self,
+        id: &str,
+        cwd: Option<&Path>,
+        turn_id: Option<&str>,
+        sink: EventSink,
+    ) -> Result<Arc<dyn Session>> {
+        let directory = cwd.ok_or_else(|| bad("Pi session workspace is missing"))?;
+        let root = self.root.clone();
+        let locate_id = id.to_owned();
+        let checkpoint = turn_id.map(str::to_owned);
+        let (file, next_user) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let file = history::locate(&root, &locate_id)?;
+            let next_user = match checkpoint {
+                Some(turn) => history::user_entry_after_turn(&file, &turn)?,
+                None => None,
+            };
+            Ok((file, next_user))
+        })
+        .await
+        .map_err(protocol_error)??;
+        let rpc = Rpc::launch(self.spec()?, directory, Some(&file), false, Some(sink))?;
+        let command = match next_user {
+            Some(entry_id) => json!({"type":"fork", "entryId":entry_id}),
+            None => json!({"type":"clone"}),
+        };
+        if rpc.request(command).await?["cancelled"] == true {
+            return Err(bad("Pi cancelled the fork"));
+        }
+        Ok(self.register(rpc, &BTreeMap::new()).await?)
+    }
     async fn shutdown(&self) {
         let sessions: Vec<_> = self
             .sessions
@@ -862,6 +905,13 @@ impl Session for PiSession {
     async fn interrupt(&self) -> Result<()> {
         self.rpc.request(json!({"type":"clear_queue"})).await?;
         self.rpc.request(json!({"type":"abort"})).await.map(|_| ())
+    }
+    async fn compact(&self, instructions: &str) -> Result<()> {
+        let mut command = json!({"type":"compact"});
+        if !instructions.is_empty() {
+            command["customInstructions"] = json!(instructions);
+        }
+        self.rpc.request(command).await.map(|_| ())
     }
     async fn set_option(&self, id: &str, value: &str) -> Result<Vec<ConfigOption>> {
         self.rpc.option(id, value).await?;

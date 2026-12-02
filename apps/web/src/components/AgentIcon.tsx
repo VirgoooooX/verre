@@ -2,6 +2,18 @@
 import { BotIcon } from "lucide-react";
 import type { SVGProps } from "react";
 import antigravityPng from "~/assets/antigravity.png";
+import geminiPng from "~/assets/gemini.png";
+import deepseekLogo from "~/assets/model-icons/deepseek.svg";
+import doubaoLogo from "~/assets/model-icons/doubao.svg";
+import grokLogo from "~/assets/model-icons/grok.svg";
+import hunyuanLogo from "~/assets/model-icons/hunyuan.svg";
+import kimiLogo from "~/assets/model-icons/kimi.svg";
+import metaLogo from "~/assets/model-icons/meta.svg";
+import minimaxLogo from "~/assets/model-icons/minimax.svg";
+import mistralLogo from "~/assets/model-icons/mistral.svg";
+import qwenLogo from "~/assets/model-icons/qwen.svg";
+import wenxinLogo from "~/assets/model-icons/wenxin.svg";
+import zhipuLogo from "~/assets/model-icons/zhipu.svg";
 import { cn } from "~/lib/utils";
 
 type IconProps = SVGProps<SVGSVGElement>;
@@ -52,10 +64,10 @@ function KiroMark(props: IconProps) {
   );
 }
 
-function GeminiMark({ className, ...props }: IconProps) {
+function GeminiMark(props: IconProps) {
   return (
-    <svg {...props} viewBox="0 0 24 24" className={cn("fill-[#4285f4] dark:fill-[#669df6]", className)}>
-      <path d="M12 2c.7 5.2 4.8 9.3 10 10-5.2.7-9.3 4.8-10 10-.7-5.2-4.8-9.3-10-10 5.2-.7 9.3-4.8 10-10Z" />
+    <svg {...props} viewBox="0 0 512 512">
+      <image href={geminiPng} width="512" height="512" />
     </svg>
   );
 }
@@ -105,23 +117,6 @@ function ClineMark({ className, ...props }: IconProps) {
   );
 }
 
-function KimiMark({ className, ...props }: IconProps) {
-  return (
-    <svg {...props} viewBox="0 0 24 24" className={cn("fill-none stroke-current", className)} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M7 5v14M16.5 5 9 12l7.5 7" />
-    </svg>
-  );
-}
-
-function QwenMark({ className, ...props }: IconProps) {
-  return (
-    <svg {...props} viewBox="0 0 24 24" className={cn("fill-none stroke-[#6d5dfc] dark:stroke-[#8b7eff]", className)} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
-      <polygon points="12,3.5 19.5,7.8 19.5,16.2 12,20.5 4.5,16.2 4.5,7.8" />
-      <path d="m13.5 14 4 3.5" />
-    </svg>
-  );
-}
-
 function DroidMark({ className, ...props }: IconProps) {
   return (
     <svg {...props} viewBox="0 0 24 24" className={cn("fill-none stroke-current", className)} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -163,24 +158,6 @@ function KiloMark({ className, ...props }: IconProps) {
   );
 }
 
-function GrokMark({ className, ...props }: IconProps) {
-  return (
-    <svg {...props} viewBox="0 0 24 24" className={cn("fill-none stroke-current", className)} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
-      <circle cx="12" cy="12" r="7.5" />
-      <path d="M6 18 18 6" />
-    </svg>
-  );
-}
-
-function DeepSeekMark({ className, ...props }: IconProps) {
-  return (
-    <svg {...props} viewBox="0 0 24 24" className={cn("fill-none stroke-[#4d6bfe] dark:stroke-[#6b87ff]", className)} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M4.5 14.5c2 3 5.5 4 9.5 3 3-.8 5-3 5.5-5.5-2.5-.5-4.2-2-4.8-4.5-3.2.8-5.7 2.5-7.7 5-1-.5-1.8-.3-2.5 2Z" />
-      <circle cx="13.5" cy="12.5" r="0.9" className="fill-[#4d6bfe] dark:fill-[#6b87ff] stroke-none" />
-    </svg>
-  );
-}
-
 function CodeBuddyMark({ className, ...props }: IconProps) {
   return (
     <svg {...props} viewBox="0 0 24 24" className={cn("fill-none stroke-[#10b981] dark:stroke-[#34d399]", className)} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -210,20 +187,32 @@ const marks: Record<string, (props: IconProps) => React.ReactElement> = {
   copilot: CopilotMark,
   goose: GooseMark,
   cline: ClineMark,
-  kimi: KimiMark,
-  "qwen-code": QwenMark,
   droid: DroidMark,
   amp: AmpMark,
   auggie: AuggieMark,
   vibe: VibeMark,
   kilo: KiloMark,
-  grok: GrokMark,
-  deepseek: DeepSeekMark,
   codebuddy: CodeBuddyMark,
   pi: PiMark,
 };
 
+const logoAssets: ReadonlyMap<string, string> = new Map([
+  ["deepseek", deepseekLogo],
+  ["doubao", doubaoLogo],
+  ["grok", grokLogo],
+  ["hunyuan", hunyuanLogo],
+  ["kimi", kimiLogo],
+  ["meta", metaLogo],
+  ["minimax", minimaxLogo],
+  ["mistral", mistralLogo],
+  ["qwen-code", qwenLogo],
+  ["wenxin", wenxinLogo],
+  ["zhipu", zhipuLogo],
+]);
+
 export function AgentIcon({ agentId, className }: { agentId: string; className?: string }) {
+  const logo = logoAssets.get(agentId);
+  if (logo) return <img alt="" aria-hidden src={logo} className={cn("size-4 shrink-0", className)} />;
   const Mark = marks[agentId];
   if (!Mark) return <BotIcon aria-hidden className={cn("size-4 shrink-0 text-muted-foreground", className)} />;
   return <Mark aria-hidden className={cn("size-4 shrink-0", className)} />;

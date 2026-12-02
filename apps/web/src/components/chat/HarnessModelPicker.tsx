@@ -22,6 +22,74 @@ type Props = {
 };
 const same = (a:FavoriteModel,b:FavoriteModel)=>a.agentId===b.agentId&&a.value===b.value;
 
+const modelFamilyIcons: Record<string, string> = {
+  anthropic: "claude",
+  claude: "claude",
+  opus: "claude",
+  sonnet: "claude",
+  haiku: "claude",
+  google: "gemini",
+  gemini: "gemini",
+  gemma: "gemini",
+  openai: "codex",
+  gpt: "codex",
+  chatgpt: "codex",
+  codex: "codex",
+  o1: "codex",
+  o3: "codex",
+  o4: "codex",
+  xai: "grok",
+  grok: "grok",
+  deepseek: "deepseek",
+  "深度求索": "deepseek",
+  kimi: "kimi",
+  moonshot: "kimi",
+  moonshotai: "kimi",
+  "月之暗面": "kimi",
+  qwen: "qwen-code",
+  qwq: "qwen-code",
+  qvq: "qwen-code",
+  alibaba: "qwen-code",
+  tongyi: "qwen-code",
+  "通义千问": "qwen-code",
+  "千问": "qwen-code",
+  meta: "meta",
+  llama: "meta",
+  mistral: "mistral",
+  mistralai: "mistral",
+  mixtral: "mistral",
+  codestral: "mistral",
+  devstral: "mistral",
+  ministral: "mistral",
+  pixtral: "mistral",
+  glm: "zhipu",
+  zhipu: "zhipu",
+  zai: "zhipu",
+  "智谱": "zhipu",
+  minimax: "minimax",
+  m1: "minimax",
+  m2: "minimax",
+  doubao: "doubao",
+  seed: "doubao",
+  bytedance: "doubao",
+  "豆包": "doubao",
+  ernie: "wenxin",
+  wenxin: "wenxin",
+  "文心": "wenxin",
+  hunyuan: "hunyuan",
+  "混元": "hunyuan",
+};
+
+function modelIconId(agentId: string, name: string, value: string) {
+  for (const model of [name, value]) {
+    for (const segment of model.normalize("NFKC").toLowerCase().split(/[/:]/).reverse()) {
+      const family = segment.trim().replace(/^z[.-]ai\b/, "zai").match(/^(?:[mo][1-4](?!\d)|[a-z]+|\p{Script=Han}+)/u)?.[0];
+      if (family && Object.hasOwn(modelFamilyIcons, family)) return modelFamilyIcons[family]!;
+    }
+  }
+  return agentId;
+}
+
 /** Normalize presentation only; native choice IDs and supported values stay unchanged. */
 function reasoningLabel(value:string,label:string){
   if (/^(xhigh|extra[-_ ]?high)$/i.test(value)||/^xhigh$/i.test(label)) return "Extra High";
@@ -105,6 +173,12 @@ export function HarnessModelPicker(p:Props){
   const current=model?.choices.find(c=>c.value===model.currentValue);
   const level=reasoning.map(o=>{const c=o.choices.find(c=>c.value===o.currentValue);return c?reasoningLabel(c.value,c.name):""}).filter(Boolean).join(" ");
   const dangerous=p.options.some(o=>o.choices.some(c=>c.value===o.currentValue&&isDangerChoice(o,c)));
+  const loadingOrSwitching = p.loading || p.switching;
+  const triggerIconSlot = cn(
+    "flex w-3.5 shrink-0 items-center justify-center sm:contents",
+    !loadingOrSwitching && !dangerous && !p.agent && "max-sm:hidden",
+    !loadingOrSwitching && !dangerous && current && "max-[380px]:hidden",
+  );
   const label=[current?.name??p.agentName??"Model",level].filter(Boolean).join(" ");
   const catalog=(model?.choices??[]).map(c=>({agentId:p.agent?.id??"",value:c.value,label:c.name}));
   const availableAgents=new Set(p.agents.filter(a=>a.installed&&!a.error).map(a=>a.id));
@@ -135,13 +209,17 @@ export function HarnessModelPicker(p:Props){
   return <Popover open={p.open} onOpenChange={v=>{p.onOpenChange(v);if(!v)p.onQuery("");}}>
     <PopoverTrigger aria-label="Harness and model" data-harness-model-picker data-handoff-pending={p.switching||undefined}
       title={[label,p.hint,p.error,dangerous?"Permissions relaxed":null].filter(Boolean).join(" · ")} disabled={p.disabled}
-      className={cn(composerControlClass,"min-w-0 shrink max-w-[min(24rem,100%)] rounded-full bg-accent/70 px-2.5",
+      className={cn(composerControlClass,"min-w-0 shrink max-w-[min(24rem,100%)] rounded-full bg-accent/70 px-2.5 max-sm:gap-0.75 max-sm:px-0.75 max-sm:text-xs max-sm:[&_svg]:mx-0",
         p.switching&&"bg-success/10 text-success-foreground ring-1 ring-inset ring-success/25")}>
-      {p.loading?<Spinner className="size-3.5 shrink-0"/>:p.switching?<ArrowRightLeftIcon className="size-3.5 shrink-0"/>:null}
-      {p.agent?<AgentIcon agentId={p.agent.id} className="size-3.5 shrink-0"/>:null}
-      <span className="min-w-0 truncate">{current?.name??p.agentName??"Model"}</span>
-      {level?<span className="ms-0.5 shrink-0 text-muted-foreground">{level}</span>:null}
-      {dangerous?<ShieldOffIcon className="size-3.5 shrink-0 text-warning-foreground"/>:null}
+      <span className={triggerIconSlot}>
+        {p.loading?<Spinner className="size-3.5 shrink-0"/>:p.switching?<ArrowRightLeftIcon className="size-3.5 shrink-0"/>:null}
+        {p.agent?<AgentIcon agentId={current ? modelIconId(p.agent.id, current.name, current.value) : p.agent.id} className={cn("size-3.5 shrink-0",loadingOrSwitching&&"max-sm:hidden")}/>:null}
+      </span>
+      <span className="min-w-0 truncate max-sm:text-center max-sm:leading-none">{current?.name??p.agentName??"Model"}</span>
+      {level?<span className="ms-0.5 shrink-0 text-muted-foreground max-sm:hidden">{level}</span>:null}
+      <span className={triggerIconSlot}>
+        {dangerous?<ShieldOffIcon className="size-3.5 shrink-0 text-warning-foreground"/>:null}
+      </span>
     </PopoverTrigger>
     <PopoverPopup side="top" align="end" className="w-[min(39rem,calc(100vw-1rem))] max-w-[calc(100vw-1rem)] overflow-hidden p-0">
       <div data-harness-panel className="flex min-h-0 flex-col">
@@ -161,7 +239,7 @@ export function HarnessModelPicker(p:Props){
                 const starred=favorites.some(v=>same(v,f));
                 return <div key={JSON.stringify([f.agentId,f.value])} className={cn("group flex min-w-0 items-center rounded-md hover:bg-accent",selected&&"bg-accent")}>
                   <button type="button" data-picker-model={f.value} aria-pressed={selected} disabled={p.loading} onClick={()=>select(f)} className="flex min-w-0 flex-1 items-center gap-2 px-2 py-2 text-left text-sm max-sm:min-h-11">
-                    <AgentIcon agentId={f.agentId} className="size-4 shrink-0"/><span className="min-w-0 flex-1 truncate" title={f.label}>{f.label}</span>{selected?<CheckIcon className="size-3.5 shrink-0"/>:null}
+                    <AgentIcon agentId={modelIconId(f.agentId, f.label, f.value)} className="size-4 shrink-0"/><span className="min-w-0 flex-1 truncate" title={f.label}>{f.label}</span>{selected?<CheckIcon className="size-3.5 shrink-0"/>:null}
                   </button>
                   <button type="button" data-picker-star={f.value} aria-label={(starred?"Remove favorite: ":"Favorite: ")+f.label} aria-pressed={starred} onClick={()=>changeFavorite(f)} className={cn("shrink-0 rounded-md p-1.5 text-muted-foreground hover:bg-background/70",starred?"text-amber-500":"opacity-60 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100")}><StarIcon className="size-3.5" fill={starred?"currentColor":"none"}/></button>
                 </div>

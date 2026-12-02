@@ -413,6 +413,10 @@ fn app_server() {
                 );
                 json!({})
             }
+            "thread/compact/start" => {
+                assert_eq!(params, &json!({"threadId": "saved"}));
+                json!({})
+            }
             "thread/goal/get" => json!({"goal": null}),
             "thread/unsubscribe" if params["threadId"] == "saved" => break,
             "thread/unsubscribe" => json!({"status": "unsubscribed"}),
@@ -698,6 +702,13 @@ async fn test_adapter() {
     let resumed = agent.attach("saved", None, sink).await.unwrap();
     assert_eq!(resumed.native_id(), "saved");
     while recv(&mut resumed_events).await != SessionEvent::Title("Renamed".into()) {}
+    assert!(resumed.compact("keep the last edit").await.is_err());
+    resumed.compact("").await.unwrap();
+    assert!(resumed
+        .wire_log()
+        .snapshot()
+        .iter()
+        .any(|entry| entry.text.contains("thread/compact/start")));
     resumed.detach().await;
     loop {
         if let SessionEvent::Closed { error } = recv(&mut other_events).await {

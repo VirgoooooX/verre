@@ -500,6 +500,12 @@ pub trait Session: Send + Sync + 'static {
             "Agent does not support side questions",
         ))
     }
+    async fn compact(&self, _instructions: &str) -> Result<()> {
+        Err(AgentError::new(
+            ErrorCode::BadRequest,
+            "Agent does not support manual compaction",
+        ))
+    }
     async fn detach(&self);
     fn wire_log(&self) -> Arc<WireLog>;
     /// Live descendants that appeared after the runtime began processing prompts.

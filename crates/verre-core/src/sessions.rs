@@ -361,6 +361,7 @@ impl Core {
         params: ThreadForkParams,
     ) -> Result<(ThreadSummary, Arc<Thread>)> {
         let source = self.thread(&params.thread_id).await?;
+        let _operation = source.operations.lock().await;
         let (source_summary, source_items, source_commands) = {
             let state = source.state.lock().unwrap();
             if state.active() || !state.pending.is_empty() {
@@ -1250,6 +1251,34 @@ impl Thread {
             session.interrupt().await?;
         }
         Ok(())
+    }
+
+    pub(crate) async fn compact(self: &Arc<Self>, instructions: &str) -> Result<()> {
+        let _operation = self.operations.lock().await;
+        let core = self.core();
+        let agent_id = {
+            let state = self.state.lock().unwrap();
+            if matches!(
+                state.summary.status,
+                ThreadStatus::Running | ThreadStatus::AwaitingInput
+            ) {
+                return Err(bad_request(
+                    "Wait for the current turn to finish before compacting",
+                ));
+            }
+            state.summary.agent_id.clone()
+        };
+        if !core
+            .agent_info(&agent_id)
+            .await?
+            .capabilities
+            .manual_compaction
+        {
+            return Err(bad_request("Agent does not support manual compaction"));
+        }
+        let session = self.attach(None).await?;
+        core.user_agent_call(&agent_id, || session.compact(instructions))
+            .await
     }
 
     pub(crate) async fn codex_command(

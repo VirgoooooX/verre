@@ -762,6 +762,26 @@ impl Session for Live {
         }
     }
 
+    async fn compact(&self, instructions: &str) -> Result<()> {
+        let _operation = self.operations.lock().await;
+        if !instructions.is_empty() {
+            return Err(bad_request("Codex /compact does not accept instructions"));
+        }
+        {
+            let state = self.state.lock().unwrap();
+            check_open(&state)?;
+            if state.active.is_some() || !state.pending.is_empty() {
+                return Err(bad_request(
+                    "Wait for the current turn to finish before compacting",
+                ));
+            }
+        }
+        self.app
+            .call("thread/compact/start", json!({"threadId":self.id}))
+            .await
+            .map(|_| ())
+    }
+
     async fn codex_command(&self, command: &str, argument: &str) -> Result<Value> {
         let _operation = self.operations.lock().await;
         check_open(&self.state.lock().unwrap())?;

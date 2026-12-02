@@ -560,6 +560,7 @@ impl Agent for AcpAgent {
                     },
                     history_edit: self.history_edit_capabilities(),
                     side_question: false,
+                    manual_compaction: false,
                 };
                 info.auth.methods.clone_from(&runtime.methods);
                 if self.id != "devin"

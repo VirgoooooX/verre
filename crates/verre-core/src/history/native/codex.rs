@@ -739,7 +739,7 @@ fn projected_item(raw: &Value, ts: Option<i64>, turn_id: Option<String>) -> Opti
             content: raw["content"]
                 .as_array()?
                 .iter()
-                .filter_map(|part| string(part, "text").map(|text| ContentBlock::Text { text }))
+                .filter_map(verre_agent_codex::user_content)
                 .collect(),
         },
         "agentMessage" => ItemKind::AgentMessage {
@@ -1152,6 +1152,50 @@ mod tests {
         let projected = fallback(root.path(), id).unwrap().unwrap();
         assert_eq!(projected.items[0].id, "projected");
         assert_eq!(projected.usage, transcript.usage);
+    }
+
+    #[test]
+    fn restores_user_images_from_projection_and_rollout() {
+        let root = tempfile::tempdir().unwrap();
+        let rollout = root.path().join("rollout.jsonl");
+        let stored = json!({"type":"event_msg", "payload":{"type":"item_completed", "item":{
+            "type":"UserMessage", "id":"prompt", "content":[
+                {"type":"text", "text":"Two screenshots"},
+                {"type":"image", "image_url":"data:image/png;base64,YQ=="},
+                {"type":"image", "image_url":"data:image/jpeg;base64,Yg=="}
+            ]
+        }}});
+        fs::write(&rollout, stored.to_string()).unwrap();
+        let projected = json!({"type":"userMessage", "id":"prompt", "content":[
+            {"type":"text", "text":"Two screenshots"},
+            {"type":"image", "url":"data:image/png;base64,YQ=="},
+            {"type":"image", "url":"data:image/jpeg;base64,Yg=="}
+        ]});
+        let expected = ItemKind::UserMessage {
+            content: vec![
+                ContentBlock::Text {
+                    text: "Two screenshots".into(),
+                },
+                ContentBlock::Image {
+                    mime_type: "image/png".into(),
+                    data: Some("YQ==".into()),
+                    uri: None,
+                },
+                ContentBlock::Image {
+                    mime_type: "image/jpeg".into(),
+                    data: Some("Yg==".into()),
+                    uri: None,
+                },
+            ],
+        };
+
+        let restored = read_rollouts(&[rollout], "thread", true).unwrap();
+        assert_eq!(restored.items.len(), 1);
+        assert_eq!(restored.items[0].kind, expected);
+        assert_eq!(
+            projected_item(&projected, None, None).unwrap().kind,
+            expected
+        );
     }
 
     #[test]

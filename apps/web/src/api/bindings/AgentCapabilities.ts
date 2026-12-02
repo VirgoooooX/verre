@@ -14,4 +14,4 @@ resume: boolean,
 /**
  * The agent can list its own stored sessions.
  */
-listSessions: boolean, fork: ForkCapabilities, historyEdit: HistoryEditCapabilities, sideQuestion: boolean, };
+listSessions: boolean, fork: ForkCapabilities, historyEdit: HistoryEditCapabilities, sideQuestion: boolean, manualCompaction: boolean, };

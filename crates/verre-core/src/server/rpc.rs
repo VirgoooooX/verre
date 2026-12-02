@@ -205,6 +205,26 @@ async fn call(
             let agent = registry.get("codex")?;
             output(agent.codex_usage_limits().await?)
         }
+        "threads.compact" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Params {
+                thread_id: String,
+                #[serde(default)]
+                instructions: String,
+            }
+            let params: Params = parse(params)?;
+            let _guard = core.handoff_operations.lock().await;
+            let group = crate::handoff::group(core, &params.thread_id);
+            if group.active != params.thread_id {
+                return Err(bad_request("Select the active session first"));
+            }
+            core.thread(&params.thread_id)
+                .await?
+                .compact(params.instructions.trim())
+                .await?;
+            output(Empty {})
+        }
         "threads.codexCommand" => {
             #[derive(serde::Deserialize)]
             #[serde(rename_all = "camelCase")]

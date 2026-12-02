@@ -30,6 +30,7 @@ use verre_proto::{
 };
 
 pub use binary::resolve_binary;
+pub use mapping::user_content;
 
 const SOURCE_KINDS: &[&str] = &[
     "cli",
@@ -135,6 +136,7 @@ impl Agent for CodexAgent {
                 },
                 history_edit: self.history_edit_capabilities(),
                 side_question: false,
+                manual_compaction: true,
             },
             error: (!installed).then(|| "Codex executable not found".into()),
             rate_limits: Vec::new(),
