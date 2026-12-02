@@ -37,6 +37,8 @@ export function ChildOutcome({ child, call, callRunning }: { child: ThreadSummar
   if (child?.status === "running" || child?.status === "awaiting_input" || callRunning) {
     return <Spinner className="size-3.5 shrink-0 text-info-foreground" />;
   }
-  if (call?.status === "completed") return <CircleCheckIcon className="size-3.5 shrink-0 text-success" />;
+  if (call?.status === "completed" && (child || call.kind !== "agent")) {
+    return <CircleCheckIcon className="size-3.5 shrink-0 text-success" />;
+  }
   return null;
 }

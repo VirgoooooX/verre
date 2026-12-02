@@ -118,7 +118,7 @@ impl Core {
                 Duration::from_secs(3)
             } else {
                 match id {
-                    "antigravity" | "codex" => Duration::from_secs(5),
+                    "antigravity" | "codex" | "pi" => Duration::from_secs(5),
                     _ => Duration::from_secs(15),
                 }
             };
@@ -449,6 +449,22 @@ impl Core {
                 .retain(|summary| !changed_ids.contains(summary.id.as_str()));
             changes.upserted.extend(archive_changes);
         }
+        let pending_ids: HashSet<String> = pending
+            .iter()
+            .map(|(thread, _)| thread.id.clone())
+            .collect();
+        let mut deferred_children = HashMap::new();
+        if !pending_ids.is_empty() {
+            let mut immediate = Vec::with_capacity(changes.upserted.len());
+            for summary in changes.upserted {
+                if summary.parent.is_some() && pending_ids.contains(&summary.id) {
+                    deferred_children.insert(summary.id.clone(), summary);
+                } else {
+                    immediate.push(summary);
+                }
+            }
+            changes.upserted = immediate;
+        }
         self.publish_history(changes);
         if !pending.is_empty() {
             self.progress(id, scanned, total, false);
@@ -461,6 +477,12 @@ impl Core {
             let started = Instant::now();
             for (offset, (thread, mark)) in pending.into_iter().enumerate() {
                 if offset > 0 && budget.is_some_and(|budget| started.elapsed() >= budget) {
+                    if !deferred_children.is_empty() {
+                        self.publish_history(Changes {
+                            upserted: deferred_children.into_values().collect(),
+                            removed: Vec::new(),
+                        });
+                    }
                     self.progress(id, scanned, total, false);
                     return Ok((total, indexed, failed, true));
                 }
@@ -494,15 +516,27 @@ impl Core {
                         let title = self.overlay(thread.clone()).title;
                         let store = self.store.clone();
                         let saved = thread.clone();
-                        let (changes, transcript) = blocking(move || {
+                        let (mut changes, transcript) = blocking(move || {
                             let projection = Projection::from_history(&saved, &transcript.items);
                             let changes = store.index(&saved, Some(&mark), &projection, &title)?;
                             Ok((changes, transcript))
                         })
                         .await?;
-                        if let Some(actor) = self.sessions.get(&thread.id) {
+                        let latest = self.store.get(&thread.id)?.unwrap_or(thread);
+                        let status_changed =
+                            self.update_observed_child_status(&latest, &transcript.items);
+                        let was_deferred = deferred_children.remove(&latest.id).is_some();
+                        if (status_changed || was_deferred)
+                            && !changes
+                                .upserted
+                                .iter()
+                                .any(|summary| summary.id == latest.id)
+                        {
+                            changes.upserted.push(latest.clone());
+                        }
+                        if let Some(actor) = self.sessions.get(&latest.id) {
                             actor.refresh_history(
-                                self.store.get(&thread.id)?.unwrap_or(thread),
+                                self.overlay_observed_child_status(latest),
                                 transcript,
                             );
                         }
@@ -532,6 +566,12 @@ impl Core {
                 }
                 tokio::task::yield_now().await;
             }
+        }
+        if !deferred_children.is_empty() {
+            self.publish_history(Changes {
+                upserted: deferred_children.into_values().collect(),
+                removed: Vec::new(),
+            });
         }
         self.progress(id, total, total, true);
         Ok((total, indexed, failed, false))
@@ -701,8 +741,10 @@ impl Core {
     async fn live_index_worker(self: Arc<Self>) {
         let mut interval = time::interval(Duration::from_millis(500));
         interval.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+        let mut tick: u64 = 0;
         loop {
             interval.tick().await;
+            tick = tick.wrapping_add(1);
             for actor in self.sessions.snapshot() {
                 let _history_guard = self.history_edits.read().await;
                 let store = self.store.clone();
@@ -719,6 +761,9 @@ impl Core {
                     Ok(changes) => self.publish_history(changes),
                     Err(error) => self.home.log(&format!("Indexing live history: {error}")),
                 }
+            }
+            if tick % 4 == 0 {
+                self.expire_stale_observed_child_statuses();
             }
             if self
                 .project_refresh_requested

@@ -5,9 +5,11 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    fs,
+    fs::{self, File},
+    io::{BufRead, BufReader, Seek, SeekFrom},
     path::{Path, PathBuf},
-    time::UNIX_EPOCH,
+    sync::{Mutex, OnceLock},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use rusqlite::{Connection, OptionalExtension};
@@ -302,36 +304,137 @@ fn read_file_facts(path: &Path, needs_activity: bool) -> rusqlite::Result<FileFa
     Ok(facts)
 }
 
+#[derive(Clone)]
+struct CachedCliLog {
+    len: u64,
+    modified: Option<SystemTime>,
+    mode: CliMode,
+    ids: Vec<String>,
+}
+
+const LOG_SCAN_OVERLAP: u64 = 128;
+
+fn cli_log_cache() -> &'static Mutex<HashMap<PathBuf, CachedCliLog>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedCliLog>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn scan_cli_log_chunk(
+    path: &Path,
+    start_offset: u64,
+    acp_log: bool,
+    mode: &mut CliMode,
+    ids: &mut Vec<String>,
+) -> std::io::Result<()> {
+    let mut file = File::open(path)?;
+    if start_offset > 0 {
+        file.seek(SeekFrom::Start(start_offset))?;
+    }
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut buf = Vec::with_capacity(4096);
+    loop {
+        buf.clear();
+        if reader.read_until(b'\n', &mut buf)? == 0 {
+            break;
+        }
+        let line = String::from_utf8_lossy(&buf);
+        if !acp_log
+            && *mode != CliMode::Print
+            && (line.contains("printmode.go") || line.contains("Print mode:"))
+        {
+            *mode = CliMode::Print;
+        }
+        for (pos, _) in line.match_indices("Created conversation ") {
+            let id: String = line[pos + 21..]
+                .chars()
+                .take_while(|c| c.is_ascii_hexdigit() || *c == '-')
+                .collect();
+            if !id.is_empty() && !ids.iter().any(|existing| existing == &id) {
+                ids.push(id);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Which CLI conversations were created by which kind of `agy` run, from the CLI's own logs.
+/// Cached per log file and scanned incrementally so growing ACP logs are never re-read in full.
 fn cli_modes(root: &Path) -> HashMap<String, CliMode> {
     let mut out = HashMap::new();
-    let Ok(dir) = fs::read_dir(root.join("log")) else {
+    let log_dir = root.join("log");
+    let Ok(dir) = fs::read_dir(&log_dir) else {
         return out;
     };
+    let mut files = Vec::new();
     for entry in dir.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if !name.ends_with(".log") {
             continue;
         }
-        let Ok(bytes) = fs::read(entry.path()) else {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
             continue;
         };
-        let text = String::from_utf8_lossy(&bytes);
-        let mode = if name.starts_with("acp-server") {
-            CliMode::Acp
-        } else if text.contains("printmode.go") || text.contains("Print mode:") {
-            CliMode::Print
-        } else {
-            CliMode::Interactive
-        };
-        for (pos, _) in text.match_indices("Created conversation ") {
-            let id: String = text[pos + 21..]
-                .chars()
-                .take_while(|c| c.is_ascii_hexdigit() || *c == '-')
-                .collect();
-            if !id.is_empty() {
-                out.entry(id).or_insert(mode);
+        files.push((path, name, meta.len(), meta.modified().ok()));
+    }
+    let present: HashSet<PathBuf> = files.iter().map(|(path, ..)| path.clone()).collect();
+    let mut updates = Vec::new();
+    {
+        let mut cache = cli_log_cache().lock().unwrap();
+        cache.retain(|path, _| path.parent() != Some(log_dir.as_path()) || present.contains(path));
+        for (path, name, len, modified) in files {
+            if let Some(cached) = cache.get(&path) {
+                if cached.len == len && cached.modified == modified {
+                    for id in &cached.ids {
+                        out.entry(id.clone()).or_insert(cached.mode);
+                    }
+                    continue;
+                }
+                updates.push((path, name, len, modified, Some(cached.clone())));
+            } else {
+                updates.push((path, name, len, modified, None));
             }
+        }
+    }
+    let mut scanned = Vec::with_capacity(updates.len());
+    for (path, name, len, modified, previous) in updates {
+        let acp_log = name.starts_with("acp-server");
+        let (start_offset, mut mode, mut ids) = match previous {
+            Some(prev) if len > prev.len => (
+                prev.len.saturating_sub(LOG_SCAN_OVERLAP),
+                prev.mode,
+                prev.ids,
+            ),
+            _ => (
+                0,
+                if acp_log {
+                    CliMode::Acp
+                } else {
+                    CliMode::Interactive
+                },
+                Vec::new(),
+            ),
+        };
+        if scan_cli_log_chunk(&path, start_offset, acp_log, &mut mode, &mut ids).is_err() {
+            continue;
+        }
+        for id in &ids {
+            out.entry(id.clone()).or_insert(mode);
+        }
+        scanned.push((
+            path,
+            CachedCliLog {
+                len,
+                modified,
+                mode,
+                ids,
+            },
+        ));
+    }
+    if !scanned.is_empty() {
+        let mut cache = cli_log_cache().lock().unwrap();
+        for (path, entry) in scanned {
+            cache.insert(path, entry);
         }
     }
     out

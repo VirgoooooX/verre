@@ -807,7 +807,11 @@ impl Agent for PiAgent {
         options: BTreeMap<String, String>,
         sink: EventSink,
     ) -> Result<Arc<dyn Session>> {
-        let file = history::locate(&self.root, id)?;
+        let root = self.root.clone();
+        let locate_id = id.to_owned();
+        let file = tokio::task::spawn_blocking(move || history::locate(&root, &locate_id))
+            .await
+            .map_err(protocol_error)??;
         let directory = cwd.ok_or_else(|| bad("Pi session workspace is missing"))?;
         let session = self.open(directory, Some(&file), sink, &options).await?;
         if session.id != id {

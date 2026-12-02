@@ -680,7 +680,7 @@ fn dependents(conn: &Connection, id: &str) -> Result<Vec<String>> {
            ON s.child=':' || lower(substr(t.id,instr(t.id,':')+1))
            WHERE s.parent=?1 AND s.child LIKE ':%' UNION
          SELECT t.id FROM threads t JOIN (SELECT DISTINCT target FROM calls WHERE parent=?1) c
-         ON t.agent=c.target WHERE t.source IN ('exec','unknown') UNION
+         ON t.agent=c.target WHERE t.source IN ('exec','unknown') OR (t.agent='pi' AND t.source='cli') UNION
          SELECT t.id FROM threads t JOIN calls c ON c.parent=?1 AND c.target IS NULL
            AND c.evidence->>'launch' WHERE t.source IN ('exec','unknown')
            AND t.summary->>'createdAt' BETWEEN c.evidence->>'start'

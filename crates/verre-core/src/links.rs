@@ -450,8 +450,8 @@ fn invocations(command: &str) -> Vec<String> {
             if *quoted
                 && index > 0
                 && matches!(
-                    words[index - 1].0.as_str(),
-                    "-c" | "-lc" | "-Command" | "/c"
+                    words[index - 1].0.to_ascii_lowercase().as_str(),
+                    "-c" | "-lc" | "-command" | "/c"
                 )
             {
                 agents.extend(invocations(word));
@@ -501,7 +501,7 @@ fn invocations(command: &str) -> Vec<String> {
         let (agent, modes): (&str, &[&str]) = match name {
             "codex" => ("codex", &["exec", "e"]),
             "claude" => ("claude", &["-p", "--print"]),
-            "agy" => ("antigravity", &["-p", "--prompt"]),
+            "agy" => ("antigravity", &["-p", "--print", "--prompt"]),
             "devin" => ("devin", &["-p", "--print", "--prompt"]),
             "pi" => ("pi", &["-p", "--print"]),
             _ => continue,
@@ -523,6 +523,7 @@ fn invocations(command: &str) -> Vec<String> {
 
 pub(crate) fn eligible(summary: &ThreadSummary) -> bool {
     matches!(summary.source, ThreadSource::Exec | ThreadSource::Unknown)
+        || (summary.agent_id == "pi" && summary.source == ThreadSource::Cli)
 }
 
 pub(crate) struct Matcher<'a> {
@@ -653,7 +654,9 @@ fn score(
                 });
         return match (launched, explicit) {
             (true, true) => Some((3, LinkConfidence::Exact)),
-            (true, false) if eligible(child) => Some((1, LinkConfidence::Heuristic)),
+            (true, false) if matches!(child.source, ThreadSource::Exec | ThreadSource::Unknown) => {
+                Some((1, LinkConfidence::Heuristic))
+            }
             _ => None,
         };
     }
@@ -1388,8 +1391,82 @@ session_id={}",
     }
 
     #[test]
-    fn recognizes_pi_print_mode_invocation() {
+    fn recognizes_pi_and_agy_print_mode_and_windows_shell_wrappers() {
         assert_eq!(invocations("pi -p 'summarize repo'"), vec!["pi"]);
         assert_eq!(invocations("pi --print 'summarize repo'"), vec!["pi"]);
+        assert_eq!(invocations("agy --print 'check diff'"), vec!["antigravity"]);
+        assert_eq!(
+            invocations(r#"powershell -NoProfile -command "codex exec 'audit'""#),
+            vec!["codex"]
+        );
+        assert_eq!(invocations(r#"cmd /C "pi -p 'check'""#), vec!["pi"]);
+    }
+
+    #[test]
+    fn links_pi_cli_child_only_for_targeted_print_calls() {
+        let mut parent = child("antigravity");
+        parent.id = "antigravity:parent".into();
+        parent.source = ThreadSource::Verre;
+        let pi_call = ItemKind::ToolCall(verre_proto::ToolCall {
+            call_id: "call_pi".into(),
+            kind: ToolKind::Execute,
+            name: Some("run_command".into()),
+            title: "pi -p".into(),
+            status: ToolStatus::Completed,
+            input: Some(serde_json::json!({
+                "CommandLine": "pi -p \"Inspect RightDrawer layout\""
+            })),
+            output: None,
+            content: Vec::new(),
+            locations: Vec::new(),
+            child_thread_ids: Vec::new(),
+        });
+        let generic_call = ItemKind::ToolCall(verre_proto::ToolCall {
+            call_id: "call_build".into(),
+            kind: ToolKind::Execute,
+            name: Some("run_command".into()),
+            title: "cargo build".into(),
+            status: ToolStatus::Completed,
+            input: Some(serde_json::json!({
+                "CommandLine": "cargo build",
+                "startedAtMs": 10,
+                "completedAtMs": 30_000
+            })),
+            output: None,
+            content: Vec::new(),
+            locations: Vec::new(),
+            child_thread_ids: Vec::new(),
+        });
+        let projection = Projection::from_items(
+            &parent,
+            [(&pi_call, Some(10), None), (&generic_call, Some(10), None)].into_iter(),
+            None,
+        );
+
+        let mut pi_cli_child = child("pi");
+        pi_cli_child.source = ThreadSource::Cli;
+        pi_cli_child.created_at = Some(25);
+        let mut matcher = Matcher::new(&pi_cli_child, None, Some("Inspect RightDrawer layout"));
+        for call in &projection.calls {
+            matcher.consider("antigravity:parent".into(), call);
+        }
+        let link = matcher.finish().expect("pi -p child should link");
+        assert_eq!(link.call_id.as_deref(), Some("call_pi"));
+        assert_eq!(link.confidence, LinkConfidence::Prompt);
+
+        // Generic non-targeted long shell command must NOT grab interactive Pi CLI sessions.
+        let mut generic_matcher = Matcher::new(&pi_cli_child, None, Some("unrelated prompt"));
+        generic_matcher.consider("antigravity:parent".into(), &projection.calls[1]);
+        assert!(generic_matcher.finish().is_none());
+
+        // Pi sessions created directly inside Verre must never be mislinked as children.
+        let mut pi_verre_session = pi_cli_child;
+        pi_verre_session.source = ThreadSource::Verre;
+        let mut verre_matcher =
+            Matcher::new(&pi_verre_session, None, Some("Inspect RightDrawer layout"));
+        for call in &projection.calls {
+            verre_matcher.consider("antigravity:parent".into(), call);
+        }
+        assert!(verre_matcher.finish().is_none());
     }
 }

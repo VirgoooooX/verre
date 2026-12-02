@@ -924,3 +924,49 @@ fn empty_cli_preparation_is_not_a_user_conversation_and_can_become_one() {
     assert!(!record.internal);
     assert_eq!(record.title, "real user message");
 }
+
+#[test]
+fn cli_modes_caches_and_scans_appended_log_entries_incrementally() {
+    use std::io::Write;
+
+    let tmp = TempDir::new("cli-modes-cache");
+    let root = tmp.0.join("antigravity-cli");
+    let log_dir = root.join("log");
+    fs::create_dir_all(&log_dir).unwrap();
+    let log_path = log_dir.join("cli-20261202_130000.log");
+    fs::write(
+        &log_path,
+        "I1202 printmode.go:10] Print mode: starting\n\
+         I1202 server.go:20] Created conversation 11111111-1111-4111-8111-111111111111\n",
+    )
+    .unwrap();
+
+    let first = super::cli_modes(&root);
+    assert_eq!(
+        first.get("11111111-1111-4111-8111-111111111111"),
+        Some(&super::CliMode::Print)
+    );
+    // Repeated call hits cache without re-reading unchanged file.
+    let second = super::cli_modes(&root);
+    assert_eq!(second, first);
+
+    // Appending a second conversation ID to the same log file is picked up incrementally.
+    let mut file = fs::OpenOptions::new().append(true).open(&log_path).unwrap();
+    writeln!(
+        file,
+        "I1202 server.go:25] Created conversation 22222222-2222-4222-8222-222222222222"
+    )
+    .unwrap();
+    file.flush().unwrap();
+    drop(file);
+
+    let third = super::cli_modes(&root);
+    assert_eq!(
+        third.get("11111111-1111-4111-8111-111111111111"),
+        Some(&super::CliMode::Print)
+    );
+    assert_eq!(
+        third.get("22222222-2222-4222-8222-222222222222"),
+        Some(&super::CliMode::Print)
+    );
+}

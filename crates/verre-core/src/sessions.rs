@@ -157,11 +157,12 @@ impl Core {
             && ((snapshot.thread.agent_id == "antigravity"
                 && (snapshot.thread.source == ThreadSource::Desktop
                     || snapshot.thread.parent.is_some()))
-                || (snapshot.thread.agent_id == "codex" && snapshot.thread.parent.is_some()))
+                || (matches!(snapshot.thread.agent_id.as_str(), "codex" | "pi")
+                    && snapshot.thread.parent.is_some()))
         {
-            let refreshed = if snapshot.thread.agent_id == "antigravity" {
+            let refreshed = if matches!(snapshot.thread.agent_id.as_str(), "antigravity" | "pi") {
                 let registry = self.registry();
-                if let Ok(agent) = registry.get("antigravity") {
+                if let Ok(agent) = registry.get(&snapshot.thread.agent_id) {
                     agent.read_without_runtime(&snapshot.thread.native_id).await
                 } else {
                     Ok(None)
@@ -182,7 +183,15 @@ impl Core {
                         .store
                         .get(id)?
                         .unwrap_or_else(|| snapshot.thread.clone());
-                    thread.refresh_history(summary, transcript);
+                    let status_changed =
+                        self.update_observed_child_status(&summary, &transcript.items);
+                    let overlaid = self.overlay_observed_child_status(summary.clone());
+                    thread.refresh_history(overlaid, transcript);
+                    if status_changed {
+                        self.publish(ServerEvent::ThreadsUpserted {
+                            threads: vec![self.overlay_with_live(summary)],
+                        });
+                    }
                     snapshot = thread.snapshot(limit);
                 }
                 Ok(None) => self.home.log(&format!(
@@ -236,10 +245,17 @@ impl Core {
         if unknown && !matches!(agent_id, "claude" | "codex") {
             state.summary.resumable = self.agent_info(agent_id).await?.capabilities.resume;
         }
+        self.update_observed_child_status(&state.summary, &transcript.items);
+        let observed_status = self
+            .overlay_observed_child_status(state.summary.clone())
+            .status;
         for draft in transcript.items {
             state.item(draft);
         }
         state.merge_history_usage(transcript.usage);
+        if state.summary.parent.is_some() {
+            state.status = observed_status;
+        }
         state.update_status();
         let candidate = Arc::new(Thread::new(self, state));
         Ok(self.sessions.insert(candidate))
@@ -533,7 +549,9 @@ impl Thread {
         }
         let old = state.summary.clone();
         let usage_before = state.usage.clone();
-        state.status = summary.status;
+        let target_status = summary.status;
+        let has_parent = summary.parent.is_some();
+        state.status = target_status;
         summary.unseen_failure_id.clone_from(&old.unseen_failure_id);
         state.summary = summary;
         for event in state.merge_history(transcript.items) {
@@ -544,11 +562,26 @@ impl Thread {
             let usage = state.usage.clone();
             state.emit(&core, ThreadEvent::Usage { usage });
         }
+        if has_parent {
+            state.status = target_status;
+        }
         state.update_status();
         if state.summary != old {
             let thread = core.overlay(state.summary.clone());
             state.emit(&core, ThreadEvent::Summary { thread });
         }
+    }
+
+    pub(crate) fn sync_observed_status(&self, status: ThreadStatus) {
+        let core = self.core();
+        let mut state = self.state.lock().unwrap();
+        if state.session.is_some() || state.summary.parent.is_none() || state.status == status {
+            return;
+        }
+        state.status = status;
+        state.update_status();
+        let thread = core.overlay(state.summary.clone());
+        state.emit(&core, ThreadEvent::Summary { thread });
     }
 
     pub(crate) fn refresh_links(&self, summary: &ThreadSummary) {
@@ -613,18 +646,31 @@ impl Thread {
     }
 
     pub(crate) fn snapshot(&self, limit: Option<u32>) -> ThreadOpenResult {
-        let mut state = self.state.lock().unwrap();
-        state.last_access = Instant::now();
-        let page = state.page(state.items.len(), limit);
+        let (summary, page, seq, options, commands, usage, queue) = {
+            let mut state = self.state.lock().unwrap();
+            state.last_access = Instant::now();
+            let page = state.page(state.items.len(), limit);
+            (
+                state.summary.clone(),
+                page,
+                state.seq,
+                state.options.clone(),
+                state.commands.clone(),
+                state.usage.clone(),
+                state.queue.iter().cloned().collect(),
+            )
+        };
+        let core = self.core();
+        let thread = core.overlay(core.overlay_observed_child_status(summary));
         ThreadOpenResult {
-            thread: self.core().overlay(state.summary.clone()),
+            thread,
             items: page.items,
             has_more: page.has_more,
-            seq: state.seq,
-            options: state.options.clone(),
-            commands: state.commands.clone(),
-            usage: state.usage.clone(),
-            queue: state.queue.iter().cloned().collect(),
+            seq,
+            options,
+            commands,
+            usage,
+            queue,
         }
     }
 
@@ -691,6 +737,7 @@ impl Thread {
         let usage_before = state.usage.clone();
         let mut closed_session = None;
         let mut bump_updated = true;
+        let mut wake_history = false;
         let event = match event {
             SessionEvent::TurnConfirmed { end_item_id } => {
                 if state.confirm_turn_end(end_item_id) {
@@ -703,6 +750,13 @@ impl Thread {
                 return true;
             }
             SessionEvent::Item(draft) => {
+                if matches!(
+                    &draft.kind,
+                    ItemKind::ToolCall(call)
+                        if call.kind == ToolKind::Agent || !call.child_thread_ids.is_empty()
+                ) {
+                    wake_history = true;
+                }
                 state.index_dirty |= matches!(
                     draft.kind,
                     ItemKind::UserMessage { .. }
@@ -820,6 +874,10 @@ impl Thread {
         let still_live = state.session.is_some();
         if let Some(session) = closed_session {
             self.persist_log(&core, &state.summary.id, &session);
+        }
+        drop(state);
+        if wake_history {
+            core.history_requested.notify_waiters();
         }
         still_live
     }
@@ -1291,7 +1349,8 @@ impl Thread {
     }
 
     pub(crate) async fn respond(self: &Arc<Self>, params: ThreadRespondParams) -> Result<()> {
-        let _operation = self.operations.lock().await;
+        // Never wait behind `self.operations`: adapters serialize replies on their own channel
+        // so approvals cannot deadlock behind an in-flight send or option change.
         let (session, generation) = {
             let state = self.state.lock().unwrap();
             if !state.pending.contains_key(&params.request_id) {
