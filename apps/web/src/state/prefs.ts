@@ -1,5 +1,7 @@
 import { create } from "zustand";
 import type { ThreadSource } from "~/api/types";
+import { setDesktopZoom } from "~/lib/desktopChrome";
+import { cssFontFamilies, DEFAULT_MONO_FONT_STACK, DEFAULT_SANS_FONT_STACK } from "~/lib/fonts";
 import {
   type CustomTheme,
   type ThemeMode,
@@ -64,7 +66,7 @@ export function htmlLangTag(lang: Locale): string {
 export type SidebarScope = "all" | "verre";
 export type SidebarOrder = "projects" | "quickChats";
 export type FontStyle = "sans" | "serif" | "mono";
-export type FontScale = "compact" | "default" | "large";
+export type FontScale = "compact" | "default" | "large" | "xlarge";
 export type ChatWidth = "standard" | "wide" | "full";
 export type UsageDisplay = "remaining" | "used";
 
@@ -103,7 +105,6 @@ export interface PrefsData {
   /** Projects active within this many days stay in the main list; 0 keeps all of them. */
   sidebarActivityDays?: number;
   sidebarCollapsed?: boolean;
-  sidebarWidth?: number;
   /** `verre` limits the sidebar to threads started in Verre; search still covers everything. */
   sidebarScope?: SidebarScope;
   sidebarProject?: string | null;
@@ -111,7 +112,9 @@ export interface PrefsData {
   sidebarOrder?: SidebarOrder;
   /** Explicit open (true) or closed (false) state of sidebar groups (older, missing, automated runs). */
   sidebarGroupsOpen?: Record<string, boolean>;
+  sidebarWidth?: number;
   drawerWidth?: number;
+  uiZoom?: number;
   hideDisabledAgentHistory?: boolean;
   lastAgent?: string;
   lastProject?: string;
@@ -119,8 +122,14 @@ export interface PrefsData {
   customThemes?: CustomTheme[];
   fontStyle?: FontStyle;
   fontScale?: FontScale;
+  chatFontSize?: number | null;
+  fontSans?: string;
+  fontMono?: string;
+  codeWrap?: boolean;
   chatWidth?: ChatWidth;
   paperGrain?: boolean;
+  /** Completed background threads awaiting inspection, persisted per device. */
+  unreadCompleted?: Record<string, boolean>;
   /** Opaque background of the active palette; the desktop shell paints its window with it. */
   themeBg?: string;
   /** Show the agent's rate-limit windows in the composer footer. */
@@ -216,8 +225,29 @@ window.addEventListener("pagehide", flushPrefs);
 
 const THEMES = ["light", "dark", "system"] as const;
 const FONT_STYLES = ["sans", "serif", "mono"] as const;
-const FONT_SCALES = ["compact", "default", "large"] as const;
+const FONT_SCALES = ["compact", "default", "large", "xlarge"] as const;
 const CHAT_WIDTHS = ["standard", "wide", "full"] as const;
+
+export const FONT_SCALE_PX: Record<FontScale, number> = {
+  compact: 13,
+  default: 14,
+  large: 15.5,
+  xlarge: 17,
+};
+export const MIN_CHAT_FONT_SIZE = 11;
+export const MAX_CHAT_FONT_SIZE = 24;
+
+export function clampChatFontSize(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  return Math.round(Math.min(MAX_CHAT_FONT_SIZE, Math.max(MIN_CHAT_FONT_SIZE, value)) * 10) / 10;
+}
+
+export function fontScaleForSize(px: number): FontScale | null {
+  for (const scale of FONT_SCALES) {
+    if (Math.abs(FONT_SCALE_PX[scale] - px) < 0.05) return scale;
+  }
+  return null;
+}
 
 function pick<T extends string>(value: string | undefined, allowed: readonly T[], fallback: T, override: string | null): T {
   const chosen = override ?? value;
@@ -234,10 +264,12 @@ export function clampSidebarWidth(width: unknown) {
     : SIDEBAR_DEFAULT;
 }
 
-export function setSidebarWidth(width: number) {
-  const sidebarWidth = clampSidebarWidth(width);
-  savePrefs({ sidebarWidth }, true);
-  usePrefs.setState({ sidebarWidth });
+export const ZOOM_MIN = 0.8;
+export const ZOOM_MAX = 1.5;
+
+export function clampUiZoom(zoom: number) {
+  if (!Number.isFinite(zoom)) return 1;
+  return Math.round(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom)) * 100) / 100;
 }
 
 export const DRAWER_MIN = 340;
@@ -245,6 +277,15 @@ export const DRAWER_MAX = 960;
 
 export function clampDrawerWidth(width: number) {
   return Math.round(Math.min(DRAWER_MAX, Math.max(DRAWER_MIN, width)));
+}
+
+function sanitizeUnreadCompleted(value: unknown): Record<string, boolean> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const out: Record<string, boolean> = {};
+  for (const [key, flag] of Object.entries(value as Record<string, unknown>)) {
+    if (flag === true && key.length > 0) out[key] = true;
+  }
+  return out;
 }
 
 function activityDays(value: unknown) {
@@ -262,17 +303,22 @@ interface UiPrefs {
   sidebarActivityDays: number;
   hideDisabledAgentHistory: boolean;
   sidebarCollapsed: boolean;
-  sidebarWidth: number;
   favoriteModels: {agentId:string;value:string;label:string}[];
   sidebarScope: SidebarScope;
   sidebarProject: string | null;
   sidebarOrder: SidebarOrder;
   sidebarGroupsOpen: Record<string, boolean>;
+  sidebarWidth: number;
   drawerWidth: number;
+  uiZoom: number;
   themeId: string;
   customThemes: CustomTheme[];
   fontStyle: FontStyle;
   fontScale: FontScale;
+  chatFontSize: number;
+  fontSans: string;
+  fontMono: string;
+  codeWrap: boolean;
   chatWidth: ChatWidth;
   paperGrain: boolean;
   composerShowLimits: boolean;
@@ -297,17 +343,22 @@ function derived(prefs: PrefsData): UiPrefs {
     sidebarActivityDays: activityDays(prefs.sidebarActivityDays),
     hideDisabledAgentHistory: prefs.hideDisabledAgentHistory ?? true,
     sidebarCollapsed: prefs.sidebarCollapsed ?? false,
-    sidebarWidth: clampSidebarWidth(prefs.sidebarWidth),
     favoriteModels: Array.isArray(prefs.favoriteModels)?prefs.favoriteModels.filter(f=>f&&typeof f.agentId==="string"&&typeof f.value==="string"&&typeof f.label==="string").slice(-100):[],
     sidebarScope: prefs.sidebarScope === "verre" ? "verre" : "all",
     sidebarProject: typeof prefs.sidebarProject==="string"?prefs.sidebarProject:null,
     sidebarOrder: prefs.sidebarOrder === "quickChats" ? "quickChats" : "projects",
     sidebarGroupsOpen: prefs.sidebarGroupsOpen && typeof prefs.sidebarGroupsOpen === "object" ? prefs.sidebarGroupsOpen : {},
+    sidebarWidth: clampSidebarWidth(prefs.sidebarWidth),
     drawerWidth: clampDrawerWidth(typeof prefs.drawerWidth === "number" ? prefs.drawerWidth : 480),
+    uiZoom: clampUiZoom(typeof prefs.uiZoom === "number" ? prefs.uiZoom : 1),
     themeId: paletteOverride(prefs) ?? (typeof prefs.themeId === "string" && prefs.themeId ? prefs.themeId : DEFAULT_THEME_ID),
     customThemes: customThemes(prefs.customThemes),
     fontStyle: pick(prefs.fontStyle, FONT_STYLES, "sans", null),
     fontScale: pick(prefs.fontScale, FONT_SCALES, "default", null),
+    chatFontSize: clampChatFontSize(prefs.chatFontSize) ?? FONT_SCALE_PX[pick(prefs.fontScale, FONT_SCALES, "default", null)],
+    fontSans: typeof prefs.fontSans === "string" ? prefs.fontSans.slice(0, 200) : "",
+    fontMono: typeof prefs.fontMono === "string" ? prefs.fontMono.slice(0, 200) : "",
+    codeWrap: prefs.codeWrap !== false,
     chatWidth: pick(prefs.chatWidth, CHAT_WIDTHS, "standard", null),
     paperGrain: prefs.paperGrain === true,
     composerShowLimits: prefs.composerShowLimits !== false,
@@ -320,7 +371,6 @@ function derived(prefs: PrefsData): UiPrefs {
 export const usePrefs = create<UiPrefs>(() => derived(data));
 
 const FONT_FAMILIES: Record<FontStyle, string> = { sans: "var(--font-sans)", serif: "var(--font-serif)", mono: "var(--font-mono)" };
-const FONT_SIZES: Record<FontScale, string> = { compact: "0.8125rem", default: "0.875rem", large: "0.96875rem" };
 const CHAT_MAX_WIDTHS: Record<ChatWidth, string> = { standard: "46rem", wide: "60rem", full: "100%" };
 const BOOT_BG_KEY = "verre:boot-bg";
 const BOOT_MODE_KEY = "verre:boot-mode";
@@ -360,9 +410,19 @@ export function applyTheme() {
   root.style.backgroundColor = "";
   root.dataset.fontStyle = state.fontStyle;
   root.dataset.fontScale = state.fontScale;
+  if (state.codeWrap) root.dataset.codeWrap = "true";
+  else delete root.dataset.codeWrap;
+  const sansList = cssFontFamilies(state.fontSans);
+  if (sansList) root.style.setProperty("--font-sans", `${sansList}, ${DEFAULT_SANS_FONT_STACK}`);
+  else root.style.removeProperty("--font-sans");
+  const monoList = cssFontFamilies(state.fontMono);
+  if (monoList) root.style.setProperty("--font-mono", `${monoList}, ${DEFAULT_MONO_FONT_STACK}`);
+  else root.style.removeProperty("--font-mono");
   root.style.setProperty("--chat-font-family", FONT_FAMILIES[state.fontStyle]);
-  root.style.setProperty("--chat-font-size", FONT_SIZES[state.fontScale]);
+  root.style.setProperty("--chat-font-size", `${state.chatFontSize / 16}rem`);
   root.style.setProperty("--chat-content-max-width", CHAT_MAX_WIDTHS[state.chatWidth]);
+  root.style.setProperty("--sidebar-width", `${state.sidebarWidth}px`);
+  void setDesktopZoom(state.uiZoom);
   if (state.paperGrain) root.dataset.paperGrain = "true";
   else delete root.dataset.paperGrain;
   if (switching) requestAnimationFrame(() => root.classList.remove("no-transitions"));
@@ -430,9 +490,68 @@ export function setFontStyle(fontStyle: FontStyle) {
 }
 
 export function setFontScale(fontScale: FontScale) {
-  savePrefs({ fontScale });
-  usePrefs.setState({ fontScale });
+  const chatFontSize = FONT_SCALE_PX[fontScale];
+  savePrefs({ fontScale, chatFontSize: null });
+  usePrefs.setState({ fontScale, chatFontSize });
   applyTheme();
+}
+
+export function setChatFontSize(value: number) {
+  const chatFontSize = clampChatFontSize(value);
+  if (chatFontSize === null) return;
+  const matchedScale = fontScaleForSize(chatFontSize);
+  if (matchedScale) {
+    savePrefs({ fontScale: matchedScale, chatFontSize: null });
+    usePrefs.setState({ fontScale: matchedScale, chatFontSize });
+  } else {
+    savePrefs({ chatFontSize });
+    usePrefs.setState({ chatFontSize });
+  }
+  applyTheme();
+}
+
+export function setFontSans(fontSans: string) {
+  const cleaned = fontSans.trim().slice(0, 200);
+  savePrefs({ fontSans: cleaned });
+  usePrefs.setState({ fontSans: cleaned });
+  applyTheme();
+}
+
+export function setFontMono(fontMono: string) {
+  const cleaned = fontMono.trim().slice(0, 200);
+  savePrefs({ fontMono: cleaned });
+  usePrefs.setState({ fontMono: cleaned });
+  applyTheme();
+}
+
+export function setCodeWrap(codeWrap: boolean) {
+  savePrefs({ codeWrap });
+  usePrefs.setState({ codeWrap });
+  applyTheme();
+}
+
+export function setSidebarWidth(width: number) {
+  const sidebarWidth = clampSidebarWidth(width);
+  savePrefs({ sidebarWidth }, true);
+  usePrefs.setState({ sidebarWidth });
+  if (typeof document !== "undefined") {
+    document.documentElement.style.setProperty("--sidebar-width", `${sidebarWidth}px`);
+  }
+}
+
+export function setUiZoom(zoom: number) {
+  const uiZoom = clampUiZoom(zoom);
+  savePrefs({ uiZoom });
+  usePrefs.setState({ uiZoom });
+  void setDesktopZoom(uiZoom);
+}
+
+export function getStoredUnreadCompleted(): Record<string, boolean> {
+  return sanitizeUnreadCompleted(data.unreadCompleted);
+}
+
+export function saveUnreadCompleted(unreadCompleted: Record<string, boolean>) {
+  savePrefs({ unreadCompleted: sanitizeUnreadCompleted(unreadCompleted) });
 }
 
 export function setChatWidth(chatWidth: ChatWidth) {

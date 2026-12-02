@@ -106,20 +106,19 @@ export function computeBadgeCount(
   handoffGroups?: Record<string, HandoffGroup>,
 ): number {
   if (!settings.badgeEnabled) return 0;
-  const hidden = (thread: ThreadSummary | undefined) => !!thread && (!!thread.parent || thread.archived || thread.internal);
   const counted = new Set<string>();
   for (const thread of Object.values(threads)) {
-    if (hidden(thread)) continue;
+    if (thread.parent || thread.internal) continue;
     const key = canonicalBadgeThreadId(thread.id, handoffGroups);
-    if (hidden(threads[key])) continue;
+    const anchor = threads[key];
+    if (anchor?.parent || anchor?.internal) continue;
     if (thread.status === "awaiting_input") counted.add(key);
-    else if (settings.badgeScope === "attention" && (unreadCompleted[thread.id] || unreadCompleted[key])) counted.add(key);
-  }
-  if (settings.badgeScope === "attention") {
-    for (const [id, unread] of Object.entries(unreadCompleted)) {
-      if (!unread) continue;
-      const key = canonicalBadgeThreadId(id, handoffGroups);
-      if (hidden(threads[id]) || hidden(threads[key])) continue;
+    else if (
+      settings.badgeScope === "attention" &&
+      !thread.archived &&
+      !anchor?.archived &&
+      (unreadCompleted[thread.id] || unreadCompleted[key])
+    ) {
       counted.add(key);
     }
   }

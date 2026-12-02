@@ -2,8 +2,10 @@ import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { CircleAlertIcon, CircleCheckIcon, InfoIcon, PanelLeftIcon, PanelLeftOpenIcon, WifiOffIcon, XIcon } from "lucide-react";
 import { type PointerEvent, useEffect, useRef, useState } from "react";
 import { useT } from "~/i18n";
+import { getDesktopChrome } from "~/lib/desktopChrome";
+import { samePath } from "~/lib/format";
 import { cn, isMac } from "~/lib/utils";
-import { SIDEBAR_MIN, SIDEBAR_DEFAULT, SIDEBAR_MAX, clampSidebarWidth, setSidebarWidth, usePrefs } from "~/state/prefs";
+import { SIDEBAR_MIN, SIDEBAR_DEFAULT, SIDEBAR_MAX, clampSidebarWidth, setSidebarCollapsed, setSidebarWidth, setUiZoom, usePrefs } from "~/state/prefs";
 import { actions, useStore } from "~/state/store";
 import { dismiss, toast, useToasts } from "~/state/toast";
 import { CommandPalette } from "./CommandPalette";
@@ -113,9 +115,21 @@ function Toasts() {
       {toasts.map((toast) => {
         const Icon = toast.kind === "error" ? CircleAlertIcon : toast.kind === "success" ? CircleCheckIcon : InfoIcon;
         return (
-          <div key={toast.id} className="dropdown-glass pointer-events-auto flex max-w-sm items-start gap-2 rounded-xl px-3 py-2.5 text-sm shadow-lg">
-            <Icon className={cn("mt-0.5 size-4 shrink-0", toast.kind === "error" ? "text-error" : toast.kind === "success" ? "text-success" : "text-info")} />
+          <div key={toast.id} className="dropdown-glass pointer-events-auto flex max-w-sm items-center gap-2 rounded-xl px-3 py-2.5 text-sm shadow-lg">
+            <Icon className={cn("size-4 shrink-0", toast.kind === "error" ? "text-error" : toast.kind === "success" ? "text-success" : "text-info")} />
             <span className="min-w-0 flex-1">{toast.text}</span>
+            {toast.action ? (
+              <button
+                type="button"
+                onClick={() => {
+                  toast.action?.onClick();
+                  dismiss(toast.id);
+                }}
+                className="shrink-0 rounded-md px-2 py-0.5 text-xs font-medium text-primary hover:bg-accent"
+              >
+                {toast.action.label}
+              </button>
+            ) : null}
             <button type="button" onClick={() => dismiss(toast.id)} className="shrink-0 text-muted-foreground hover:text-foreground">
               <XIcon className="size-3.5" />
             </button>
@@ -140,10 +154,12 @@ function DesktopSidebar({ collapsed }: { collapsed: boolean }) {
   const saved = usePrefs(s => s.sidebarWidth);
   const [viewport, setViewport] = useState(window.innerWidth);
   const [dragWidth, setDragWidth] = useState<number | null>(null);
-  const drag = useRef<{ pointerId: number; x: number; width: number; latest: number } | null>(null);
+  const [previewCollapse, setPreviewCollapse] = useState(false);
+  const drag = useRef<{ pointerId: number; x: number; width: number; latest: number; collapse: boolean } | null>(null);
   const max = sidebarMaxWidth(viewport);
   const width = Math.min(dragWidth ?? saved, max);
   const bound = (value: number) => Math.min(max, clampSidebarWidth(value));
+  const effectiveCollapsed = collapsed || previewCollapse;
 
   useEffect(() => {
     const resize = () => {
@@ -151,6 +167,7 @@ function DesktopSidebar({ collapsed }: { collapsed: boolean }) {
       if (window.innerWidth < 768) {
         drag.current = null;
         setDragWidth(null);
+        setPreviewCollapse(false);
       }
     };
     window.addEventListener("resize", resize);
@@ -160,6 +177,7 @@ function DesktopSidebar({ collapsed }: { collapsed: boolean }) {
     if (collapsed) {
       drag.current = null;
       setDragWidth(null);
+      setPreviewCollapse(false);
     }
   }, [collapsed]);
 
@@ -167,31 +185,43 @@ function DesktopSidebar({ collapsed }: { collapsed: boolean }) {
     if (event.button !== 0 || drag.current) return;
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
-    drag.current = { pointerId: event.pointerId, x: event.clientX, width, latest: width };
+    drag.current = { pointerId: event.pointerId, x: event.clientX, width, latest: width, collapse: false };
     setDragWidth(width);
+    setPreviewCollapse(false);
   };
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
     const start = drag.current;
     if (!start || start.pointerId !== event.pointerId) return;
-    start.latest = bound(start.width + event.clientX - start.x);
-    setDragWidth(start.latest);
+    const raw = start.width + event.clientX - start.x;
+    if (raw < SIDEBAR_MIN - 48) {
+      start.collapse = true;
+      setPreviewCollapse(true);
+    } else {
+      start.collapse = false;
+      setPreviewCollapse(false);
+      start.latest = bound(raw);
+      setDragWidth(start.latest);
+    }
   };
   const finish = (event: PointerEvent<HTMLDivElement>, commit: boolean) => {
     const start = drag.current;
     if (!start || start.pointerId !== event.pointerId) return;
     drag.current = null;
-    if (commit) setSidebarWidth(bound(start.width + event.clientX - start.x));
+    const shouldCollapse = commit && start.collapse;
+    setPreviewCollapse(false);
     setDragWidth(null);
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+    if (shouldCollapse) setSidebarCollapsed(true);
+    else if (commit) setSidebarWidth(bound(start.width + event.clientX - start.x));
   };
 
   return (
-    <aside data-app-sidebar data-collapsed={collapsed || undefined} inert={collapsed}
-      style={{ width: collapsed ? 0 : width }}
+    <aside data-app-sidebar data-collapsed={effectiveCollapsed || undefined} inert={effectiveCollapsed}
+      style={{ width: effectiveCollapsed ? 0 : width }}
       className={cn("relative hidden h-full shrink-0 overflow-hidden border-sidebar-border bg-sidebar text-sidebar-foreground md:block",
-        collapsed ? "border-r-0" : "border-r",
+        effectiveCollapsed ? "border-r-0" : "border-r",
         dragWidth === null ? "transition-[width,border-color] duration-200 ease-out" : "select-none")}>
-      <div className="h-full" style={{ width: collapsed ? width : "100%" }}>
+      <div className="h-full" style={{ width: effectiveCollapsed ? width : "100%" }}>
         <SidebarContent />
       </div>
       {!collapsed ? <div
@@ -264,7 +294,11 @@ export function Shell() {
           event.preventDefault();
           const summary = state.route.view === "thread" ? (state.threads[state.route.threadId] ?? state.open[state.route.threadId]?.summary) : undefined;
           const rawCwd = summary?.cwd?.trim() ? summary.cwd : null;
-          const cwd = rawCwd && !isQuickChatPath(rawCwd, state.app?.dataDir) && !isScratchOrTempPath(rawCwd) ? rawCwd : null;
+          const known = rawCwd ? state.projects.find((project) => samePath(project.path, rawCwd)) : undefined;
+          const cwd =
+            rawCwd && (!known || known.exists) && !isQuickChatPath(rawCwd, state.app?.dataDir) && !isScratchOrTempPath(rawCwd)
+              ? (known?.path ?? rawCwd)
+              : null;
           actions.navigate({ view: "new", projectPath: cwd, agentId: null });
           return;
         }
@@ -273,6 +307,23 @@ export function Shell() {
           if (key === "d") actions.toggleChangesDrawer();
           else actions.toggleRawDrawer();
           return;
+        }
+        if (getDesktopChrome().chrome !== "web") {
+          if (event.key === "=" || event.key === "+") {
+            event.preventDefault();
+            setUiZoom(usePrefs.getState().uiZoom + 0.1);
+            return;
+          }
+          if (event.key === "-" || event.key === "_") {
+            event.preventDefault();
+            setUiZoom(usePrefs.getState().uiZoom - 0.1);
+            return;
+          }
+          if (!event.shiftKey && event.key === "0") {
+            event.preventDefault();
+            setUiZoom(1);
+            return;
+          }
         }
         return;
       }

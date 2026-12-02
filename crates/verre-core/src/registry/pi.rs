@@ -180,10 +180,11 @@ impl Rpc {
                             self.settle(false, Some(StopReason::Error));
                             self.emit(SessionEvent::Status(ThreadStatus::Error));
                         }
-                        Ok(data) if data["disposition"] == "handled" => {
-                            if self.live.lock().unwrap().turn.is_none() {
-                                self.emit(SessionEvent::Status(ThreadStatus::Idle));
-                            }
+                        Ok(data)
+                            if data["disposition"] == "handled"
+                                && self.live.lock().unwrap().turn.is_none() =>
+                        {
+                            self.emit(SessionEvent::Status(ThreadStatus::Idle));
                         }
                         _ => {}
                     }
@@ -699,9 +700,9 @@ impl Agent for PiAgent {
     fn id(&self) -> &str {
         "pi"
     }
-    async fn info(&self) -> AgentInfo {
+    fn snapshot(&self) -> Option<AgentInfo> {
         let installed = self.spec.is_some();
-        AgentInfo {
+        Some(AgentInfo {
             id: "pi".into(),
             name: "Pi".into(),
             kind: AgentKind::Pi,
@@ -710,11 +711,7 @@ impl Agent for PiAgent {
                 .spec
                 .as_ref()
                 .map(|s| s.program.to_string_lossy().into_owned()),
-            version: if installed {
-                self.version().await
-            } else {
-                None
-            },
+            version: None,
             auth: AgentAuth {
                 state: AuthState::Unknown,
                 methods: vec![],
@@ -735,7 +732,14 @@ impl Agent for PiAgent {
             },
             rate_limits: vec![],
             rate_limits_updated_at: None,
+        })
+    }
+    async fn info(&self) -> AgentInfo {
+        let mut info = self.snapshot().unwrap();
+        if info.installed {
+            info.version = self.version().await;
         }
+        info
     }
     async fn authenticate(&self, _: &str) -> Result<AuthenticateResult> {
         Ok(AuthenticateResult {

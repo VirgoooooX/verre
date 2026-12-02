@@ -3,12 +3,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { client } from "~/api/client";
 import type { AgentInfo, ConfigOption, SlashCommand, WorktreeInfo, WorktreesResult } from "~/api/types";
 import { useT } from "~/i18n";
-import { basename, tildePath } from "~/lib/format";
+import { basename, samePath, tildePath } from "~/lib/format";
 import { cn } from "~/lib/utils";
 import { getPrefs, savePrefs, usePrefs } from "~/state/prefs";
 import { actions, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
+import { ProjectIcon } from "../ProjectIcon";
 import { SignInMethods } from "../SignIn";
 import { FolderBrowser } from "../FolderBrowser";
 import { MobileSidebarButton } from "../Shell";
@@ -16,7 +17,7 @@ import { isQuickChatPath, isScratchOrTempPath } from "../sidebar/Sidebar";
 import { Menu, MenuGroupLabel, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "../ui/overlay";
 import { useHeaderChromeClass, useWindowDragProps } from "../WindowChrome";
 import { Composer } from "./Composer";
-import { ProjectPicker } from "./ProjectPicker";
+import { ProjectPicker, projectActivityAt } from "./ProjectPicker";
 import { composerControlClass } from "./OptionPicker";
 
 
@@ -27,6 +28,7 @@ function usable(agent: AgentInfo) {
 export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: string | null; agentId: string | null }) {
   const t = useT();
   const agents = useStore((s) => s.agents);
+  const agentsLoading = useStore((s) => s.agentsLoading);
   const settings = useStore((s) => s.settings);
   const projects = useStore((s) => s.projects);
   const home = useStore((s) => s.app?.homeDir);
@@ -35,9 +37,6 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
   const isEnabled = (id: string) => settings?.agents[id]?.enabled !== false;
   const enabledInstalled = agents.filter((a) => isEnabled(a.id) && a.installed);
   const pickerAgents = enabledInstalled.length > 0 ? enabledInstalled : agents.filter((a) => isEnabled(a.id));
-  const selectedProject=usePrefs(s=>s.sidebarProject);
-  const defaultProject=projectPath??projects.find(p=>p.path===selectedProject&&p.exists&&!p.hidden)?.path??null;
-  const [cwd, setCwd] = useState<string | null>(defaultProject);
   const [baseOptions, setBaseOptions] = useState<ConfigOption[]>([]);
   const [commands, setCommands] = useState<SlashCommand[]>([]);
   const [overrides, setOverrides] = useState<Record<string, string>>({});
@@ -47,11 +46,12 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
   const [optionsReadyFor, setOptionsReadyFor] = useState<string | null>(null);
   const [configured, setConfigured] = useState<Record<string, string>>({});
   const [browsing, setBrowsing] = useState(false);
+  const activityDays = usePrefs((s) => s.sidebarActivityDays);
   const reqSeqRef = useRef(0);
 
-  useEffect(() => {
-    setCwd(defaultProject);
-  }, [defaultProject]);
+  const selectCwd = (next: string | null) => {
+    actions.navigate({ view: "new", projectPath: next, agentId: routeAgent }, true);
+  };
   useEffect(() => {
     if (routeAgent) setAgentId(routeAgent);
   }, [routeAgent]);
@@ -63,18 +63,31 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
     agents.find((a) => a.id === agentId && usable(a)) ??
     agents.find((a) => usable(a) && a.auth.state !== "required") ??
     agents.find(usable);
-  const lastProject = getPrefs().lastProject ?? null;
   const visibleProjects = useMemo(() => {
-    const clean = projects.filter((p) => !p.hidden && !isScratchOrTempPath(p.path) && !isQuickChatPath(p.path, dataDir));
-    if (!lastProject) return clean;
-    const index = clean.findIndex((p) => p.path === lastProject);
-    if (index <= 0) return clean;
-    return [clean[index]!, ...clean.slice(0, index), ...clean.slice(index + 1)];
-  }, [projects, dataDir, lastProject]);
-  const effectiveCwd = cwd;
+    return projects
+      .filter((p) => p.exists && !p.hidden && !isScratchOrTempPath(p.path) && !isQuickChatPath(p.path, dataDir))
+      .sort((a, b) => {
+        const pinnedDiff = Number(b.pinned) - Number(a.pinned);
+        if (pinnedDiff !== 0) return pinnedDiff;
+        const activityDiff = (projectActivityAt(b) ?? 0) - (projectActivityAt(a) ?? 0);
+        if (activityDiff !== 0) return activityDiff;
+        return a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.path.localeCompare(b.path);
+      });
+  }, [projects, dataDir]);
+  const selectedProject = useMemo(
+    () => (projectPath ? projects.find((p) => samePath(p.path, projectPath)) : undefined),
+    [projectPath, projects],
+  );
+  const effectiveCwd = selectedProject?.path ?? projectPath;
+  const missingFolder = !!selectedProject && !selectedProject.exists;
+  const selectedName = effectiveCwd ? (selectedProject?.name ?? (basename(effectiveCwd) || tildePath(effectiveCwd, home))) : null;
+  const duplicateProjectName = useMemo(
+    () => !!selectedName && visibleProjects.filter((p) => p.name.toLowerCase() === selectedName.toLowerCase()).length > 1,
+    [selectedName, visibleProjects],
+  );
   const optionContext = JSON.stringify([agent?.id, agent?.version, effectiveCwd]);
   const realProjectCwd = effectiveCwd && !isScratchOrTempPath(effectiveCwd) && !isQuickChatPath(effectiveCwd, dataDir) ? effectiveCwd : null;
-  const worktreeCwd = effectiveCwd && !isQuickChatPath(effectiveCwd, dataDir) ? effectiveCwd : null;
+  const worktreeCwd = effectiveCwd && !missingFolder && !isQuickChatPath(effectiveCwd, dataDir) ? effectiveCwd : null;
   const worktrees = useStore((s) => {
     if (!worktreeCwd) return undefined;
     const direct = s.worktrees[worktreeCwd];
@@ -87,12 +100,13 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
   }, [worktreeCwd]);
 
   const loadOptions = async (prepare = false, choices: Record<string, string> = {}) => {
-    if (!agent || agent.auth.state === "required") {
+    if (!agent || agent.auth.state === "required" || missingFolder) {
       setBaseOptions([]);
       setDefaults({});
       setCommands([]);
       setConfigured({});
       setNeedsSession(false);
+      setLoadingOptions(false);
       return;
     }
     const seq = ++reqSeqRef.current;
@@ -142,7 +156,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
     setOptionsReadyFor(null);
     void loadOptions();
     return () => { reqSeqRef.current++; };
-  }, [optionContext, agent?.auth.state, settings?.agentDefaults, settings?.projectPermissions]);
+  }, [optionContext, agent?.auth.state, missingFolder, settings?.agentDefaults, settings?.projectPermissions]);
 
   const options = useMemo(() => baseOptions.map((option) => {
     const value = overrides[option.id] ?? configured[option.id];
@@ -166,7 +180,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
   const chooseProject = async (path: string) => {
     try {
       const added = await actions.addProject(path);
-      setCwd(added.path);
+      selectCwd(added.path);
     } catch (error) {
       toast.error(errorMessage(error));
     }
@@ -174,11 +188,12 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
 
   const needsSignIn = agent?.auth.state === "required";
   const remoteClient = useStore((s) => s.app?.remoteClient ?? false);
-  const unknownFolder = remoteClient && !!effectiveCwd && !projects.some((p) => p.path === effectiveCwd);
+  const unknownFolder = remoteClient && !!effectiveCwd && !selectedProject;
   const sendBlocked = needsSignIn ? t("composer.needsSignIn")
     : unknownFolder ? t("remote.knownProject")
-      : loadingOptions || optionsReadyFor !== optionContext ? t("common.loading")
-        : null;
+      : missingFolder ? t("sidebar.missing")
+        : loadingOptions || optionsReadyFor !== optionContext ? t("common.loading")
+          : null;
   const agentName = agent?.name ?? "";
   const drag = useWindowDragProps();
   const chromeClass = useHeaderChromeClass("main-full");
@@ -191,13 +206,38 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
       >
         <MobileSidebarButton />
         <div data-no-drag className="flex min-w-0 flex-1 items-center gap-1">
-          <ProjectPicker projects={visibleProjects} value={effectiveCwd} home={home} onChange={setCwd} onAddFolder={()=>setBrowsing(true)}/>
-          {effectiveCwd && worktrees?.isRepo && worktrees.worktrees.length>1?<WorktreePicker result={worktrees} cwd={effectiveCwd} home={home} onChange={setCwd}/>:null}
+          <ProjectPicker
+            projects={visibleProjects}
+            allProjects={projects}
+            value={effectiveCwd}
+            home={home}
+            activityDays={activityDays}
+            onChange={selectCwd}
+            onAddFolder={() => setBrowsing(true)}
+          />
+          {effectiveCwd && !missingFolder && worktrees?.isRepo && worktrees.worktrees.length > 1 ? (
+            <WorktreePicker result={worktrees} cwd={effectiveCwd} home={home} onChange={selectCwd} />
+          ) : null}
         </div>
       </header>
       <div className="flex min-h-0 flex-1 flex-col justify-center overflow-y-auto px-(--workspace-gutter) pb-[calc(1rem+env(safe-area-inset-bottom))] max-sm:justify-end">
         <div className="mx-auto mb-6 w-full max-w-(--chat-content-max-width) text-center max-sm:mb-4 max-sm:text-left">
-          <h1 className="text-2xl font-semibold tracking-tight text-foreground max-sm:text-xl">{t("new.title")}</h1>
+          {effectiveCwd && selectedName ? (
+            <>
+              <h1
+                title={tildePath(effectiveCwd, home)}
+                className="inline-flex max-w-full items-center justify-center gap-2.5 text-2xl font-semibold tracking-tight text-foreground max-sm:justify-start max-sm:text-xl"
+              >
+                <ProjectIcon path={effectiveCwd} name={selectedName} className="size-7 shrink-0 max-sm:size-6" />
+                <span className="min-w-0 truncate">{selectedName}</span>
+              </h1>
+              {duplicateProjectName ? (
+                <p className="mt-1 truncate font-mono text-xs text-muted-foreground/75">{tildePath(effectiveCwd, home)}</p>
+              ) : null}
+            </>
+          ) : (
+            <h1 className="text-2xl font-semibold tracking-tight text-foreground max-sm:text-xl">{t("new.title")}</h1>
+          )}
         </div>
         {needsSignIn && agent ? <SignInCard key={agent.id} agent={agent} /> : null}
         <Composer
@@ -205,7 +245,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
           agentName={agentName}
           pickerAgents={pickerAgents.length ? pickerAgents : agents}
           onAgentChange={setAgentId}
-          pickerLoading={loadingOptions||optionsReadyFor!==optionContext}
+          pickerLoading={agentsLoading || loadingOptions || optionsReadyFor !== optionContext}
           cwd={effectiveCwd}
           options={options}
           defaultOptions={defaults}
@@ -242,17 +282,11 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
               ) : null}
             </>
           }
-
         />
       </div>
       <FolderBrowser open={browsing} onOpenChange={setBrowsing} onChoose={(path) => void chooseProject(path)} />
     </div>
   );
-}
-
-function samePath(a: string, b: string) {
-  const normalize = (path: string) => path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-  return normalize(a) === normalize(b);
 }
 
 function WorktreePicker({
@@ -272,13 +306,13 @@ function WorktreePicker({
   const label = (wt: WorktreeInfo) => wt.branch ?? (wt.detached && wt.head ? wt.head.slice(0, 7) : basename(wt.path));
   return (
     <Menu>
-      <MenuTrigger className={cn(composerControlClass, "max-w-[12rem]")} aria-label={t("worktree.switch")}>
+      <MenuTrigger className={cn(composerControlClass, "min-w-0 max-w-[12rem] shrink")} aria-label={t("worktree.switch")}>
         <FolderGit2Icon className="shrink-0" />
         <span className="min-w-0 truncate">{current ? label(current) : t("worktree.badge")}</span>
         {current && !current.isMain ? <span className="shrink-0 text-2xs text-muted-foreground">{t("worktree.badge")}</span> : null}
         <ChevronDownIcon className="-me-1 size-3 opacity-70" />
       </MenuTrigger>
-      <MenuPopup side="top" align="start" className="w-80">
+      <MenuPopup side="bottom" align="start" className="w-80">
         <MenuGroupLabel>{t("worktree.switch")}</MenuGroupLabel>
         <MenuRadioGroup
           value={current?.path ?? ""}

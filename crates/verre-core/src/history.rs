@@ -762,7 +762,7 @@ impl Core {
                     Err(error) => self.home.log(&format!("Indexing live history: {error}")),
                 }
             }
-            if tick % 4 == 0 {
+            if tick.is_multiple_of(4) {
                 self.expire_stale_observed_child_statuses();
             }
             if self
@@ -1732,7 +1732,7 @@ mod tests {
 
         // Zero max_age (explicit refresh): runs again.
         core.schedule_rate_limit_refresh("antigravity", Duration::ZERO);
-        let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 if let verre_proto::rpc::ServerEvent::AgentChanged { agent } =
                     &*events.recv().await.unwrap()

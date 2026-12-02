@@ -18,6 +18,7 @@ import {
   PinOffIcon,
   ScrollTextIcon,
   SquareArrowOutUpRightIcon,
+  SquarePenIcon,
   SquareTerminalIcon,
   UnplugIcon,
 } from "lucide-react";
@@ -123,7 +124,7 @@ export function ThreadView({ threadId }: { threadId: string }) {
           </div>
         ) : (
           <>
-            <LogicalTimeline key={threadId} threadId={threadId} group={group ?? { anchor: threadId, active: threadId, members: [threadId], markers: [] }} />
+            <LogicalTimeline key={threadId} threadId={threadId} group={group ?? { anchor: threadId, active: threadId, members: [threadId], markers: [] }} isPrimary />
             <div className="shrink-0 px-(--workspace-gutter) pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
               {thread ? (
                 <>
@@ -465,10 +466,32 @@ function ThreadHeader({ thread, threadId, activeId }: { thread: OpenThread | und
               {summary.pinned ? <PinOffIcon /> : <PinIcon />}
               {summary.pinned ? t("thread.unpin") : t("thread.pin")}
             </MenuItem>
-            <MenuItem onClick={() => void actions.updateThread(threadId, { archived: !summary.archived })}>
+            <MenuItem
+              onClick={() => {
+                const next = !summary.archived;
+                const wasUnread = next && !!useStore.getState().unreadCompleted[threadId];
+                void actions.updateThread(threadId, { archived: next }).then((ok) => {
+                  if (ok && next) {
+                    toast.info(t("thread.archivedToast"), {
+                      label: t("common.undo"),
+                      onClick: () =>
+                        void actions.updateThread(threadId, { archived: false }).then((restored) => {
+                          if (restored && wasUnread) actions.restoreUnread(threadId);
+                        }),
+                    });
+                  }
+                });
+              }}
+            >
               {summary.archived ? <ArchiveRestoreIcon /> : <ArchiveIcon />}
               {summary.archived ? t("thread.unarchive") : t("thread.archive")}
             </MenuItem>
+            {cwd && !quickChat ? (
+              <MenuItem onClick={() => actions.navigate({ view: "new", projectPath: cwd, agentId: null })}>
+                <SquarePenIcon />
+                <span className="min-w-0 truncate">{t("sidebar.newThreadIn", { name: projectLabel ?? basename(cwd) })}</span>
+              </MenuItem>
+            ) : null}
             {agent?.capabilities.fork.whole && active.resumable ? (
               <MenuItem disabled={!idle} onClick={() => void actions.forkThread(activeId)}>
                 <GitForkIcon />

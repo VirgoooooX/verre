@@ -219,6 +219,18 @@ try {
     await send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
     await send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   };
+  const harnessPicker = 'button[aria-label="Harness and model"]';
+  const closeHarnessPicker = 'button[aria-label="Close model settings"]';
+  const modelChoice = (id) => `button[data-picker-model="${id}"]`;
+  const loadModels = async (activate = click) => {
+    const available = await waitFor(() => evaluate(`(() => {
+      const panel = document.querySelector('[data-harness-panel]');
+      if (panel?.querySelector('[data-picker-model]:enabled')) return 'ready';
+      if ([...panel?.querySelectorAll('button:enabled') ?? []].some((button) => button.innerText.trim() === 'Options…')) return 'load';
+      return null;
+    })()`), "native model options");
+    if (available === "load") await activate('[data-harness-panel] button', "Options…");
+  };
   const press = async (key, windowsVirtualKeyCode) => {
     await send("Input.dispatchKeyEvent", { type: "keyDown", key, code: key, windowsVirtualKeyCode });
     await send("Input.dispatchKeyEvent", { type: "keyUp", key, code: key, windowsVirtualKeyCode });
@@ -318,12 +330,12 @@ try {
   fixture.stdin.write("complete-sign-in\n");
   assert.deepEqual(await completed, ["sign-in completed"]);
   await send("Page.bringToFront");
-  await visiblePoint("button", "Options…");
+  await visiblePoint(harnessPicker);
   await send("Target.closeTarget", { targetId: providerTab }, null);
   if (remoteSignIn) {
     sessionId = remoteSignIn.sessionId;
     await send("Page.bringToFront");
-    await visiblePoint("button", "Options…");
+    await visiblePoint(harnessPicker);
     await send("Page.navigate", { url: `${remoteProxy.origin}/settings/remote?lang=en` });
     await tap("button", "Revoke");
     await textOnScreen("Connect to Verre");
@@ -337,7 +349,8 @@ try {
   await waitFor(() => evaluate(`document.querySelector(${JSON.stringify(backgroundOnly)})?.getAttribute("aria-checked") === "false"`),
     "notifications enabled for the current thread");
   await send("Page.navigate", { url: new URL("/new?agent=fake&lang=en", endpoint).href });
-  await click("button", "Options…");
+  await click(harnessPicker);
+  await loadModels();
   assert.equal(await evaluate(`document.body.innerText.includes("Sign in required")`), false);
   await evaluate(`(() => {
     const transmit = WebSocket.prototype.send;
@@ -348,7 +361,8 @@ try {
       return transmit.call(this, message);
     };
   })()`);
-  await visiblePoint('button[aria-label="Model"]', "Native");
+  await visiblePoint(`${modelChoice("native")}[aria-pressed="true"]`);
+  await click(closeHarnessPicker);
   const imagePath = join(profile, "attachment.png");
   writeFileSync(imagePath, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"));
   const { root: documentNode } = await send("DOM.getDocument");
@@ -366,7 +380,7 @@ try {
   await textOnScreen("Confirm?");
   assert.equal(await evaluate("window.completionNotifications"), 0, "startup idle status cannot send a completion notification");
   await visiblePoint('button[aria-label="Stop"]');
-  await waitFor(() => evaluate(`Boolean(document.querySelector('[role="img"][aria-label*="5h"][aria-label*="7d"]'))`), "both short rate-limit labels");
+  await visiblePoint('button[data-composer-usage][aria-label*="5h"][aria-label*="7d"]');
   await waitFor(() => evaluate(`document.querySelector('img[alt="Image"]')?.naturalWidth === 1`), "sent attachment");
   await textOnScreen("Fake stream");
   await sendPrompt("Follow-up while approval is pending");
@@ -393,13 +407,16 @@ try {
   await waitFor(() => evaluate(`!document.querySelector(${JSON.stringify(failedChat)})`), "failure reminder cleared");
   await textOnScreen("Fake reviewable failure");
   assert.equal(await evaluate("window.completionNotifications"), 1, "viewing a failure cannot send a completion notification");
-  await click('button[aria-label="Model"]');
-  await click('[role="menuitemradio"]', "Chosen");
-  await visiblePoint('button[aria-label="Model"]', "Chosen");
+  await click(harnessPicker);
+  await click(modelChoice("chosen"));
+  await visiblePoint(`${modelChoice("chosen")}[aria-pressed="true"]`);
+  await click(closeHarnessPicker);
   await send("Page.navigate", { url: new URL("/new?agent=fake&lang=en", endpoint).href });
-  await visiblePoint("button", "Options…");
-  await visiblePoint('button[aria-label="Permissions"]', "Review");
-  await visiblePoint('button[aria-label="Model"]', "Chosen");
+  await click(harnessPicker);
+  await visiblePoint('button[data-picker-policy="permissionPreset"][data-policy-current="review"]');
+  await loadModels();
+  await visiblePoint(`${modelChoice("native")}[aria-pressed="true"]`);
+  await click(closeHarnessPicker);
   await send("Page.navigate", { url: new URL("/t/fake%3Alive?lang=en", endpoint).href });
   await textOnScreen("Fake reviewable failure");
   await click('button[aria-label="More actions"]');
@@ -446,6 +463,32 @@ try {
   await waitFor(async () => (await edits()) === editable || evaluate(`Boolean(document.querySelector('button[aria-label="Stop"]'))`), "the edited message to be sent");
   await click('button[aria-label="Stop"]');
   await waitFor(() => evaluate(`!document.querySelector('button[aria-label="Stop"]')`), "edited turn cancelled");
+  // Live idle threads must still expose the hover archive action and undo cleanly.
+  await waitFor(
+    () => evaluate(`Boolean(document.querySelector('header [aria-label="Live"]')) && !document.querySelector('button[aria-label="Stop"]')`),
+    "live idle thread state before hover archive",
+  );
+  const liveRow = await visiblePoint('button[aria-current="page"]', "Agent title");
+  await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: liveRow.x, y: liveRow.y });
+  await click('button[aria-current="page"] [role="button"][aria-label="Archive"]');
+  await textOnScreen("Thread archived");
+  await waitFor(() => evaluate(`Boolean([...document.querySelectorAll("header span")].find((node) => node.textContent?.trim() === "Archived"))`), "live idle thread archived via hover button");
+  const undoPoint = await waitFor(
+    () =>
+      evaluate(`(() => {
+        const toast = [...document.querySelectorAll("div")].find((node) =>
+          node.classList.contains("dropdown-glass") && node.innerText.includes("Thread archived"));
+        const btn = toast ? [...toast.querySelectorAll("button")].find((b) => b.innerText.trim() === "Undo") : null;
+        if (!btn) return null;
+        const rect = btn.getBoundingClientRect();
+        return rect.width > 0 ? { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } : null;
+      })()`),
+    "Undo button inside Thread archived toast",
+  );
+  await send("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, ...undoPoint });
+  await send("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, ...undoPoint });
+  await waitFor(() => evaluate(`!([...document.querySelectorAll("header span")].find((node) => node.textContent?.trim() === "Archived"))`), "live idle thread restored via undo");
+  await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 0, y: 0 });
   const promptCount = await edits();
   await sendPrompt("/btw 这是什么？");
   await waitFor(() => evaluate(`document.querySelector('[data-right-drawer="side"]')?.innerText.includes("Side answer: 这是什么？")`), "side answer");
@@ -473,8 +516,28 @@ try {
   assert.equal(await evaluate(`document.body.innerText.split("Browser regression prompt").length - 1`), 1);
   await sendPrompt("Keep an active thread visible through filters");
   await waitFor(() => evaluate(`Boolean(document.querySelector('button[aria-label="Stop"]'))`), "running turn");
+  // Switching away and back into an overflowing running thread must land pinned to the bottom.
+  await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 360, deviceScaleFactor: 1, mobile: false });
+  await click('button[aria-label="Settings"]');
+  await waitFor(() => evaluate(`location.pathname.startsWith("/settings")`), "settings before returning to running thread");
+  await click('button[class*="group/sidebar-row"]', "Agent title");
+  await textOnScreen("Keep an active thread visible through filters");
+  await waitFor(
+    () =>
+      evaluate(`(() => {
+        const el = document.querySelector("[data-chat-timeline]");
+        if (!el) return false;
+        const maxTop = el.scrollHeight - el.clientHeight;
+        const dist = maxTop - el.scrollTop;
+        const jump = [...document.querySelectorAll("button")].some((b) => b.innerText.includes("Jump to latest"));
+        return maxTop > 80 && dist <= 2 && !jump;
+      })()`),
+    "overflowing running thread pinned to bottom after switching back",
+  );
+  await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   await click('button[aria-label="More actions"]');
   await click('[role="menuitem"]', "Archive");
+  await waitFor(() => evaluate(`!document.querySelector('[role="menu"]')`), "closed More actions menu");
   await textOnScreen("Archived");
   await click('button[aria-label="Filter"]');
   await click('[role="menuitemcheckbox"]', "CLI");
@@ -482,12 +545,14 @@ try {
   await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
   await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
   await send("Page.navigate", { url: new URL("/new?agent=fake&lang=en", endpoint).href });
-  await tap('button[aria-label="Model"]');
-  await tap('[role="menuitemradio"]', "Native");
-  await visiblePoint('button[aria-label="Model"]', "Native");
-  await tap('button[aria-label="Model"]');
-  await tap('[role="menuitemradio"]', "Chosen");
-  await visiblePoint('button[aria-label="Model"]', "Chosen");
+  await tap(harnessPicker);
+  await loadModels(tap);
+  await visiblePoint(`${modelChoice("native")}[aria-pressed="true"]`);
+  await tap(modelChoice("chosen"));
+  await visiblePoint(`${modelChoice("chosen")}[aria-pressed="true"]`);
+  await tap('button[data-mobile-picker-settings]', "Reasoning & permissions");
+  await textOnScreen("No model settings available.");
+  await tap(closeHarnessPicker);
   await tap('button[aria-label="Toggle sidebar"]');
   await textOnScreen("Active");
   await tap('[role="dialog"] button', "Agent title");
@@ -538,7 +603,7 @@ try {
   await click('button[aria-label="Add"]');
   await click('[role="menuitem"]', "Attach");
   await waitFor(() => evaluate(`typeof finishFilePicker === "function"`), "native file picker");
-  await click("button", "New thread");
+  await click('button[aria-label="New thread"]');
   await waitFor(() => evaluate(`location.pathname.startsWith("/new")`), "new thread view");
   await evaluate(`finishFilePicker()`);
   assert.equal(await evaluate(`document.querySelector("textarea")?.value ?? ""`), "", "The file picker must not edit the new draft");
@@ -595,7 +660,7 @@ try {
     return endpoint?.value === ${JSON.stringify(transcriptionUrl)} && glossary?.value === "verre = Verre";
   })()`), "saved voice settings after reload");
   await textOnScreen("Local endpoint");
-  await click("button", "New thread");
+  await click('button[aria-label="New thread"]');
   const dictate = 'button[aria-label="Voice input"]';
   await click(dictate);
   await waitFor(() => evaluate(`testMicrophone.length === 1`), "pending microphone permission");
@@ -604,7 +669,7 @@ try {
   await evaluate(`testMicrophone[0].allow()`);
   await waitFor(() => evaluate(`testMicrophone[0].tracks?.[0].readyState === "ended"`), "microphone released after leaving the composer");
   assert.equal(recordings.length, 0, "Abandoned microphone access must never submit audio");
-  await click("button", "New thread");
+  await click('button[aria-label="New thread"]');
   await click(dictate);
   await waitFor(() => evaluate(`testMicrophone.length === 2`), "second microphone request");
   await evaluate(`document.querySelector(${JSON.stringify(dictate)})?.click()`);
@@ -842,7 +907,7 @@ try {
       await send("Page.navigate", { url: `${origin}/new?agent=fake&lang=en` });
       await waitFor(() => evaluate('location.pathname === "/new" && document.querySelector("main h1") !== null'),
         "new remote conversation loaded");
-      await visiblePoint('button[aria-label="Model"]');
+      await visiblePoint(harnessPicker);
     };
     const firstPrompt = "One native session after a lost start response";
     await openNewRemoteThread();

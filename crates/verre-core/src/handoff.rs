@@ -576,7 +576,7 @@ pub(crate) async fn turn(core: &Arc<Core>, params: TurnParams, key: String) -> R
         .min(64_000)
         .saturating_sub(640);
     let (history, keys, omitted) = context(rows, &covered, budget);
-    if switching && params.agent_id=="codex" && params.content.iter().any(|b|matches!(b,ContentBlock::Text{text} if text.trim_start().split_whitespace().next().is_some_and(|s|matches!(s,"/goal"|"/feedback"|"/model"|"/usage-limits")))) {
+    if switching && params.agent_id=="codex" && params.content.iter().any(|b|matches!(b,ContentBlock::Text{text} if text.split_whitespace().next().is_some_and(|s|matches!(s,"/goal"|"/feedback"|"/model"|"/usage-limits")))) {
         return Err(bad_request("Finish switching to Codex with a normal message before invoking a thread command"));
     }
     // ACP/Pi slash commands may consume their complete prompt as arguments. Do not
@@ -635,12 +635,12 @@ pub(crate) async fn turn(core: &Arc<Core>, params: TurnParams, key: String) -> R
     core.home.change_state(|s| {
         s.handoff_deliveries.insert(key.clone(), receipt);
     })?;
-    let summary = if let Some(t) = existing {
-        t.send(wire, None).await.map_err(|e| {
+    let (summary, sent) = if let Some(t) = existing {
+        let sent = t.send(wire, None).await.map_err(|e| {
             core.home.log(&format!("Handoff send uncertain: {e}"));
             unknown()
         })?;
-        t.snapshot(Some(1)).thread
+        (t.snapshot(Some(1)).thread, sent)
     } else {
         let (summary, _) = core
             .start(ThreadStartParams {
@@ -656,7 +656,7 @@ pub(crate) async fn turn(core: &Arc<Core>, params: TurnParams, key: String) -> R
                 core.home.log(&format!("Handoff start uncertain: {e}"));
                 unknown()
             })?;
-        summary
+        (summary, true)
     };
     core.home.change_state(|s| -> Result<()> {
         if summary.id != g.anchor && !g.members.contains(&summary.id) {
@@ -687,6 +687,12 @@ pub(crate) async fn turn(core: &Arc<Core>, params: TurnParams, key: String) -> R
             .target = Some(summary.id.clone());
         Ok(())
     })??;
+    if sent {
+        core.wake_archived_thread(&summary.id);
+        if summary.id != g.anchor {
+            core.wake_archived_thread(&g.anchor);
+        }
+    }
     let summary = core.overlay(summary);
     core.publish(verre_proto::rpc::ServerEvent::ThreadsUpserted {
         threads: vec![summary.clone()],

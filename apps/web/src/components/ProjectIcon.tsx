@@ -2,10 +2,12 @@ import { FolderIcon, FolderXIcon, ImageIcon, SearchIcon, CheckIcon } from "lucid
 import { useEffect,useRef,useState } from "react";
 import type { Project } from "~/api/types";
 import { client } from "~/api/client";
+import { basename, samePath } from "~/lib/format";
 import { cn } from "~/lib/utils";
 import { useStore } from "~/state/store";
 import { useT } from "~/i18n";
 import { errorMessage,toast } from "~/state/toast";
+import { ProjectMonogram } from "./ProjectMonogram";
 import { Dialog,DialogPopup,DialogTitle,DialogDescription } from "./ui/overlay";
 import { Button } from "./ui/button";
 import { Spinner } from "./ui/primitives";
@@ -36,18 +38,20 @@ function useIcon(path:string,setting:string,enabled:boolean,file?:string){
   },[path,setting,enabled,file]);
   return data;
 }
-function Thumbnail({data,className,missing=false}:{data:string|null;className?:string;missing?:boolean}){
+function Thumbnail({data,name,className,missing=false}:{data:string|null;name?:string;className?:string;missing?:boolean}){
   const [failed,setFailed]=useState(false);
   useEffect(()=>setFailed(false),[data]);
   const style=cn("size-4 shrink-0",className);
   if(data&&!failed)return <img src={data} alt="" draggable={false} className={cn(style,"rounded-[3px] object-contain")} onError={()=>setFailed(true)}/>;
-  const Icon=missing?FolderXIcon:FolderIcon;
-  return <Icon className={cn(style,"text-muted-foreground")}/>;
+  if(missing)return <FolderXIcon className={cn(style,"text-muted-foreground/70")}/>;
+  if(name)return <ProjectMonogram name={name} className={className}/>;
+  return <FolderIcon className={cn(style,"text-muted-foreground")}/>;
 }
-export function ProjectIcon({path,className}:{path:string|null;className?:string}){
-  const p=useStore(s=>s.projects.find(p=>p.path===path));
+export function ProjectIcon({path,name,className}:{path:string|null;name?:string;className?:string}){
+  const p=useStore(s=>path?s.projects.find(item=>samePath(item.path,path)):undefined);
   const data=useIcon(path??"",p?.icon??"",!!p?.exists);
-  return <Thumbnail data={data} className={className} missing={p?.exists===false}/>;
+  const displayName=name??p?.name??(path?basename(path):undefined);
+  return <Thumbnail data={data} name={displayName} className={className} missing={p?.exists===false}/>;
 }
 function ImagePreview({path,file}:{path:string;file:string}){
   const data=useIcon(path,"",true,file);

@@ -4,49 +4,94 @@ import { actions, useStore } from "~/state/store";
 
 import { AgentIcon } from "../AgentIcon";
 import { Button } from "../ui/button";
+import { OverlayScrollArea } from "../ui/OverlayScrollArea";
 import { AgentMessage, NoticeRow, UserMessage } from "./Items";
-import { Timeline, TimelineActivity } from "./Timeline";
+import { foldedPreambleIds, Timeline, TimelineActivity } from "./Timeline";
 import { ThreadCwdContext, UnobservedCallsContext } from "./threadContext";
 import { foldHandoff, isTimelineActivity, logicalRows, type LogicalRow } from "./logicalRows";
+import { captureVisibleAnchor, findRowByItemId, isTimelineScrollTarget, type VisibleAnchor } from "./timelineScroll";
+
+const scrollMemory = new Map<string, { top: number; anchor: VisibleAnchor | null }>();
+
+function rowId({ thread, item }: LogicalRow) {
+  return JSON.stringify([thread.id, item.id]);
+}
 
 /** Keep native controls attached to the active session; the logical transcript is a view,
  * never a new synthetic history. All source items remain inspectable in native view. */
-export function LogicalTimeline({ threadId, group }: { threadId: string; group: HandoffGroup }) {
+export function LogicalTimeline({ threadId, group, isPrimary }: { threadId: string; group: HandoffGroup; isPrimary?: boolean }) {
   const members = group.members;
   const [combined, setCombined] = useState(true);
   const agents = useStore((s) => s.agents);
   const open = useStore((s) => s.open);
   const summaries = useStore((s) => s.threads);
   const scroller = useRef<HTMLDivElement>(null);
-  const atBottom = useRef(true);
+  const content = useRef<HTMLDivElement>(null);
+  const following = useRef(true);
+  const restored = useRef(false);
+  const position = useRef({ top: 0, max: 0 });
   const sessions = useMemo(() => members.flatMap((id) => open[id] ? [open[id]!] : []), [members, open]);
   const rows = useMemo(() => logicalRows(sessions), [sessions]);
+  const preambles = useMemo(() => new Map(sessions.map(({ summary, items }) => [
+    summary.id, foldedPreambleIds(items, summary.status === "running" || summary.status === "awaiting_input"),
+  ])), [sessions]);
   const blocks = useMemo(() => {
+    const isActivity = ({ thread, item }: LogicalRow) =>
+      isTimelineActivity(item) || preambles.get(thread.id)?.has(item.id);
     const result: LogicalRow[][] = [];
     for (const row of rows) {
       const previous = result.at(-1);
       const first = previous?.[0];
-      if (previous && first?.thread.id === row.thread.id && isTimelineActivity(first.item) && isTimelineActivity(row.item)) {
+      if (previous && first?.thread.id === row.thread.id && isActivity(first) && isActivity(row)) {
         previous.push(row);
       } else {
         result.push([row]);
       }
     }
     return result;
-  }, [rows]);
+  }, [rows, preambles]);
   const unobservedBefore = useMemo(() => new Map(sessions.map(({ summary, items }) => [
     summary.id,
     summary.live || summary.status === "running" || summary.status === "awaiting_input"
       ? -1 : items.findLast((item) => item.type === "turn_end")?.ordinal ?? -1,
   ])), [sessions]);
+  const showCombined = combined && members.length > 1;
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (el && atBottom.current) el.scrollTop = el.scrollHeight;
-  }, [rows.length, rows.at(-1)?.item, combined]);
+    const inner = content.current;
+    if (!showCombined || !el || !inner) return;
+    const memory = scrollMemory.get(group.anchor);
+    following.current = !memory;
+    restored.current = !memory;
+    const pin = () => {
+      if (!following.current) return;
+      el.scrollTop = el.scrollHeight;
+      position.current = { top: el.scrollTop, max: el.scrollHeight - el.clientHeight };
+    };
+    pin();
+    const observer = new ResizeObserver(pin);
+    observer.observe(el);
+    observer.observe(inner);
+    return () => observer.disconnect();
+  }, [showCombined, group.anchor]);
+
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el || restored.current) return;
+    const memory = scrollMemory.get(group.anchor);
+    if (!memory) return;
+    const row = memory.anchor && findRowByItemId(el, memory.anchor.itemId);
+    if (!row && sessions.length < members.length) return;
+    el.scrollTop = row && memory.anchor
+      ? el.scrollTop + row.getBoundingClientRect().top - el.getBoundingClientRect().top - memory.anchor.offset
+      : memory.top;
+    position.current = { top: el.scrollTop, max: el.scrollHeight - el.clientHeight };
+    restored.current = true;
+  }, [showCombined, group.anchor, rows, sessions.length, members.length]);
 
   if (members.length < 2) {
     return (
-      <Timeline threadId={threadId} dockRequests />
+      <Timeline threadId={threadId} dockRequests isPrimary={isPrimary} />
     );
   }
   const name = (id: string) => agents.find((agent) => id.startsWith(agent.id + ":"))?.name ?? id.split(":")[0];
@@ -57,15 +102,33 @@ export function LogicalTimeline({ threadId, group }: { threadId: string; group: 
         <Button size="xs" variant={combined ? "ghost-muted" : "outline"} onClick={() => setCombined(false)}>Native session</Button>
         <span className="text-muted-foreground">{members.length} linked · active {name(group.active)}</span>
       </div>
-      {!combined ? <Timeline threadId={group.active} dockRequests /> : (
-        <div ref={scroller} data-logical-timeline className="min-h-0 flex-1 overflow-y-auto px-(--workspace-gutter)"
-          onScroll={(event) => { const el = event.currentTarget; atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
-          <div className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-col gap-4 py-4">
+      {!combined ? <Timeline threadId={group.active} dockRequests isPrimary={isPrimary} /> : (
+        <OverlayScrollArea ref={scroller} data-logical-timeline
+          className="overscroll-contain px-(--workspace-gutter) outline-none"
+          onWheel={(event) => {
+            const el = event.currentTarget;
+            if (event.deltaY < 0 && el.scrollTop > 0 && isTimelineScrollTarget(event.target, el, event.deltaY, event)) {
+              following.current = false;
+            }
+          }}
+          onScroll={(event) => {
+            const el = event.currentTarget;
+            const top = el.scrollTop;
+            const max = el.scrollHeight - el.clientHeight;
+            const previous = position.current;
+            position.current = { top, max };
+            if (!restored.current) return;
+            if (top > previous.top && max - top <= 2) following.current = true;
+            if (top < previous.top && max >= previous.max) following.current = false;
+            if (following.current) scrollMemory.delete(group.anchor);
+            else scrollMemory.set(group.anchor, { top, anchor: captureVisibleAnchor(el) });
+          }}>
+          <div ref={content} className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-col gap-4 py-4">
             {members.some((id) => open[id]?.hasMore) ? (
               <div className="flex flex-wrap items-center gap-2">
                 <Button size="xs" variant="outline"
                   disabled={members.some((id) => open[id]?.loadingOlder)}
-                  onClick={() => { atBottom.current = false; void Promise.all(members.map((id) => actions.loadOlder(id))); }}>
+                  onClick={() => { following.current = false; void Promise.all(members.map((id) => actions.loadOlder(id))); }}>
                   Load older messages
                 </Button>
               </div>
@@ -77,33 +140,37 @@ export function LogicalTimeline({ threadId, group }: { threadId: string; group: 
               </div>
             ))}
             {blocks.map((block, index) => {
-              const { thread, item } = block[0]!;
+              const first = block[0]!;
+              const { thread, item } = first;
+              const id = rowId(first);
               const prior = blocks[index - 1]?.[0];
               const changed = !prior || prior.thread.id !== thread.id;
               const projected = item.type === "user_message" ? foldHandoff(item, members, group.markers) : null;
               const running = thread.status === "running" || thread.status === "awaiting_input";
+              const threadPreambles = preambles.get(thread.id)!;
               return (
-                <ThreadCwdContext.Provider key={thread.id + ":" + item.id} value={thread.cwd}>
-                  {changed ? (
-                    <div className="flex items-center gap-2 border-t border-border pt-3 text-xs text-muted-foreground">
-                      <AgentIcon agentId={thread.agentId} className="size-4" />
-                      <span>{name(thread.id)}</span>
-                      <span className="min-w-0 flex-1 truncate">{summaries[thread.id]?.title ?? thread.title}</span>
-
-                    </div>
-                  ) : null}
-                  {projected?.folded ? <div className="flex items-center gap-2 text-xs text-muted-foreground"><span className="h-px flex-1 bg-border" />Context handoff · {name(thread.id)}<span className="h-px flex-1 bg-border" /></div> : null}
-                  {item.type === "user_message" && projected ? <UserMessage item={projected.item} /> :
-                    item.type === "agent_message" ? <AgentMessage item={item} /> :
-                    item.type === "notice" ? <NoticeRow item={item} /> :
-                    <UnobservedCallsContext value={unobservedBefore.get(thread.id) ?? -1}>
-                      <TimelineActivity items={block.map((row) => row.item)} threadId={thread.id} running={running} />
-                    </UnobservedCallsContext>}
+                <ThreadCwdContext.Provider key={id} value={thread.cwd}>
+                  <div data-row-id={id} data-group-items={block.length > 1 ? block.map(rowId).join("\n") : undefined} className="flex flex-col gap-4">
+                    {changed ? (
+                      <div className="flex items-center gap-2 border-t border-border pt-3 text-xs text-muted-foreground">
+                        <AgentIcon agentId={thread.agentId} className="size-4" />
+                        <span>{name(thread.id)}</span>
+                        <span className="min-w-0 flex-1 truncate">{summaries[thread.id]?.title ?? thread.title}</span>
+                      </div>
+                    ) : null}
+                    {projected?.folded ? <div className="flex items-center gap-2 text-xs text-muted-foreground"><span className="h-px flex-1 bg-border" />Context handoff · {name(thread.id)}<span className="h-px flex-1 bg-border" /></div> : null}
+                    {item.type === "user_message" && projected ? <UserMessage item={projected.item} /> :
+                      item.type === "agent_message" && !threadPreambles.has(item.id) ? <AgentMessage item={item} /> :
+                      item.type === "notice" ? <NoticeRow item={item} /> :
+                      <UnobservedCallsContext value={unobservedBefore.get(thread.id) ?? -1}>
+                        <TimelineActivity items={block.map((row) => row.item)} threadId={thread.id} running={running} preambles={threadPreambles} />
+                      </UnobservedCallsContext>}
+                  </div>
                 </ThreadCwdContext.Provider>
               );
             })}
           </div>
-        </div>
+        </OverlayScrollArea>
       )}
     </div>
   );

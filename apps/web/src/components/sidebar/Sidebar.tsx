@@ -41,11 +41,12 @@ import { type SidebarScope, setSidebarGroupOpen, setSidebarScope, setSidebarProj
 import { actions, compareActive, hasUnseenFailure, isActiveRootThread, isCatalogStub, needsThreadAttention, useIsLocalDesktop, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
-import { ProjectIcon,ProjectIconDialog } from "../ProjectIcon";
+import { ProjectIcon, ProjectIconDialog } from "../ProjectIcon";
 import { FolderBrowser } from "../FolderBrowser";
 import { useNow } from "../hooks";
 import { RenameDialog } from "../RenameDialog";
 import { Button } from "../ui/button";
+import { OverlayScrollArea } from "../ui/OverlayScrollArea";
 import {
   ContextMenu,
   Dialog,
@@ -64,7 +65,7 @@ import {
   Popover,PopoverPopup,PopoverTrigger,
   Tip,
 } from "../ui/overlay";
-import { Kbd, Spinner } from "../ui/primitives";
+import { Spinner } from "../ui/primitives";
 import { useHeaderChromeClass, useWindowDragProps } from "../WindowChrome";
 import { VerreMark } from "../VerreMark";
 
@@ -73,36 +74,6 @@ const QUICK_KEY = "\u0000quick";
 
 const rowBase =
   "group/sidebar-row relative flex w-full cursor-pointer select-none items-center gap-2.5 overflow-hidden rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
-
-function SidebarAction({
-  icon: Icon,
-  label,
-  onClick,
-  trailing,
-  active,
-}: {
-  icon: typeof SearchIcon;
-  label: string;
-  onClick: () => void;
-  trailing?: React.ReactNode;
-  active?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={cn(
-        rowBase,
-        "h-8 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-sm text-sidebar-foreground/90 hover:bg-sidebar-row-hover active:bg-sidebar-row-active",
-        active && "bg-sidebar-row-active text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70",
-      )}
-    >
-      <Icon className="size-4 shrink-0 text-sidebar-muted-foreground" />
-      <span className="min-w-0 flex-1 truncate font-medium">{label}</span>
-      {trailing}
-    </button>
-  );
-}
 
 function StatusLabel({ thread, iconOnly }: { thread: ThreadSummary; iconOnly?: boolean }) {
   const t = useT();
@@ -126,10 +97,10 @@ function StatusLabel({ thread, iconOnly }: { thread: ThreadSummary; iconOnly?: b
 
 const ROW_HEIGHT = { project: 35, thread: 31, more: 29, empty: 29, loadall: 37, section: 40, heading: 32, subgroup: 30 } as const;
 
-type Heading = "active" | "quick" | "projects";
+type Heading = "active" | "pinned" | "quick" | "projects";
 
 type SidebarRow =
-  | { kind: "project"; key: string; project: Pick<Project, "path" | "name" | "exists" | "pinned" | "hidden">; suffix?: string; count: number; collapsed: boolean; attention: string | null }
+  | { kind: "project"; key: string; project: Pick<Project, "path" | "name" | "exists" | "pinned" | "hidden">; suffix?: string; count: number; archivable: number; collapsed: boolean; attention: string | null }
   | { kind: "thread"; key: string; thread: ThreadSummary; context?: string; childrenOpen?: boolean; parentId?: string }
   | { kind: "more"; key: string; path: string; hidden: number; remote: number; expanded: boolean; flat?: boolean }
   | { kind: "section"; key: string; group: SectionGroup; count: number; open: boolean }
@@ -138,7 +109,7 @@ type SidebarRow =
   | { kind: "loadall"; key: string }
   | { kind: "empty"; key: string; text: string; nested?: boolean };
 
-type SectionGroup = "older" | "missing";
+type SectionGroup = "older" | "missing" | "archived";
 
 const DAY = 86_400_000;
 
@@ -149,7 +120,7 @@ export function isScratchOrTempPath(path: string) {
   if (base.startsWith("tmp.") || base.startsWith("scratch-") || base.startsWith("temp-")) return true;
   return (
     /(^|\/)\.orchestra(\/|$)/.test(p) ||
-    /(^|\/)\.verre(\/|$)/.test(p) ||
+    /(^|\/)\.(?:verre|vetro)(\/|$)/.test(p) ||
     /(^|\/)temp(\/|$)/.test(p) ||
     /^(\/private)?\/tmp(\/|$)/.test(p) ||
     /^\/var\/folders\//.test(p)
@@ -160,7 +131,7 @@ const QUICK_CHAT_PATHS = [
   /(?:^|[\\/])Documents[\\/]Codex[\\/]\d{4}-\d{2}-\d{2}(?:[\\/]|$)/i,
   /(?:^|[\\/])\.codex[\\/]worktrees[\\/]/i,
   /(?:^|[\\/])Claude-Data[\\/].*[\\/]scratch-workspaces[\\/]/i,
-  /(?:^|[\\/])\.verre[\\/]scratch(?:[\\/]|$)/i,
+  /(?:^|[\\/])\.(?:verre|vetro)[\\/]scratch(?:[\\/]|$)/i,
 ];
 
 /** Folders an agent's desktop app or Verre creates for a one-off quick chat. Their threads are
@@ -187,6 +158,21 @@ function byPinThenRecent(a: ThreadSummary, b: ThreadSummary) {
 
 const RenameContext = createContext<(thread: ThreadSummary) => void>(() => undefined);
 
+function toggleThreadArchive(thread: ThreadSummary, t: ReturnType<typeof useT>) {
+  const next = !thread.archived;
+  const wasUnread = next && !!useStore.getState().unreadCompleted[thread.id];
+  void actions.updateThread(thread.id, { archived: next }).then((ok) => {
+    if (ok && next) {
+      toast.info(t("thread.archivedToast"), {
+        label: t("common.undo"),
+        onClick: () =>
+          void actions.updateThread(thread.id, { archived: false }).then((restored) => {
+            if (restored && wasUnread) actions.restoreUnread(thread.id);
+          }),
+      });
+    }
+  });
+}
 function copy(text: string, t: ReturnType<typeof useT>) {
   void copyText(text).then((ok) => (ok ? toast.success(t("common.copied")) : undefined));
 }
@@ -215,7 +201,7 @@ function ThreadMenuItems({ thread }: { thread: ThreadSummary }) {
         {thread.pinned ? <PinOffIcon /> : <PinIcon />}
         {thread.pinned ? t("thread.unpin") : t("thread.pin")}
       </MenuItem>
-      <MenuItem onClick={() => void actions.updateThread(thread.id, { archived: !thread.archived })}>
+      <MenuItem onClick={() => toggleThreadArchive(thread, t)}>
         {thread.archived ? <ArchiveRestoreIcon /> : <ArchiveIcon />}
         {thread.archived ? t("thread.unarchive") : t("thread.archive")}
       </MenuItem>
@@ -317,9 +303,9 @@ const ThreadRow = memo(function ThreadRow({
         {parentId ? <CornerDownRightIcon className="size-3 shrink-0 text-sidebar-muted-foreground/60" /> : null}
         <span
           className={cn(
-            "flex shrink-0 items-center justify-center transition-[opacity,filter]",
+            "flex shrink-0 items-center justify-center transition-opacity",
             !parentId && "w-[22px]",
-            !active && !busy && !unread && "opacity-40 grayscale group-focus-within/sidebar-row:opacity-100 group-focus-within/sidebar-row:grayscale-0 group-hover/sidebar-row:opacity-100 group-hover/sidebar-row:grayscale-0",
+            !active && !busy && !unread && "opacity-60 group-focus-within/sidebar-row:opacity-100 group-hover/sidebar-row:opacity-100",
           )}
         >
           <AgentIcon agentId={thread.agentId} className="size-4" />
@@ -366,8 +352,36 @@ const ThreadRow = memo(function ThreadRow({
             <StatusLabel thread={thread} iconOnly={!!context} />
           ) : (
             <>
+              {!parentId ? (
+                <span
+                  role="button"
+                  tabIndex={0}
+                  aria-label={thread.archived ? t("thread.unarchive") : t("thread.archive")}
+                  title={thread.archived ? t("thread.unarchive") : t("thread.archive")}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    toggleThreadArchive(thread, t);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      toggleThreadArchive(thread, t);
+                    }
+                  }}
+                  className={cn(
+                    "hidden size-5 items-center justify-center rounded text-sidebar-muted-foreground outline-none hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring group-focus-within/sidebar-row:inline-flex group-hover/sidebar-row:inline-flex",
+                    active ? "hover:bg-sidebar-row-hover" : "hover:bg-sidebar-row-active",
+                  )}
+                >
+                  {thread.archived ? <ArchiveRestoreIcon className="size-3.5" /> : <ArchiveIcon className="size-3.5" />}
+                </span>
+              ) : null}
               {unread ? <span className="size-1.5 rounded-full bg-info" aria-label={t("sidebar.unread")} /> : null}
-              {relativeTime(thread.updatedAt, t, now)}
+              <span className={cn(!parentId && "group-focus-within/sidebar-row:hidden group-hover/sidebar-row:hidden")}>
+                {relativeTime(thread.updatedAt, t, now)}
+              </span>
             </>
           )}
         </span>
@@ -381,12 +395,22 @@ function ProjectMenuItems({ project, onArchive, onRemove,onIcon }: { project: Pi
   const local = useIsLocalDesktop();
   return (
     <>
-      <MenuItem onClick={() => actions.navigate({ view: "new", projectPath: project.path, agentId: null })}>
-        <SquarePenIcon />
-        {t("sidebar.newThread")}
+      {project.exists ? (
+        <MenuItem onClick={() => actions.navigate({ view: "new", projectPath: project.path, agentId: null })}>
+          <SquarePenIcon />
+          {t("sidebar.newThread")}
+        </MenuItem>
+      ) : null}
+      {project.exists ? (
+        <MenuItem onClick={onIcon} data-project-icon-action>
+          <ImageIcon />
+          {t("project.icon")}
+        </MenuItem>
+      ) : null}
+      <MenuItem onClick={() => { setSidebarProject(project.path); actions.toggleProject(project.path, true); }}>
+        <FolderIcon />
+        {t("project.only")}
       </MenuItem>
-      {project.exists?<MenuItem onClick={onIcon} data-project-icon-action><ImageIcon/>{t("project.icon")}</MenuItem>:null}
-      <MenuItem onClick={()=>{setSidebarProject(project.path);actions.toggleProject(project.path,true);}}><FolderIcon/>{t("project.only")}</MenuItem>
       <MenuItem onClick={() => void actions.updateProject(project.path, { pinned: !project.pinned })}>
         {project.pinned ? <PinOffIcon /> : <PinIcon />}
         {project.pinned ? t("sidebar.unpin") : t("sidebar.pin")}
@@ -431,7 +455,7 @@ function ProjectMenuItems({ project, onArchive, onRemove,onIcon }: { project: Pi
 
 const ProjectHeader = memo(function ProjectHeader({ row }: { row: Extract<SidebarRow, { kind: "project" }> }) {
   const t = useT();
-  const { project, collapsed, count, attention, suffix } = row;
+  const { project, collapsed, count, archivable, attention, suffix } = row;
   const [refusal, setRefusal] = useState<string | null>(null);
   const [iconOpen,setIconOpen]=useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
@@ -439,8 +463,22 @@ const ProjectHeader = memo(function ProjectHeader({ row }: { row: Extract<Sideba
   const archive = async () => {
     setArchiving(true);
     try {
-      const count = await actions.archiveProjectThreads(project.path);
-      toast.success(count === 0 ? t("sidebar.archiveProjectEmpty") : t("sidebar.archiveProjectDone", { count }));
+      const result = await actions.archiveProjectThreads(project.path);
+      const archivedCount = result.archivedCount;
+      const archivedThreadIds = result.archivedThreadIds ?? [];
+      if (archivedCount === 0) {
+        toast.info(t("sidebar.archiveProjectEmpty"));
+      } else {
+        toast.success(
+          t("sidebar.archiveProjectDone", { count: archivedCount }),
+          archivedThreadIds.length > 0
+            ? {
+                label: t("common.undo"),
+                onClick: () => void actions.setThreadsArchived(archivedThreadIds, false),
+              }
+            : undefined,
+        );
+      }
       setArchiveOpen(false);
     } catch (error) {
       toast.error(errorMessage(error));
@@ -470,39 +508,87 @@ const ProjectHeader = memo(function ProjectHeader({ row }: { row: Extract<Sideba
           title={project.path || undefined}
           className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-popup-open:bg-sidebar-row-hover"
         >
-          <ProjectIcon path={project.path} className="size-[22px] rounded-[4px]" />
-          <span className={cn("min-w-0 flex-1 truncate text-sm font-medium", !project.exists || project.hidden ? "text-sidebar-muted-foreground" : "text-sidebar-foreground/90")}>
+          {real ? (
+            <ProjectIcon path={project.path} name={project.name} className={cn("size-[22px] rounded-[4px]", project.hidden && "opacity-55")} />
+          ) : (
+            <FolderIcon className="size-4 shrink-0 text-sidebar-muted-foreground" />
+          )}
+          <span
+            className={cn(
+              "min-w-0 flex-1 truncate text-sm font-medium text-sidebar-foreground/90",
+              (!project.exists || project.hidden) && "text-sidebar-muted-foreground",
+              real &&
+                (project.exists
+                  ? "group-hover/project-folder:pe-13 group-focus-within/project-folder:pe-13 group-has-[[data-popup-open]]/project-folder:pe-13"
+                  : "group-hover/project-folder:pe-7 group-focus-within/project-folder:pe-7 group-has-[[data-popup-open]]/project-folder:pe-7"),
+              real && !attention && "pointer-coarse:pe-8",
+            )}
+          >
             {project.name}
             {suffix ? <span className="ms-1.5 font-normal text-xs text-sidebar-muted-foreground">{suffix}</span> : null}
           </span>
-          {project.pinned ? <PinIcon className="size-3 shrink-0 text-sidebar-muted-foreground/70" /> : null}
-          {attention ? <span className={cn("size-1.5 shrink-0 rounded-full", attention)} /> : null}
+          {project.pinned ? (
+            <PinIcon
+              className={cn(
+                "size-3 shrink-0 text-sidebar-muted-foreground/70",
+                real && "group-hover/project-folder:hidden group-focus-within/project-folder:hidden group-has-[[data-popup-open]]/project-folder:hidden pointer-coarse:hidden",
+              )}
+            />
+          ) : null}
+          {attention ? (
+            <span
+              className={cn(
+                "size-1.5 shrink-0 rounded-full",
+                attention,
+                real && "group-hover/project-folder:hidden group-focus-within/project-folder:hidden group-has-[[data-popup-open]]/project-folder:hidden pointer-coarse:me-8",
+              )}
+            />
+          ) : null}
           {collapsed && count > 0 ? (
-            <span className="shrink-0 text-xs tabular-nums text-sidebar-muted-foreground group-hover/project-folder:invisible pointer-coarse:invisible">{count}</span>
+            <span
+              className={cn(
+                "shrink-0 text-xs tabular-nums text-sidebar-muted-foreground",
+                real && "group-hover/project-folder:hidden group-focus-within/project-folder:hidden group-has-[[data-popup-open]]/project-folder:hidden pointer-coarse:hidden",
+              )}
+            >
+              {count}
+            </span>
           ) : null}
           <ChevronDownIcon className={cn("size-3 shrink-0 text-sidebar-muted-foreground transition-transform", collapsed && "-rotate-90")} />
         </button>
       </ContextMenu>
       {real ? (
-        <span className="absolute top-1.5 right-6 flex items-center gap-0.5 opacity-0 focus-within:opacity-100 group-hover/project-folder:opacity-100 pointer-coarse:opacity-100">
+        <span className="absolute top-0.5 right-6 flex h-8 items-center gap-0.5 opacity-0 focus-within:opacity-100 group-hover/project-folder:opacity-100 group-has-[[data-popup-open]]/project-folder:opacity-100 pointer-coarse:opacity-100">
           <Menu>
-            <MenuTrigger render={<Button size="icon-xs" variant="ghost-muted" aria-label={t("thread.more")} />}>
+            <MenuTrigger
+              render={
+                <Button
+                  size="icon-xs"
+                  variant="ghost-muted"
+                  aria-label={t("thread.more")}
+                  className="pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8"
+                />
+              }
+            >
               <MoreHorizontalIcon />
             </MenuTrigger>
             <MenuPopup align="end">
               <ProjectMenuItems project={project} onArchive={() => setArchiveOpen(true)} onRemove={() => void remove()} onIcon={()=>setIconOpen(true)} />
             </MenuPopup>
           </Menu>
-          <Tip label={t("sidebar.newThreadIn", { name: project.name })}>
-            <Button
-              size="icon-xs"
-              variant="ghost-muted"
-              aria-label={t("sidebar.newThreadIn", { name: project.name })}
-              onClick={() => actions.navigate({ view: "new", projectPath: project.path, agentId: null })}
-            >
-              <SquarePenIcon />
-            </Button>
-          </Tip>
+          {project.exists ? (
+            <Tip label={t("sidebar.newThreadIn", { name: project.name })}>
+              <Button
+                size="icon-xs"
+                variant="ghost-muted"
+                aria-label={t("sidebar.newThreadIn", { name: project.name })}
+                className="pointer-coarse:hidden"
+                onClick={() => actions.navigate({ view: "new", projectPath: project.path, agentId: null })}
+              >
+                <SquarePenIcon />
+              </Button>
+            </Tip>
+          ) : null}
         </span>
       ) : null}
       {real&&iconOpen?<ProjectIconDialog project={project} open={iconOpen} onOpenChange={setIconOpen}/>:null}
@@ -511,7 +597,11 @@ const ProjectHeader = memo(function ProjectHeader({ row }: { row: Extract<Sideba
           <div className="flex flex-col gap-4 p-5">
             <div className="flex flex-col gap-1 pe-8">
               <DialogTitle>{t("sidebar.archiveProjectTitle", { name: project.name })}</DialogTitle>
-              <DialogDescription>{t("sidebar.archiveProjectDescription")}</DialogDescription>
+              <DialogDescription>
+                {archivable > 0
+                  ? `${t("sidebar.archiveProjectCount", { count: archivable })} ${t("sidebar.archiveProjectDescription")}`
+                  : t("sidebar.archiveProjectDescription")}
+              </DialogDescription>
             </div>
             <div className="flex justify-end gap-2">
               <Button variant="ghost" disabled={archiving} onClick={() => setArchiveOpen(false)}>
@@ -555,11 +645,33 @@ const ProjectHeader = memo(function ProjectHeader({ row }: { row: Extract<Sideba
 
 function HeadingRow({ row }: { row: Extract<SidebarRow, { kind: "heading" }> }) {
   const t = useT();
-  const label = row.heading === "active" ? t("sidebar.active") : row.heading === "quick" ? t("sidebar.quickChats") : t("sidebar.projects");
+  const label =
+    row.heading === "active"
+      ? t("sidebar.active")
+      : row.heading === "pinned"
+        ? t("thread.pinned")
+        : row.heading === "quick"
+          ? t("sidebar.quickChats")
+          : t("sidebar.projects");
   return (
     <div className="flex h-full items-end gap-2 px-(--sidebar-row-content-inset) pb-1 text-xs font-medium text-sidebar-muted-foreground">
       <span className="min-w-0 flex-1 truncate">{label}</span>
-      {row.heading !== "projects" && row.count > 0 ? <span className="tabular-nums text-sidebar-muted-foreground/70">{row.count}</span> : null}
+      {row.heading !== "projects" && row.heading !== "quick" && row.count > 0 ? <span className="tabular-nums text-sidebar-muted-foreground/70">{row.count}</span> : null}
+      {row.heading === "quick" ? (
+        <span className="-me-1.5 -mb-0.5 flex items-center gap-1">
+          {row.count > 0 ? <span className="tabular-nums text-sidebar-muted-foreground/70">{row.count}</span> : null}
+          <Tip label={t("sidebar.newThreadIn", { name: t("sidebar.quickChats") })}>
+            <Button
+              size="icon-xs"
+              variant="ghost-muted"
+              aria-label={t("sidebar.newThreadIn", { name: t("sidebar.quickChats") })}
+              onClick={() => actions.navigate({ view: "new", projectPath: null, agentId: null })}
+            >
+              <SquarePenIcon />
+            </Button>
+          </Tip>
+        </span>
+      ) : null}
       {row.heading === "projects" ? (
         <span className="-me-1.5 -mb-0.5 flex items-center gap-0.5">
           <FilterMenu />
@@ -657,10 +769,10 @@ function VirtualRows({
   const start = Math.max(0, upperBound(offsets, view.top - overscan) - 1);
   const end = Math.min(rows.length, upperBound(offsets, view.top + view.height + overscan));
   return (
-    <div
+    <OverlayScrollArea
       ref={scrollerRef}
       onScroll={(event) => setView({ top: event.currentTarget.scrollTop, height: event.currentTarget.clientHeight })}
-      className="sidebar-scroll min-h-0 flex-1 overflow-y-auto px-2 pb-2 [scrollbar-gutter:stable]"
+      className="px-2 pb-2"
     >
       <div style={{ height: offsets.at(-1), position: "relative" }}>
         <div style={{ transform: `translateY(${offsets[start]}px)` }}>
@@ -695,7 +807,7 @@ function VirtualRows({
           ))}
         </div>
       </div>
-    </div>
+    </OverlayScrollArea>
   );
 }
 
@@ -742,6 +854,12 @@ function MoreRow({ row, onToggle }: { row: Extract<SidebarRow, { kind: "more" }>
 
 function SectionRow({ row, onToggle }: { row: Extract<SidebarRow, { kind: "section" }>; onToggle: (group: SectionGroup, open: boolean) => void }) {
   const t = useT();
+  const title =
+    row.group === "older"
+      ? t("sidebar.olderProjects", { n: row.count })
+      : row.group === "archived"
+        ? `${t("sidebar.archived")} (${row.count})`
+        : t("sidebar.missingFolders", { n: row.count });
   return (
     <div className="pt-2">
       <button
@@ -751,7 +869,7 @@ function SectionRow({ row, onToggle }: { row: Extract<SidebarRow, { kind: "secti
         className="flex h-8 w-full cursor-pointer items-center gap-2 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-left text-xs font-medium text-sidebar-muted-foreground outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         <ChevronDownIcon className={cn("size-3 shrink-0 transition-transform", !row.open && "-rotate-90")} />
-        <span className="min-w-0 flex-1 truncate">{row.group === "older" ? t("sidebar.olderProjects", { n: row.count }) : t("sidebar.missingFolders", { n: row.count })}</span>
+        <span className="min-w-0 flex-1 truncate">{title}</span>
       </button>
     </div>
   );
@@ -934,6 +1052,8 @@ export function SidebarContent() {
   const chromeClass = useHeaderChromeClass("sidebar");
   const projects = useStore((s) => s.projects);
   const threads = useStore((s) => s.threads);
+  const unreadCompleted = useStore((s) => s.unreadCompleted);
+  const worktrees = useStore((s) => s.worktrees);
   const filters = useStore((s) => s.filters);
   const settings = useStore((s) => s.settings);
   const dataDir = useStore((s) => s.app?.dataDir);
@@ -965,6 +1085,17 @@ export function SidebarContent() {
     if(projectPath&&ready){actions.toggleProject(projectPath,true);void actions.loadProjectThreads(projectPath);}
   },[projectPath,ready]);
 
+  useEffect(() => {
+    const candidates = projects
+      .filter((project) => project.exists && !project.hidden && !isQuickChatPath(project.path, dataDir))
+      .slice(0, 24);
+    for (const project of candidates) {
+      if (!useStore.getState().worktrees[project.path]) {
+        void actions.refreshWorktrees(project.path);
+      }
+    }
+  }, [projects, dataDir]);
+
   const groups = useMemo(() => {
     const hiddenMembers=new Set<string>();
     const projected={...threads};
@@ -981,20 +1112,47 @@ export function SidebarContent() {
       .sort((a, b) => b.updatedAt - a.updatedAt);
     const disabled = (agentId: string) =>
       hideDisabled && settings?.agents[agentId]?.enabled === false && !filters.agentIds.includes(agentId);
-    const matches = (thread: ThreadSummary) =>
+    const baseMatches = (thread: ThreadSummary) =>
       (scope === "all" || thread.source === "verre") &&
-      (filters.showArchived || !thread.archived) &&
       (filters.agentIds.length === 0 || filters.agentIds.includes(thread.agentId)) &&
       (filters.sources.length === 0 || filters.sources.includes(thread.source)) &&
       (!thread.internal || filters.showInternal || filters.sources.includes("exec")) &&
       (!isCatalogStub(thread) || filters.showInternal) &&
       !disabled(thread.agentId);
+    const matches = (thread: ThreadSummary) => baseMatches(thread) && (filters.showArchived || !thread.archived);
+
+    const knownByKey = new Map(projects.map((project) => [normalize(project.path), project]));
+    const worktreeParent = new Map<string, { mainKey: string; label: string }>();
+    for (const [cwdPath, info] of Object.entries(worktrees)) {
+      if (!info?.isRepo || !info.mainRoot) continue;
+      const mainKey = normalize(info.mainRoot);
+      const mainProj = knownByKey.get(mainKey);
+      if (!mainProj) continue;
+      for (const wt of info.worktrees) {
+        const wtKey = normalize(wt.path);
+        if (wtKey === mainKey) continue;
+        const proj = knownByKey.get(wtKey);
+        if (proj?.pinned || Boolean(proj?.hidden) !== Boolean(mainProj.hidden)) continue;
+        worktreeParent.set(wtKey, { mainKey, label: wt.branch ?? basename(wt.path) });
+      }
+      const selfKey = normalize(cwdPath);
+      const selfProj = knownByKey.get(selfKey);
+      if (selfKey !== mainKey && !worktreeParent.has(selfKey) && !selfProj?.pinned && Boolean(selfProj?.hidden) === Boolean(mainProj.hidden)) {
+        const matched = info.worktrees.find((wt) => normalize(wt.path) === selfKey);
+        worktreeParent.set(selfKey, { mainKey, label: matched?.branch ?? basename(cwdPath) });
+      }
+    }
+
     const loaded = new Map<string, number>();
-    for (const thread of all) loaded.set(normalize(thread.cwd), (loaded.get(normalize(thread.cwd)) ?? 0) + 1);
+    for (const thread of all) {
+      const rawKey = normalize(thread.cwd);
+      loaded.set(rawKey, (loaded.get(rawKey) ?? 0) + 1);
+    }
     const byProject = new Map<string, ThreadSummary[]>();
     for (const thread of all) {
       if (!matches(thread)) continue;
-      const key = normalize(thread.cwd);
+      const rawKey = normalize(thread.cwd);
+      const key = worktreeParent.get(rawKey)?.mainKey ?? rawKey;
       const list = byProject.get(key);
       if (list) list.push(thread);
       else byProject.set(key, [thread]);
@@ -1005,7 +1163,24 @@ export function SidebarContent() {
     const quickKey = (key: string) => !pinnedPaths.has(key) && isQuickChatPath(key, dataDir);
     const visiblePath = (key: string) => filters.showHidden || !hiddenPaths.has(key);
 
-    const attention = all.filter((thread) => isActiveRootThread(thread, filters)).sort(compareActive);
+    const attention = all.filter((thread) => isActiveRootThread(thread, filters, unreadCompleted)).sort(compareActive);
+    const attentionIds = new Set(attention.map((thread) => thread.id));
+    const pinnedThreads = all.filter(
+      (thread) =>
+        thread.pinned &&
+        !thread.archived &&
+        !attentionIds.has(thread.id) &&
+        matches(thread) &&
+        visiblePath(worktreeParent.get(normalize(thread.cwd))?.mainKey ?? normalize(thread.cwd)),
+    );
+    const archivedShelf = filters.showArchived
+      ? []
+      : all.filter(
+          (thread) =>
+            thread.archived &&
+            baseMatches(thread) &&
+            visiblePath(worktreeParent.get(normalize(thread.cwd))?.mainKey ?? normalize(thread.cwd)),
+        );
 
     const quick = [...byProject.entries()]
       .filter(([key]) => quickKey(key) && visiblePath(key))
@@ -1014,13 +1189,15 @@ export function SidebarContent() {
 
     const shown = projects.filter(
       (project) =>
-        (filters.showHidden || !project.hidden) && (!projectPath||project.path===projectPath) &&
+        (filters.showHidden || !project.hidden) &&
+        (!projectPath || project.path === projectPath) &&
+        (!worktreeParent.has(normalize(project.path)) || project.path === projectPath) &&
         !quickKey(normalize(project.path)) &&
         (scope === "all" || project.pinned || project.threadCount === 0 || byProject.has(normalize(project.path))),
     );
     const known = new Set(projects.map((project) => normalize(project.path)));
     const other = [...byProject.entries()]
-      .filter(([key]) => !known.has(key) && !quickKey(key))
+      .filter(([key]) => !known.has(key) && !worktreeParent.has(key) && !quickKey(key))
       .flatMap(([, list]) => list)
       .sort(byPinThenRecent);
 
@@ -1034,7 +1211,8 @@ export function SidebarContent() {
     }
 
     const activeThread = activeId ? (threads[activeId] ?? openSummary) : undefined;
-    const activeKey = activeThread ? normalize(activeThread.cwd) : null;
+    const rawActiveKey = activeThread ? normalize(activeThread.cwd) : null;
+    const activeKey = rawActiveKey ? (worktreeParent.get(rawActiveKey)?.mainKey ?? rawActiveKey) : null;
     const cutoff = activityDays === 0 ? null : minute * 60_000 - activityDays * DAY;
     const workspaces: ProjectEntry[] = [];
     const older: ProjectEntry[] = [];
@@ -1044,7 +1222,7 @@ export function SidebarContent() {
       const list = byProject.get(key) ?? [];
       const newest = list.reduce<number | null>((max, thread) => Math.max(max ?? 0, thread.updatedAt), null);
       const latest = newest ?? (project.threadCount === 0 ? project.lastActivityAt : project.lastRootActivityAt);
-      const busy = list.some(needsThreadAttention);
+      const busy = list.some((thread) => needsThreadAttention(thread) || !!unreadCompleted[thread.id]);
       const containsActive = key === activeKey || list.some((thread) => thread.id === activeId);
       // Folders the user added (no sessions of their own yet) or pinned stay listed even when empty.
       const manual = project.pinned || (project.threadCount === 0 && !scoped);
@@ -1058,8 +1236,8 @@ export function SidebarContent() {
     workspaces.sort((a, b) => Number(b.project.pinned) - Number(a.project.pinned) || b.latest - a.latest);
     older.sort((a, b) => b.latest - a.latest);
     missing.sort((a, b) => b.latest - a.latest);
-    return { workspaces, older, missing, other, quick, attention, suffixes, loaded };
-  }, [threads, handoffGroups, projects, filters, settings, dataDir, hideDisabled, activityDays, minute, activeId, openSummary, scope, scoped,projectPath]);
+    return { workspaces, older, missing, other, quick, attention, pinnedThreads, archivedShelf, worktreeParent, suffixes, loaded };
+  }, [threads, handoffGroups, projects, worktrees, unreadCompleted, filters, settings, dataDir, hideDisabled, activityDays, minute, activeId, openSummary, scope, scoped, projectPath]);
 
   const projectExpanded = useStore((s) => s.projectExpanded);
   const projectCursors = useStore((s) => s.projectCursors);
@@ -1120,6 +1298,13 @@ export function SidebarContent() {
       }
     }
 
+    if (groups.pinnedThreads.length > 0) {
+      out.push({ kind: "heading", key: "h:pinned", heading: "pinned", count: groups.pinnedThreads.length });
+      for (const thread of groups.pinnedThreads) {
+        pushThread(thread, "pin", isQuickChatPath(thread.cwd, dataDir) ? t("sidebar.quickChats") : basename(thread.cwd) || undefined);
+      }
+    }
+
     const quickSection = () => {
       const quick = groups.quick;
       if (quick.length === 0) return;
@@ -1152,10 +1337,19 @@ export function SidebarContent() {
           ? "bg-warning"
           : list.some(hasUnseenFailure)
             ? "bg-destructive"
-            : list.some((thread) => thread.status === "running")
+            : list.some((thread) => thread.status === "running" || !!unreadCompleted[thread.id])
               ? "bg-info"
               : null;
-      out.push({ kind: "project", key: `p:${project.path}`, project, suffix, count: list.length, collapsed, attention });
+      const archivable = list.filter(
+        (thread) =>
+          normalize(thread.cwd) === entry.key &&
+          !thread.live &&
+          (thread.status === "idle" || thread.status === "error") &&
+          !thread.archived &&
+          !thread.pinned &&
+          !thread.internal,
+      ).length;
+      out.push({ kind: "project", key: `p:${project.path}`, project, suffix, count: list.length, archivable, collapsed, attention });
       if (collapsed) return;
       const automated = filters.showInternal ? list.filter((thread) => thread.internal) : [];
       const normal = automated.length > 0 ? list.filter((thread) => !thread.internal) : list;
@@ -1167,7 +1361,10 @@ export function SidebarContent() {
       const expanded = !!expandedMore[project.path];
       const activeIndex = normal.findIndex((thread) => thread.id === activeId || thread.id === activeThread?.parent?.threadId);
       const limit = expanded ? normal.length : Math.max(PAGE, activeIndex + 1);
-      for (const thread of normal.slice(0, limit)) pushThread(thread, "t");
+      for (const thread of normal.slice(0, limit)) {
+        const wtInfo = groups.worktreeParent.get(normalize(thread.cwd));
+        pushThread(thread, "t", wtInfo?.label);
+      }
       const hidden = normal.length - Math.min(limit, normal.length);
       if (hidden > 0 || remote > 0 || expanded) out.push({ kind: "more", key: `m:${project.path}`, path: project.path, hidden, remote, expanded });
       if (automated.length > 0) {
@@ -1234,10 +1431,24 @@ export function SidebarContent() {
       projectsSection();
       quickSection();
     }
-    if (threadsCursor&&!projectPath) out.push({ kind: "loadall", key: "loadall" });
+    if (groups.archivedShelf.length > 0) {
+      const open = groupsOpen.archived ?? groups.archivedShelf.some((thread) => thread.id === activeId);
+      out.push({ kind: "section", key: "section:archived", group: "archived", count: groups.archivedShelf.length, open });
+      if (open) {
+        const expanded = !!expandedMore["\u0000archived"];
+        const limit = expanded ? groups.archivedShelf.length : Math.max(PAGE * 2, groups.archivedShelf.findIndex((th) => th.id === activeId) + 1);
+        for (const thread of groups.archivedShelf.slice(0, limit)) {
+          pushThread(thread, "arch", isQuickChatPath(thread.cwd, dataDir) ? t("sidebar.quickChats") : basename(thread.cwd) || undefined);
+        }
+        const hidden = groups.archivedShelf.length - Math.min(limit, groups.archivedShelf.length);
+        if (hidden > 0 || expanded) out.push({ kind: "more", key: "m:archived", path: "\u0000archived", hidden, remote: 0, expanded, flat: true });
+      }
+    }
+    if (threadsCursor && !projectPath) out.push({ kind: "loadall", key: "loadall" });
     return out;
   }, [
     groups,
+    unreadCompleted,
     projectExpanded,
     expandedMore,
     groupsOpen,
@@ -1270,20 +1481,34 @@ export function SidebarContent() {
           </Tip>
         </div>
         <div className="flex shrink-0 flex-col gap-1 px-2 pb-2">
-          <SidebarAction
-            icon={SquarePenIcon}
-            label={t("sidebar.newThread")}
-            active={route.view === "new"}
-            onClick={() => actions.navigate({ view: "new", projectPath, agentId: null })}
-          />
-          <div className="flex items-center gap-0.5">
-            <div className="min-w-0 flex-1"><SidebarAction
-              icon={SearchIcon}
-              label={t("sidebar.search")}
-              onClick={() => useStore.setState({ paletteOpen: true })}
-              trailing={<Kbd className="pointer-coarse:hidden">{isMac ? "⌘K" : "Ctrl K"}</Kbd>}
-            /></div>
-            <ProjectFilter selected={projectPath} onSelect={setSidebarProject}/>
+          <div className="flex items-center gap-1 pointer-coarse:gap-1.5">
+            <Tip label={`${t("sidebar.search")} · ${isMac ? "⌘K" : "Ctrl K"}`} side="bottom">
+              <button
+                type="button"
+                aria-keyshortcuts={isMac ? "Meta+K" : "Control+K"}
+                onClick={() => useStore.setState({ paletteOpen: true })}
+                className={cn(
+                  rowBase,
+                  "h-8 min-w-0 flex-1 gap-2 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-sm text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground active:bg-sidebar-row-active",
+                )}
+              >
+                <SearchIcon className="size-4 shrink-0 text-sidebar-muted-foreground transition-colors group-hover/sidebar-row:text-sidebar-foreground" />
+                <span className="min-w-0 flex-1 truncate font-medium">{t("sidebar.search")}</span>
+              </button>
+            </Tip>
+            <ProjectFilter selected={projectPath} onSelect={setSidebarProject} />
+            <Tip label={t("sidebar.newThread")} side="bottom">
+              <Button
+                size="icon-sm"
+                variant="ghost-muted"
+                aria-label={t("sidebar.newThread")}
+                aria-current={route.view === "new" && route.projectPath === projectPath ? "page" : undefined}
+                onClick={() => actions.navigate({ view: "new", projectPath, agentId: null })}
+                className="size-7 shrink-0 text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground active:bg-sidebar-row-active pointer-coarse:after:min-w-9"
+              >
+                <SquarePenIcon />
+              </Button>
+            </Tip>
           </div>
           {scope === "verre" ? (
             <div className="mt-1 flex items-center px-1">
