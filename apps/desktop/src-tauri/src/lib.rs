@@ -6,7 +6,8 @@ use std::ffi::OsStr;
 #[cfg(not(target_os = "macos"))]
 use std::path::PathBuf;
 #[cfg(target_os = "windows")]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -30,6 +31,7 @@ use crate::core::{CoreHandle, ShutdownHandle};
 const MAIN_WINDOW: &str = "main";
 
 pub(crate) struct CoreShutdown(pub(crate) Mutex<Option<ShutdownHandle>>);
+struct BadgeState(AtomicU32);
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -69,6 +71,7 @@ pub fn run() -> Result<()> {
                         )));
                     }
                     app.manage(CoreShutdown(Mutex::new(handle.shutdown.take())));
+                    app.manage(BadgeState(AtomicU32::new(0)));
                     let language_rx = handle.language_rx.clone();
                     let initial_lang = language_rx.as_ref().and_then(|rx| rx.borrow().clone());
                     let lang = resolve_desktop_lang(initial_lang.as_deref());
@@ -259,10 +262,14 @@ fn core_window(
         });
     }
     if let Some(mut badge) = handle.badge_rx {
+        let app_for_badge = app.clone();
         let window = window.clone();
         tauri::async_runtime::spawn(async move {
             while badge.changed().await.is_ok() {
                 let count = *badge.borrow_and_update();
+                if let Some(state) = app_for_badge.try_state::<BadgeState>() {
+                    state.0.store(count, Ordering::Relaxed);
+                }
                 update_window_badge(&window, count);
             }
         });
@@ -745,6 +752,9 @@ fn show_main_window(app: &AppHandle) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+        if let Some(badge) = app.try_state::<BadgeState>() {
+            update_window_badge(&window, badge.0.load(Ordering::Relaxed));
+        }
     }
 }
 

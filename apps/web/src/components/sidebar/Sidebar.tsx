@@ -124,7 +124,7 @@ function StatusLabel({ thread, iconOnly }: { thread: ThreadSummary; iconOnly?: b
   );
 }
 
-const ROW_HEIGHT = { project: 40, thread: 37, more: 29, empty: 29, loadall: 37, section: 40, heading: 32, subgroup: 30 } as const;
+const ROW_HEIGHT = { project: 34, thread: 31, more: 29, empty: 29, loadall: 37, section: 40, heading: 32, subgroup: 30 } as const;
 
 type Heading = "active" | "quick" | "projects";
 
@@ -308,7 +308,7 @@ const ThreadRow = memo(function ThreadRow({
         title={context ? `${thread.title} · ${thread.cwd ?? context}` : thread.title}
         className={cn(
           rowBase,
-          parentId ? "h-9 ps-4 pe-2.5" : "h-9 px-2.5",
+          parentId ? "h-[30px] ps-4 pe-2.5" : "h-[30px] px-(--sidebar-row-content-inset)",
           active
             ? "bg-sidebar-row-active text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
             : "text-sidebar-foreground hover:bg-sidebar-row-hover data-popup-open:bg-sidebar-row-hover",
@@ -317,7 +317,8 @@ const ThreadRow = memo(function ThreadRow({
         {parentId ? <CornerDownRightIcon className="size-3 shrink-0 text-sidebar-muted-foreground/60" /> : null}
         <span
           className={cn(
-            "flex shrink-0 items-center transition-[opacity,filter]",
+            "flex shrink-0 items-center justify-center transition-[opacity,filter]",
+            !parentId && "w-[22px]",
             !active && !busy && !unread && "opacity-40 grayscale group-focus-within/sidebar-row:opacity-100 group-focus-within/sidebar-row:grayscale-0 group-hover/sidebar-row:opacity-100 group-hover/sidebar-row:grayscale-0",
           )}
         >
@@ -459,7 +460,7 @@ const ProjectHeader = memo(function ProjectHeader({ row }: { row: Extract<Sideba
         else toast.error(errorMessage(error));
       });
   return (
-    <div className="group/project-folder relative pt-2">
+    <div className="group/project-folder relative pt-0.5">
       <ContextMenu disabled={!real} content={() => <ProjectMenuItems project={project} onArchive={() => setArchiveOpen(true)} onRemove={() => void remove()} onIcon={()=>setIconOpen(true)} />}>
         <button
           type="button"
@@ -469,8 +470,8 @@ const ProjectHeader = memo(function ProjectHeader({ row }: { row: Extract<Sideba
           title={project.path || undefined}
           className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-popup-open:bg-sidebar-row-hover"
         >
-          <ProjectIcon path={project.path}/>
-          <span className={cn("min-w-0 flex-1 truncate text-sm font-medium text-sidebar-foreground/90", (!project.exists || project.hidden) && "text-sidebar-muted-foreground")}>
+          <ProjectIcon path={project.path} className="size-[22px] rounded-[4px]" />
+          <span className={cn("min-w-0 flex-1 truncate text-sm font-semibold", !project.exists || project.hidden ? "text-sidebar-muted-foreground" : "text-sidebar-foreground")}>
             {project.name}
             {suffix ? <span className="ms-1.5 font-normal text-xs text-sidebar-muted-foreground">{suffix}</span> : null}
           </span>
@@ -483,7 +484,7 @@ const ProjectHeader = memo(function ProjectHeader({ row }: { row: Extract<Sideba
         </button>
       </ContextMenu>
       {real ? (
-        <span className="absolute top-3 right-6 flex items-center gap-0.5 opacity-0 focus-within:opacity-100 group-hover/project-folder:opacity-100 pointer-coarse:opacity-100">
+        <span className="absolute top-1.5 right-6 flex items-center gap-0.5 opacity-0 focus-within:opacity-100 group-hover/project-folder:opacity-100 pointer-coarse:opacity-100">
           <Menu>
             <MenuTrigger render={<Button size="icon-xs" variant="ghost-muted" aria-label={t("thread.more")} />}>
               <MoreHorizontalIcon />
@@ -688,7 +689,7 @@ function VirtualRows({
               ) : row.kind === "loadall" ? (
                 <LoadAllRow />
               ) : (
-                <div className={cn("flex h-full items-center text-xs text-sidebar-muted-foreground", row.nested ? "ps-10" : "ps-9")}>{row.text}</div>
+                <div className={cn("flex h-full items-center text-xs text-sidebar-muted-foreground", row.nested ? "ps-11" : "ps-[42px]")}>{row.text}</div>
               )}
             </div>
           ))}
@@ -727,7 +728,7 @@ function MoreRow({ row, onToggle }: { row: Extract<SidebarRow, { kind: "more" }>
       }}
       className={cn(
         "h-7 w-full rounded-md text-left text-xs text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
-        row.flat ? "ps-3" : "ps-9",
+        row.flat ? "ps-3" : "ps-[42px]",
       )}
     >
       {!row.expanded && row.hidden > 0
@@ -908,7 +909,7 @@ function ProjectFilter({selected,onSelect}:{selected:string|null;onSelect:(v:str
   return <Popover open={open} onOpenChange={v=>{setOpen(v);if(v)setQuery("");}}>
     <PopoverTrigger aria-label={t("project.filter")} title={current?.name??t("project.all")} data-project-filter
       className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-transparent transition-colors hover:bg-sidebar-row-hover data-popup-open:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
-      {current?<ProjectIcon path={current.path}/>:<FolderIcon className="size-4 text-sidebar-muted-foreground"/>}
+      {current?<ProjectIcon path={current.path} className="size-5 rounded-[4px]"/>:<FolderIcon className="size-4 text-sidebar-muted-foreground"/>}
     </PopoverTrigger>
     <PopoverPopup align="start" className="w-[min(19rem,calc(100vw-1rem))]" initialFocus={input}>
       <div className="flex items-center gap-2 border-b px-2"><SearchIcon className="size-4 text-muted-foreground"/>
@@ -916,7 +917,7 @@ function ProjectFilter({selected,onSelect}:{selected:string|null;onSelect:(v:str
       <div className="max-h-[min(24rem,60vh)] overflow-y-auto p-1">
         <button type="button" data-project-filter-all onClick={()=>choose(null)} className="flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-sm hover:bg-accent"><FolderIcon className="size-4 text-muted-foreground"/><span className="flex-1">{t("project.all")}</span>{!selected?<CheckIcon className="size-4"/>:null}</button>
         <div className="my-1 border-t"/>
-        {filtered.map(p=><button type="button" key={p.path} data-project-filter-path={p.path} title={p.path} onClick={()=>choose(p.path)} className="flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-sm hover:bg-accent"><ProjectIcon path={p.path}/><span className="min-w-0 flex-1 truncate">{p.name}</span>{selected===p.path?<CheckIcon className="size-4"/>:null}</button>)}
+        {filtered.map(p=><button type="button" key={p.path} data-project-filter-path={p.path} title={p.path} onClick={()=>choose(p.path)} className="flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-sm hover:bg-accent"><ProjectIcon path={p.path} className="size-5 rounded-[4px]"/><span className="min-w-0 flex-1 truncate">{p.name}</span>{selected===p.path?<CheckIcon className="size-4"/>:null}</button>)}
       </div>
       <div className="flex items-center gap-2 border-t px-2 py-1 text-xs text-muted-foreground"><AddProjectButton/>{t("sidebar.addProject")}</div>
     </PopoverPopup>

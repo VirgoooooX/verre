@@ -5,7 +5,7 @@ import type { AgentInfo, ConfigOption, SlashCommand, WorktreeInfo, WorktreesResu
 import { useT } from "~/i18n";
 import { basename, tildePath } from "~/lib/format";
 import { cn } from "~/lib/utils";
-import { getPrefs, rememberAgentOption, resolveSavedAgentOptions, savePrefs, usePrefs } from "~/state/prefs";
+import { getPrefs, savePrefs, usePrefs } from "~/state/prefs";
 import { actions, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
@@ -16,7 +16,6 @@ import { isQuickChatPath, isScratchOrTempPath } from "../sidebar/Sidebar";
 import { Menu, MenuGroupLabel, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "../ui/overlay";
 import { useHeaderChromeClass, useWindowDragProps } from "../WindowChrome";
 import { Composer } from "./Composer";
-import { HeaderUsage } from "./HeaderUsage";
 import { ProjectPicker } from "./ProjectPicker";
 import { composerControlClass } from "./OptionPicker";
 
@@ -46,9 +45,8 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
   const [needsSession, setNeedsSession] = useState(false);
   const [loadingOptions, setLoadingOptions] = useState(false);
   const [optionsReadyFor, setOptionsReadyFor] = useState<string | null>(null);
-  const [defaultModelAcceptedFor, setDefaultModelAcceptedFor] = useState<string | null>(null);
+  const [configured, setConfigured] = useState<Record<string, string>>({});
   const [browsing, setBrowsing] = useState(false);
-  const bypassMemoryScope = usePrefs((s) => s.bypassMemoryScope);
   const reqSeqRef = useRef(0);
 
   useEffect(() => {
@@ -88,203 +86,81 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
     if (worktreeCwd) void actions.refreshWorktrees(worktreeCwd);
   }, [worktreeCwd]);
 
-  const hydrateLoadedOptions = (
-    targetAgentId: string,
-    targetCwd: string | null,
-    targetRealCwd: string | null,
-    result: { options: ConfigOption[]; commands: SlashCommand[]; needsSession?: boolean },
-    seq: number,
-    prepareModel = false,
-  ) => {
-    setBaseOptions(result.options);
-    const baseDefaults = Object.fromEntries(result.options.map((option) => [option.id, option.currentValue]));
-    setDefaults(baseDefaults);
-    setCommands(result.commands);
-    setNeedsSession(!!result.needsSession);
-    const saved = resolveSavedAgentOptions(targetAgentId, targetRealCwd, result.options, bypassMemoryScope);
-    setOverrides(saved);
-
-    const modelOption = result.options.find((option) => option.category === "model");
-    const savedModel = modelOption ? saved[modelOption.id] : undefined;
-    if (!modelOption || !savedModel || savedModel === modelOption.currentValue) return;
-
-    return client()
-      .request("agents.options", {
-        agentId: targetAgentId,
-        ...(targetCwd ? { cwd: targetCwd } : {}),
-        selected: { [modelOption.id]: savedModel },
-        ...(prepareModel ? { prepare: true } : {}),
-      })
-      .then((modelResult) => {
-        if (reqSeqRef.current !== seq) return;
-        if (modelResult.needsSession) {
-          setNeedsSession(true);
-          setBaseOptions((current) => {
-            const options = new Map(current.filter((option) => option.category !== "thought_level").map((option) => [option.id, option]));
-            for (const option of modelResult.options) {
-              if (option.category !== "model") options.set(option.id, option);
-            }
-            return [...options.values()];
-          });
-          return;
-        }
-        const selectedModel = modelResult.options.find((option) => option.category === "model");
-        if (selectedModel?.currentValue !== savedModel) {
-          setBaseOptions(modelResult.options);
-          setDefaults(Object.fromEntries(modelResult.options.map((option) => [option.id, option.currentValue])));
-          const available = resolveSavedAgentOptions(targetAgentId, targetRealCwd, modelResult.options, bypassMemoryScope);
-          if (selectedModel) delete available[selectedModel.id];
-          for (const option of modelResult.options) {
-            if (option.category === "thought_level") delete available[option.id];
-          }
-          setOverrides(available);
-          return;
-        }
-        setBaseOptions(modelResult.options);
-        setDefaults((current) => {
-          const nextDefaults = { ...current };
-          for (const option of modelResult.options) {
-            if (option.category !== "model") nextDefaults[option.id] = option.currentValue;
-          }
-          return nextDefaults;
-        });
-        const mergedSaved = resolveSavedAgentOptions(targetAgentId, targetRealCwd, modelResult.options, bypassMemoryScope);
-        setOverrides((current) => {
-          const updated = { ...current };
-          for (const option of modelResult.options.filter((option) => option.category === "thought_level")) {
-            delete updated[option.id];
-            const value = mergedSaved[option.id];
-            if (value) updated[option.id] = value;
-          }
-          return updated;
-        });
-      })
-      .catch((error) => {
-        if (reqSeqRef.current !== seq) return;
-        setNeedsSession(true);
-        if (prepareModel) toast.error(errorMessage(error));
-      });
-  };
-
-  useEffect(() => {
-    const seq = ++reqSeqRef.current;
+  const loadOptions = async (prepare = false, choices: Record<string, string> = {}) => {
     if (!agent || agent.auth.state === "required") {
       setBaseOptions([]);
       setDefaults({});
       setCommands([]);
-      setOverrides({});
+      setConfigured({});
       setNeedsSession(false);
       return;
     }
+    const seq = ++reqSeqRef.current;
+    const context = { agentId: agent.id, ...(effectiveCwd ? { cwd: effectiveCwd } : {}) };
     setLoadingOptions(true);
+    try {
+      const selected = Object.keys(choices).length ? choices : undefined;
+      let result = await client().request("agents.options", { ...context, prepare, selected });
+      if (reqSeqRef.current !== seq) return;
+      const defaults = Object.fromEntries(result.options.map((option) => [option.id, option.currentValue]));
+      const model = result.options.find((option) => option.category === "model");
+      if (selected && model && selected[model.id] && selected[model.id] !== model.currentValue) {
+        throw new Error(t("composer.modelUnavailable"));
+      }
+      const configuredModel = model ? result.defaults?.[model.id] : undefined;
+      if (!selected && model && configuredModel !== model.currentValue && model.choices.some((choice) => choice.value === configuredModel)) {
+        result = await client().request("agents.options", {
+          ...context, prepare, selected: { [model.id]: configuredModel! },
+        });
+        if (reqSeqRef.current !== seq) return;
+      }
+      setBaseOptions(result.options);
+      setDefaults({ ...defaults, ...result.defaults });
+      setCommands(result.commands);
+      setConfigured(result.defaults ?? {});
+      setNeedsSession(!!result.needsSession);
+      setOverrides(choices);
+    } catch (error) {
+      if (reqSeqRef.current === seq) {
+        setNeedsSession(true);
+        if (prepare) toast.error(errorMessage(error));
+      }
+    } finally {
+      if (reqSeqRef.current === seq) {
+        setOptionsReadyFor(optionContext);
+        setLoadingOptions(false);
+      }
+    }
+  };
+
+  useEffect(() => {
     setBaseOptions([]);
     setDefaults({});
     setCommands([]);
-    setNeedsSession(false);
+    setConfigured({});
     setOverrides({});
-    client()
-      .request("agents.options", { agentId: agent.id, ...(effectiveCwd ? { cwd: effectiveCwd } : {}) })
-      .then((result) => {
-        if (reqSeqRef.current !== seq) return;
-        return hydrateLoadedOptions(agent.id, effectiveCwd, realProjectCwd, result, seq);
-      })
-      .catch(() => {
-        if (reqSeqRef.current === seq) setNeedsSession(true);
-      })
-      .finally(() => {
-        if (reqSeqRef.current === seq) {
-          setOptionsReadyFor(optionContext);
-          setLoadingOptions(false);
-        }
-      });
-  }, [agent?.id, agent?.auth.state, agent?.version, effectiveCwd, realProjectCwd, bypassMemoryScope]);
+    setOptionsReadyFor(null);
+    void loadOptions();
+    return () => { reqSeqRef.current++; };
+  }, [optionContext, agent?.auth.state, settings?.agentDefaults, settings?.projectPermissions]);
 
-  const options = useMemo(
-    () =>
-      baseOptions.map((option) => {
-        const value = overrides[option.id];
-        return value && option.choices.some((choice) => choice.value === value) ? { ...option, currentValue: value } : option;
-      }),
-    [baseOptions, overrides],
-  );
-  const model = options.find((option) => option.category === "model");
-  const modelMemory = agent && getPrefs().agentOptions?.[agent.id];
-  const savedModel = modelMemory && (modelMemory.model ?? modelMemory.options?.[model?.id ?? "model"]);
-  const missingModel = !!savedModel && model?.currentValue !== savedModel && defaultModelAcceptedFor !== optionContext;
+  const options = useMemo(() => baseOptions.map((option) => {
+    const value = overrides[option.id] ?? configured[option.id];
+    return value && option.choices.some((choice) => choice.value === value) ? { ...option, currentValue: value } : option;
+  }), [baseOptions, configured, overrides]);
 
-  const prepareOptions = () => {
-    if (!agent) return;
-    const seq = ++reqSeqRef.current;
-    setLoadingOptions(true);
-    client()
-      .request("agents.options", { agentId: agent.id, ...(effectiveCwd ? { cwd: effectiveCwd } : {}), prepare: true })
-      .then((result) => {
-        if (reqSeqRef.current !== seq) return;
-        return hydrateLoadedOptions(agent.id, effectiveCwd, realProjectCwd, result, seq, true);
-      })
-      .catch((error) => toast.error(errorMessage(error)))
-      .finally(() => {
-        if (reqSeqRef.current === seq) setLoadingOptions(false);
-      });
-  };
-
-  const changeOption = (optionId: string, value: string) => {
-    const changed = baseOptions.find((option) => option.id === optionId);
-    if (!agent || !changed) return;
-    if (changed.category !== "model") {
-      setOverrides((current) => ({ ...current, [optionId]: value }));
-      rememberAgentOption(agent.id, realProjectCwd, changed, value, defaults[optionId], model?.currentValue, bypassMemoryScope);
+  const changeOption = (id: string, value: string) => {
+    const option = baseOptions.find((choice) => choice.id === id);
+    if (!option) return;
+    if (option.category !== "model") {
+      setOverrides((current) => ({ ...current, [id]: value }));
       return;
     }
-    const seq = ++reqSeqRef.current;
-    setLoadingOptions(true);
-    client()
-      .request("agents.options", {
-        agentId: agent.id,
-        ...(effectiveCwd ? { cwd: effectiveCwd } : {}),
-        selected: { [optionId]: value },
-        prepare: true,
-      })
-      .then((result) => {
-        if (reqSeqRef.current !== seq) return;
-        const applied = result.options.find((option) => option.id === optionId);
-        if (result.needsSession || applied?.currentValue !== value) throw new Error(t("composer.modelUnavailable"));
-        setDefaultModelAcceptedFor(null);
-        rememberAgentOption(agent.id, realProjectCwd, changed, value, defaults[optionId], value, bypassMemoryScope);
-        setBaseOptions(result.options);
-        setCommands(result.commands);
-        setNeedsSession(false);
-        setDefaults((current) => {
-          const nextDefaults = { ...current };
-          for (const option of result.options) {
-            if (option.category !== "model" || !(option.id in nextDefaults)) nextDefaults[option.id] = option.currentValue;
-          }
-          return nextDefaults;
-        });
-        const rememberedForModel = resolveSavedAgentOptions(agent.id, realProjectCwd, result.options, bypassMemoryScope);
-        setOverrides((current) => {
-          const kept: Record<string, string> = {};
-          for (const [id, chosen] of Object.entries(current)) {
-            const option = result.options.find((o) => o.id === id);
-            if (option?.choices.some((choice) => choice.value === chosen)) kept[id] = chosen;
-          }
-          for (const option of result.options) {
-            if (option.category === "thought_level") {
-              const savedLevel = rememberedForModel[option.id];
-              if (savedLevel) kept[option.id] = savedLevel;
-              else delete kept[option.id];
-            }
-          }
-          kept[optionId] = value;
-          return kept;
-        });
-      })
-      .catch((error) => {
-        if (reqSeqRef.current === seq) toast.error(errorMessage(error));
-      })
-      .finally(() => {
-        if (reqSeqRef.current === seq) setLoadingOptions(false);
-      });
+    const choices = { ...overrides, [id]: value };
+    for (const option of baseOptions) {
+      if (option.category === "thought_level") delete choices[option.id];
+    }
+    void loadOptions(true, choices);
   };
 
   const chooseProject = async (path: string) => {
@@ -302,7 +178,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
   const sendBlocked = needsSignIn ? t("composer.needsSignIn")
     : unknownFolder ? t("remote.knownProject")
       : loadingOptions || optionsReadyFor !== optionContext ? t("common.loading")
-        : missingModel ? t("composer.modelUnavailable") : null;
+        : null;
   const agentName = agent?.name ?? "";
   const drag = useWindowDragProps();
   const chromeClass = useHeaderChromeClass("main-full");
@@ -318,7 +194,6 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
           <ProjectPicker projects={visibleProjects} value={effectiveCwd} home={home} onChange={setCwd} onAddFolder={()=>setBrowsing(true)}/>
           {effectiveCwd && worktrees?.isRepo && worktrees.worktrees.length>1?<WorktreePicker result={worktrees} cwd={effectiveCwd} home={home} onChange={setCwd}/>:null}
         </div>
-        <HeaderUsage agent={agent}/>
       </header>
       <div className="flex min-h-0 flex-1 flex-col justify-center overflow-y-auto px-(--workspace-gutter) pb-[calc(1rem+env(safe-area-inset-bottom))] max-sm:justify-end">
         <div className="mx-auto mb-6 w-full max-w-(--chat-content-max-width) text-center max-sm:mb-4 max-sm:text-left">
@@ -335,14 +210,14 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
           options={options}
           defaultOptions={defaults}
           commands={commands}
-          onDiscoverCommands={()=>{if(!loadingOptions)prepareOptions();}}
+          onDiscoverCommands={() => { if (!loadingOptions) void loadOptions(true, overrides); }}
           onOptionChange={changeOption}
           onSubmit={async (content) => {
             if (!agent) return;
             const changed: Record<string, string> = {};
             for (const [id, value] of Object.entries(overrides)) {
               const option = options.find((o) => o.id === id);
-              if (option?.currentValue === value && value !== defaults[id]) changed[id] = value;
+              if (option?.currentValue === value) changed[id] = value;
             }
             savePrefs({ lastAgent: agent.id, ...(realProjectCwd ? { lastProject: realProjectCwd } : {}) });
             await actions.start(agent.id, effectiveCwd ?? "", content, changed);
@@ -358,21 +233,11 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
               {needsSession && !loadingOptions && agent ? (
                 <button
                   type="button"
-                  onClick={prepareOptions}
+                  onClick={() => void loadOptions(true, overrides)}
                   className={composerControlClass}
                 >
                   <SlidersHorizontalIcon />
                   <span>{t("composer.loadOptions")}</span>
-                </button>
-              ) : null}
-              {missingModel && !loadingOptions && !needsSignIn ? (
-                <button
-                  type="button"
-                  title={t("composer.modelUnavailable")}
-                  onClick={() => setDefaultModelAcceptedFor(optionContext)}
-                  className={composerControlClass}
-                >
-                  {t("composer.useDefaultModel")}
                 </button>
               ) : null}
             </>

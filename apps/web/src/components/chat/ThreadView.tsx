@@ -31,7 +31,6 @@ import { cn, copyText, isMac } from "~/lib/utils";
 import { type OpenThread, actions, useIsLocalDesktop, useStore } from "~/state/store";
 
 import { toast, errorMessage } from "~/state/toast";
-import { rememberAgentOption, resolveSavedAgentOptions,usePrefs } from "~/state/prefs";
 import { AgentIcon } from "../AgentIcon";
 import { useEditedFiles } from "../drawer/ChangesPanel";
 import { RightDrawer } from "../RightDrawer";
@@ -43,7 +42,6 @@ import { Badge, Spinner } from "../ui/primitives";
 import { useHeaderChromeClass, useWindowDragProps } from "../WindowChrome";
 import { RpcFailure } from "~/api/protocol";
 import { Composer } from "./Composer";
-import { HeaderUsage } from "./HeaderUsage";
 import { ProjectIcon } from "../ProjectIcon";
 import { RequestItem } from "./Items";
 import { SignInCard } from "./NewThread";
@@ -108,7 +106,7 @@ export function ThreadView({ threadId }: { threadId: string }) {
   return (
     <div className="flex min-h-0 min-w-0 flex-1">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {summary ? <ThreadHeader thread={activeThread ?? thread} threadId={threadId} activeId={activeId} selectedAgentId={choice} /> : <BareHeader />}
+        {summary ? <ThreadHeader thread={activeThread ?? thread} threadId={threadId} activeId={activeId} /> : <BareHeader />}
         {failure && !thread ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 px-(--workspace-gutter) text-sm text-muted-foreground">
             {needsAuth(failure) && agent ? (
@@ -341,12 +339,11 @@ function OpenMenu({ cwd }: { cwd: string }) {
   );
 }
 
-function ThreadHeader({ thread, threadId, activeId,selectedAgentId }: { thread: OpenThread | undefined; threadId: string; activeId:string; selectedAgentId:string|null }) {
+function ThreadHeader({ thread, threadId, activeId }: { thread: OpenThread | undefined; threadId: string; activeId: string }) {
   const t = useT();
   const summary = useStore((s) => s.threads[threadId] ?? s.open[threadId]?.summary)!;
   const active=useStore(s=>s.threads[activeId]??s.open[activeId]?.summary)??summary;
   const agent = useStore((s) => s.agents.find((a) => a.id === active.agentId));
-  const usageAgent=useStore(s=>s.agents.find(a=>a.id===(selectedAgentId??active.agentId)));
   const home = useStore((s) => s.app?.homeDir);
   const dataDir = useStore((s) => s.app?.dataDir);
   const parent = useStore((s) => (summary.parent ? s.threads[summary.parent.threadId] : undefined));
@@ -447,7 +444,6 @@ function ThreadHeader({ thread, threadId, activeId,selectedAgentId }: { thread: 
           </Tip>
         ) : null}
         {summary.archived ? <Badge variant="secondary">{t("sidebar.archived")}</Badge> : null}
-        <HeaderUsage agent={usageAgent} usage={(!selectedAgentId||selectedAgentId===active.agentId)&&active.resumable&&thread?.summary.id===activeId?thread.usage:null}/>
         <SubSessionsPill summary={summary} />
         <ChangesPill threadId={threadId} cwd={cwd} />
         {local && cwd ? <OpenMenu cwd={cwd} /> : null}
@@ -542,10 +538,10 @@ function ThreadComposer({ root, activeThread, group, onGroup, choice, setChoice 
   const switching = replacingReadonly || agentId !== (active?.agentId ?? summary.agentId);
   const [loaded, setLoaded] = useState<ConfigOption[]>([]);
   const [catalogFor,setCatalogFor]=useState<string|null>(null);
-  const bypassMemoryScope=usePrefs(s=>s.bypassMemoryScope);
   const savedPending=useRef<Record<string,Record<string,string>>>({});
   const [loadedCommands, setLoadedCommands] = useState<SlashCommand[]>([]);
   const [overrides, setOverrides] = useState<Record<string,string>>({});
+  const [configured, setConfigured] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [optionError, setOptionError] = useState("");
   const [optionAttempt, setOptionAttempt] = useState(0);
@@ -564,21 +560,24 @@ function ThreadComposer({ root, activeThread, group, onGroup, choice, setChoice 
     const seq = ++requestSeq.current;
     const explicit=optionAttempt!==lastOptionAttempt.current;
     lastOptionAttempt.current=optionAttempt;
-    setOverrides(savedPending.current[agentId]??{}); setLoaded([]); setLoadedCommands([]); setOptionError(""); setLoading(false); setSignIn(false);
+    const pending = savedPending.current[agentId] ?? {};
+    setOverrides(pending); setConfigured({}); setLoaded([]); setLoadedCommands([]); setOptionError(""); setLoading(false); setSignIn(false);
     if (!agent || agent.auth.state === "required" || !summary.cwd) {setCatalogFor(agentId);return;}
     // Existing session commands arrive through native event updates. Discover missing catalogs.
     if (!switching && !explicit && activeThread?.commands.length && activeThread?.options.length) {setCatalogFor(agentId);return;}
     setLoading(true);
-    client().request("agents.options", { agentId, cwd: summary.cwd, prepare: agentId==="antigravity" ? explicit : switching || explicit })
-      .then((result) => {
+    const context = { agentId, cwd: summary.cwd, prepare: agentId === "antigravity" ? explicit : switching || explicit };
+    client().request("agents.options", context)
+      .then(async (result) => {
         if (requestSeq.current !== seq) return;
-        setLoaded(result.options); setLoadedCommands(result.commands);
-        if(switching&&!targetId&&!savedPending.current[agentId]){
-          // Restore harmless remembered choices only. Never silently escalate permissions.
-          const saved=resolveSavedAgentOptions(agentId,summary.cwd,result.options,bypassMemoryScope);
-          const safe=Object.fromEntries(Object.entries(saved).filter(([id,value])=>result.options.some(o=>o.id===id&&o.category!=="model"&&o.category!=="thought_level"&&o.category!=="mode"&&o.choices.some(c=>c.value===value&&!c.danger))));
-          setOverrides(safe);
+        const model = result.options.find((option) => option.category === "model");
+        const value = model && (pending[model.id] ?? (!targetId ? result.defaults?.[model.id] : undefined));
+        if (switching && model && value && value !== model.currentValue && model.choices.some((choice) => choice.value === value)) {
+          result = await client().request("agents.options", { ...context, selected: { [model.id]: value } });
+          if (requestSeq.current !== seq) return;
         }
+        setLoaded(result.options); setLoadedCommands(result.commands);
+        if (switching && !targetId) setConfigured(result.defaults ?? {});
         if (result.needsSession && switching) setOptionError("Load native model and command options before switching.");
       })
       .catch((error: unknown) => { if (requestSeq.current === seq) setOptionError(errorMessage(error)); })
@@ -589,7 +588,10 @@ function ThreadComposer({ root, activeThread, group, onGroup, choice, setChoice 
   const baseOptions = switching
     ? (target?.options.length && !modelChanged ? target.options : loaded.length ? loaded : target?.options ?? [])
     : (activeThread?.options.length ? activeThread.options : loaded);
-  const options = baseOptions.map((o) => overrides[o.id] !== undefined && o.choices.some(c=>c.value===overrides[o.id]) ? {...o,currentValue:overrides[o.id]!} : o);
+  const options = baseOptions.map((option) => {
+    const value = overrides[option.id] ?? configured[option.id];
+    return value && option.choices.some((choice) => choice.value === value) ? { ...option, currentValue: value } : option;
+  });
   const commands = [...new Map([...(switching ? target?.commands ?? [] : activeThread?.commands ?? []), ...loadedCommands].map(c=>[c.name,c])).values()];
   const sideQuestion = !switching && !!agent?.capabilities.sideQuestion && !!active?.resumable && !commands.some(c=>c.name==="btw");
   const needsSignIn = agent && (signIn || agent.auth.state === "required") && agent.auth.methods.length > 0;
@@ -601,6 +603,7 @@ function ThreadComposer({ root, activeThread, group, onGroup, choice, setChoice 
     <Composer
       draftKey={summary.id}
       agentName={agent?.name ?? agentId}
+      usage={!switching && active?.resumable ? activeThread?.usage : null}
       nativeThreadId={!switching && active?.resumable ? activeId : undefined}
       switchingHarness={switching}
       pickerAgents={eligible}
@@ -616,23 +619,19 @@ function ThreadComposer({ root, activeThread, group, onGroup, choice, setChoice 
       onOptionChange={(id,value)=>{
         const option=options.find(o=>o.id===id);
         if(!option||!option.choices.some(c=>c.value===value))return;
-        const model=options.find(o=>o.category==="model")?.currentValue;
         if (!switching && activeThread?.options.some(o=>o.id===id)) {
           setLoading(true);
-          void actions.setOption(activeId,id,value).then(ok=>{
-            if(ok)rememberAgentOption(agentId,summary.cwd,option,value,undefined,option.category==="model"?value:model,bypassMemoryScope);
-          }).finally(()=>setLoading(false));return;
+          void actions.setOption(activeId,id,value).finally(()=>setLoading(false));return;
         }
         setOverrides(prev=>({...prev,[id]:value}));
-        if(option.category!=="model")rememberAgentOption(agentId,summary.cwd,option,value,undefined,model,bypassMemoryScope);
-        if (options.find(o=>o.id===id)?.category==="model" && summary.cwd) {
+        if (option.category === "model" && summary.cwd) {
           const seq=++requestSeq.current;setLoading(true);setOptionError("");
           client().request("agents.options",{agentId,cwd:summary.cwd,selected:{[id]:value},prepare:true})
             .then(result=>{if(requestSeq.current===seq){
               if(result.needsSession||result.options.find(o=>o.id===id)?.currentValue!==value)throw new Error("Selected model is unavailable");
-              rememberAgentOption(agentId,summary.cwd,option,value,undefined,value,bypassMemoryScope);
               setLoaded(result.options);setLoadedCommands(result.commands);
-              setOverrides(prev=>Object.fromEntries(Object.entries(prev).filter(([key,v])=>result.options.some(o=>o.id===key&&o.choices.some(c=>c.value===v)))));
+              if (switching && !targetId) setConfigured(result.defaults ?? {});
+              setOverrides(prev=>Object.fromEntries(Object.entries(prev).filter(([key,v])=>result.options.some(o=>o.id===key&&o.category!=="thought_level"&&o.choices.some(c=>c.value===v)))));
             }})
             .catch((err:unknown)=>{if(requestSeq.current===seq)setOptionError(errorMessage(err));})
             .finally(()=>{if(requestSeq.current===seq)setLoading(false);});

@@ -206,11 +206,38 @@ function plural(t: Translate, n: number, one: MessageKey, many: MessageKey) {
   return n === 1 ? t(one) : t(many, { n });
 }
 
+function normalizeToolPath(path: string) {
+  return path.trim().replace(/\\/g, "/").replace(/^\/([a-zA-Z]:\/)/, "$1").toLowerCase();
+}
+
+function distinctFileCount(tools: ItemOf<"tool_call">[]) {
+  const paths = new Set<string>();
+  let unlocated = 0;
+  for (const tool of tools) {
+    let found = false;
+    for (const part of tool.content) {
+      if (part.type === "diff" && part.path.trim()) {
+        paths.add(normalizeToolPath(part.path));
+        found = true;
+      }
+    }
+    for (const loc of tool.locations) {
+      if (loc.path.trim()) {
+        paths.add(normalizeToolPath(loc.path));
+        found = true;
+      }
+    }
+    if (!found) unlocated += 1;
+  }
+  return paths.size + unlocated;
+}
+
 function workSummary(items: Item[], t: Translate): ReactNode[] {
   const tools = items.filter((item): item is ItemOf<"tool_call"> => item.type === "tool_call");
   const count = (kinds: string[]) => tools.filter((tool) => kinds.includes(tool.kind)).length;
-  const read = count(["read", "search"]);
+  const read = distinctFileCount(tools.filter((tool) => tool.kind === "read")) + count(["search"]);
   const edits = tools.filter((tool) => ["edit", "delete", "move"].includes(tool.kind));
+  const editedFiles = distinctFileCount(edits);
   const commands = count(["execute"]);
   const web = count(["fetch", "mcp"]);
   let additions = 0;
@@ -222,10 +249,10 @@ function workSummary(items: Item[], t: Translate): ReactNode[] {
   }
   const parts: ReactNode[] = [plural(t, items.length, "group.workedOne", "group.worked")];
   if (read) parts.push(plural(t, read, "group.readOne", "group.read"));
-  if (edits.length)
+  if (editedFiles)
     parts.push(
       <span key="edits">
-        {plural(t, edits.length, "group.editedOne", "group.edited")}
+        {plural(t, editedFiles, "group.editedOne", "group.edited")}
         {additions + deletions > 0 ? (
           <span className="ms-1 font-mono text-xs tabular-nums">
             (<span className="text-diff-addition-foreground">+{additions}</span>{" "}

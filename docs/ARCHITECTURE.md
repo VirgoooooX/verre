@@ -25,7 +25,7 @@ The desktop app and `verre serve` are the same core. The Tauri shell only create
 Everything Verre writes is under `~/.verre` (`VERRE_HOME` overrides):
 
 - `core.lock`: an operating system lock held for the lifetime of the core. Each data directory has one owner. To run a desktop or CLI build alongside another core, give each a different `VERRE_HOME`.
-- `config.json`: `Settings` from `verre-proto`.
+- `config.json`: `Settings` from `verre-proto`, including per-agent conversation defaults and project permission overrides.
 - `state.json`: local bootstrap token, session token hashes, paired devices, per-device preferences, thread and project overlays, cached agent options and official rate-limit snapshots.
 - `index.db`: thread index and full-text search. Disposable; rebuilt from the agents' stores.
 - `raw/<sha256(thread-id)>.jsonl`: wire log of each session attached in Verre (4 MiB per-session ring cap preserving the launch/handshake prefix; `spawn` env values and Codex `config/read` replies redacted).
@@ -82,6 +82,7 @@ One generic ACP v1 client (`agent-client-protocol` crate or a small hand-written
 - A thread id is `<agentId>:<nativeSessionId>`. Threads exist whether or not Verre started them; attaching a live native session to one makes it `live`.
 - Each open thread keeps its items in memory and an event log with a per-thread `seq`. Clients open a thread, get the newest page of items plus the current `seq`, then receive `thread.event`s. After a reconnect the client opens the thread again and replaces its copy.
 - Sending to a thread that is not live resumes the native session first (`thread/resume`, `--resume`, `session/load` or `session/resume`). If the agent cannot resume it, the thread is read-only (`resumable: false`).
+- New threads start with explicit conversation choices over project permissions and agent defaults. Missing values follow the native agent. Verre retains the resulting explicit choices for that thread across release and resume.
 - The `idleReleaseMinutes` setting controls live sessions with no running turn, open request, queued message, or post-prompt descendant still running. On multiplexed runtimes, descendant protection applies to all attached sessions. Runtime helpers that appear late can also hold the process open. Later calls restart released runtimes on demand. Dormant protocol history polls slow down to about once a minute. File changes and open history threads still trigger timely refreshes.
 - Windows uses a Job Object with `KILL_ON_JOB_CLOSE` for each owned process tree. On Unix a watchdog in the original process group detects stop, drop, and loss of the core, including a hard kill. It kills the original group. On Linux (`/proc`) and macOS (`libproc`) it also checks the descendant tree every 50 ms and at shutdown, and kills recorded descendants that moved to other groups or sessions after checking PID and start time. This covers up to 8,192 tracked processes per tree. A process that leaves the group and is reparented between snapshots can escape Unix tracking. Browsers launched through the system sign-in flow outside the owned process tree remain under system control.
 

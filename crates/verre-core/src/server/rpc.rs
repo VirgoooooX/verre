@@ -2,6 +2,7 @@ use std::{
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use serde::{de::DeserializeOwned, Serialize};
@@ -179,17 +180,24 @@ async fn call(
             output(core.app_info(client.remote()))
         }
         "app.ping" => empty(),
-        "agents.list" => output(AgentsResult {
-            agents: core.agents(false).await,
-        }),
+        "agents.list" => {
+            let agents = core.agents(false).await;
+            core.schedule_rate_limit_refreshes(Duration::from_secs(300));
+            output(AgentsResult { agents })
+        }
         "agents.refresh" => {
             let agents = core.agents(true).await;
+            core.schedule_rate_limit_refreshes(Duration::ZERO);
             core.request_history_refresh();
             output(AgentsResult { agents })
         }
         "agents.authenticate" => {
             client.desktop()?;
-            output(core.authenticate(parse(params)?).await?)
+            let params: AuthenticateParams = parse(params)?;
+            let agent_id = params.agent_id.clone();
+            let result = core.authenticate(params).await?;
+            core.schedule_rate_limit_refresh(&agent_id, Duration::ZERO);
+            output(result)
         }
         "agents.codexUsageLimits" => {
             core.check_agent_enabled("codex")?;
@@ -240,7 +248,7 @@ async fn call(
                     None => None,
                 };
             }
-            output(core.agent_options(params).await?)
+            output(core.agent_options_with_defaults(params).await?)
         }
         "projects.list" => output(ProjectsResult {
             projects: core.projects()?,

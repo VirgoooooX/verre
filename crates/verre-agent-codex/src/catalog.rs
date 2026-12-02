@@ -18,6 +18,8 @@ pub(crate) struct Catalog {
     permissions: Vec<Value>,
     approvals: Option<Vec<Value>>,
     sandboxes: Option<Vec<Value>>,
+    default_model: Option<String>,
+    default_effort: Option<String>,
     default_permissions: Option<String>,
     default_approval: Option<String>,
     default_sandbox: Option<String>,
@@ -39,6 +41,8 @@ impl Catalog {
         let params = cwd.map_or_else(|| json!({}), |cwd| json!({"cwd": cwd}));
         if let Ok(response) = app.call("config/read", params).await {
             let config = &response["config"];
+            catalog.default_model = string(config, "model");
+            catalog.default_effort = string(config, "model_reasoning_effort");
             catalog.default_approval = choice_id(&config["approval_policy"]);
             catalog.default_sandbox = string(config, "sandbox_mode");
             catalog.default_permissions = string(config, "default_permissions").or_else(|| {
@@ -144,7 +148,7 @@ impl Catalog {
     }
 
     fn model(&self, selected: &BTreeMap<String, String>) -> Option<&Value> {
-        match selected.get("model") {
+        match selected.get("model").or(self.default_model.as_ref()) {
             Some(model) => self
                 .models
                 .iter()
@@ -155,6 +159,9 @@ impl Catalog {
 
     pub(crate) fn options(&self, selected: &BTreeMap<String, String>) -> Vec<ConfigOption> {
         let model = self.model(selected);
+        let native_model = selected
+            .get("model")
+            .is_none_or(|id| self.default_model.as_ref() == Some(id));
         let models = self.models.iter().filter_map(|model| {
             let id = model_id(model)?;
             Some(choice(
@@ -238,7 +245,9 @@ impl Catalog {
                 "Model",
                 ConfigCategory::Model,
                 selected,
-                model.and_then(model_id),
+                self.default_model
+                    .as_deref()
+                    .or_else(|| model.and_then(model_id)),
                 models,
             ),
             option(
@@ -246,7 +255,10 @@ impl Catalog {
                 "Reasoning effort",
                 ConfigCategory::ThoughtLevel,
                 selected,
-                model.and_then(|model| model["defaultReasoningEffort"].as_str()),
+                native_model
+                    .then_some(self.default_effort.as_deref())
+                    .flatten()
+                    .or_else(|| model.and_then(|model| model["defaultReasoningEffort"].as_str())),
                 efforts,
             ),
             option(

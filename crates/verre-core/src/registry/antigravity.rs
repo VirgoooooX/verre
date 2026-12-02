@@ -220,6 +220,14 @@ impl Agent for Antigravity {
         self.acp.attach(native_id, cwd, sink).await
     }
 
+    fn supports_rate_limit_refresh(&self) -> bool {
+        self.acp.supports_rate_limit_refresh()
+    }
+
+    async fn refresh_rate_limits(&self) -> Option<Vec<verre_proto::RateLimit>> {
+        self.acp.refresh_rate_limits().await
+    }
+
     async fn shutdown(&self) {
         self.acp.shutdown().await;
     }

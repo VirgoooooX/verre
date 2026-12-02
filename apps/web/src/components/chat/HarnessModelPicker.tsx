@@ -138,7 +138,7 @@ export function HarnessModelPicker(p:Props){
       className={cn(composerControlClass,"min-w-0 shrink max-w-[min(24rem,100%)] rounded-full bg-accent/70 px-2.5",
         p.switching&&"bg-success/10 text-success-foreground ring-1 ring-inset ring-success/25")}>
       {p.loading?<Spinner className="size-3.5 shrink-0"/>:p.switching?<ArrowRightLeftIcon className="size-3.5 shrink-0"/>:null}
-      {p.agent?<AgentIcon agentId={p.agent.id} className="size-4 shrink-0"/>:null}
+      {p.agent?<AgentIcon agentId={p.agent.id} className="size-3.5 shrink-0"/>:null}
       <span className="min-w-0 truncate">{current?.name??p.agentName??"Model"}</span>
       {level?<span className="ms-0.5 shrink-0 text-muted-foreground">{level}</span>:null}
       {dangerous?<ShieldOffIcon className="size-3.5 shrink-0 text-warning-foreground"/>:null}

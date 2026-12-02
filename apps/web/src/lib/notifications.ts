@@ -1,3 +1,4 @@
+import type { HandoffGroup } from "~/api/protocol";
 import type { NotificationMode, NotificationSettings, Settings, ThreadSummary } from "~/api/types";
 
 export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {
@@ -90,21 +91,36 @@ export async function playNotificationChime(kind: NotificationKind): Promise<voi
   }
 }
 
+export function canonicalBadgeThreadId(threadId: string, handoffGroups?: Record<string, HandoffGroup>): string {
+  if (!handoffGroups) return threadId;
+  for (const group of Object.values(handoffGroups)) {
+    if (group.anchor === threadId || group.members.includes(threadId)) return group.anchor;
+  }
+  return threadId;
+}
+
 export function computeBadgeCount(
   threads: Record<string, ThreadSummary>,
   unreadCompleted: Record<string, boolean>,
   settings: NotificationSettings,
+  handoffGroups?: Record<string, HandoffGroup>,
 ): number {
   if (!settings.badgeEnabled) return 0;
+  const hidden = (thread: ThreadSummary | undefined) => !!thread && (!!thread.parent || thread.archived || thread.internal);
   const counted = new Set<string>();
   for (const thread of Object.values(threads)) {
-    if (thread.parent) continue;
-    if (thread.status === "awaiting_input") counted.add(thread.id);
-    else if (settings.badgeScope === "attention" && unreadCompleted[thread.id]) counted.add(thread.id);
+    if (hidden(thread)) continue;
+    const key = canonicalBadgeThreadId(thread.id, handoffGroups);
+    if (hidden(threads[key])) continue;
+    if (thread.status === "awaiting_input") counted.add(key);
+    else if (settings.badgeScope === "attention" && (unreadCompleted[thread.id] || unreadCompleted[key])) counted.add(key);
   }
   if (settings.badgeScope === "attention") {
     for (const [id, unread] of Object.entries(unreadCompleted)) {
-      if (unread && !threads[id]?.parent) counted.add(id);
+      if (!unread) continue;
+      const key = canonicalBadgeThreadId(id, handoffGroups);
+      if (hidden(threads[id]) || hidden(threads[key])) continue;
+      counted.add(key);
     }
   }
   return counted.size;

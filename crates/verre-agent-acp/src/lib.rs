@@ -3,7 +3,7 @@ use std::{
     env,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
-    time::{Duration, Instant},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 use serde_json::{json, Value};
@@ -15,7 +15,7 @@ use verre_agent_api::{
 use verre_proto::{
     rpc::{AuthenticateResult, ErrorCode},
     AgentAuth, AgentCapabilities, AgentInfo, AgentKind, AuthMethod, AuthState, ConfigCategory,
-    ConfigChoice, ConfigOption,
+    ConfigChoice, ConfigOption, RateLimit,
 };
 
 pub use mapping::ensure_antigravity_turbo_option;
@@ -906,6 +906,18 @@ impl Agent for AcpAgent {
         Ok(session)
     }
 
+    fn supports_rate_limit_refresh(&self) -> bool {
+        self.id == "antigravity"
+    }
+
+    async fn refresh_rate_limits(&self) -> Option<Vec<RateLimit>> {
+        if self.id != "antigravity" {
+            return None;
+        }
+        let spec = self.resolved_spec().ok()?;
+        antigravity_rate_limits(spec).await
+    }
+
     async fn shutdown(&self) {
         let mut current = self.runtime.lock().await;
         if let Some(runtime) = current.take() {
@@ -1049,6 +1061,138 @@ async fn version(mut spec: SpawnSpec) -> Option<String> {
     result
 }
 
+async fn antigravity_rate_limits(mut spec: SpawnSpec) -> Option<Vec<RateLimit>> {
+    spec.args = vec![
+        "--print".into(),
+        "/usage".into(),
+        "--output-format".into(),
+        "json".into(),
+    ];
+    let (process, mut stdout) = Process::spawn(spec, Arc::new(WireLog::new(0))).ok()?;
+    let result = tokio::time::timeout(Duration::from_secs(15), async {
+        let mut lines = Vec::new();
+        while let Some(Ok(line)) = stdout.recv().await {
+            lines.push(line);
+        }
+        process
+            .wait()
+            .await
+            .ok()
+            .filter(|status| status.success())?;
+        parse_antigravity_usage(&lines.join("\n"))
+    })
+    .await
+    .ok()
+    .flatten();
+    if result.is_none() {
+        let _ = process.kill().await;
+    }
+    result
+}
+
+fn parse_antigravity_usage(output: &str) -> Option<Vec<RateLimit>> {
+    let trimmed = output.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let root: Value = serde_json::from_str(trimmed).ok().or_else(|| {
+        trimmed
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|line| line.starts_with('{'))
+            .and_then(|line| serde_json::from_str(line).ok())
+    })?;
+    if root["status"]
+        .as_str()
+        .is_some_and(|status| !status.eq_ignore_ascii_case("success"))
+    {
+        return None;
+    }
+    let groups = root["command"]["data"]["groups"].as_array()?;
+    let mut limits = Vec::new();
+    for group in groups {
+        let group_name = normalize_antigravity_group(group["name"].as_str().unwrap_or(""));
+        let Some(buckets) = group["buckets"].as_array() else {
+            continue;
+        };
+        let mut parsed: Vec<(u8, RateLimit)> = buckets
+            .iter()
+            .filter_map(|bucket| {
+                let remaining = bucket["remaining_fraction"].as_f64()?;
+                if !remaining.is_finite() {
+                    return None;
+                }
+                let used_percent = ((1.0 - remaining.clamp(0.0, 1.0)) * 100.0).clamp(0.0, 100.0);
+                let raw_window = bucket["window"]
+                    .as_str()
+                    .or_else(|| bucket["name"].as_str())
+                    .or_else(|| bucket["id"].as_str())?
+                    .trim();
+                if raw_window.is_empty() {
+                    return None;
+                }
+                let (rank, window) = normalize_antigravity_window(raw_window);
+                let label = if group_name.is_empty() {
+                    window
+                } else {
+                    format!("{group_name} ({window})")
+                };
+                let resets_at = bucket["reset_time"].as_str().and_then(parse_rfc3339_millis);
+                Some((
+                    rank,
+                    RateLimit {
+                        label,
+                        used_percent,
+                        resets_at,
+                    },
+                ))
+            })
+            .collect();
+        parsed.sort_by_key(|(rank, _)| *rank);
+        limits.extend(parsed.into_iter().map(|(_, limit)| limit));
+    }
+    (!limits.is_empty()).then_some(limits)
+}
+
+fn normalize_antigravity_group(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("gemini") {
+        return "Gemini".into();
+    }
+    if lower.contains("claude") && lower.contains("gpt") {
+        return "Claude & GPT".into();
+    }
+    if let Some(stripped) = trimmed
+        .strip_suffix(" Models")
+        .or_else(|| trimmed.strip_suffix(" models"))
+    {
+        return stripped.trim().into();
+    }
+    trimmed.into()
+}
+
+fn normalize_antigravity_window(raw: &str) -> (u8, String) {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower == "5h" || lower.contains("five hour") || lower.contains("5-hour") {
+        (0, "5h".into())
+    } else if lower == "daily" || lower == "1d" || lower == "24h" {
+        (1, "1d".into())
+    } else if lower == "weekly" || lower == "7d" || lower == "1w" || lower.contains("week") {
+        (2, "7d".into())
+    } else {
+        (3, raw.trim().into())
+    }
+}
+
+fn parse_rfc3339_millis(raw: &str) -> Option<i64> {
+    let parsed = humantime::parse_rfc3339(raw.trim()).ok()?;
+    let duration = parsed.duration_since(UNIX_EPOCH).ok()?;
+    let millis = i64::try_from(duration.as_millis()).ok()?;
+    (millis > 0).then_some(millis)
+}
+
 async fn devin_auth_status(spec: &SpawnSpec) -> (AuthState, Option<String>) {
     use std::process::Stdio;
 
@@ -1126,6 +1270,42 @@ mod tests {
         assert_eq!(
             parse_devin_auth_status("unexpected output"),
             (AuthState::Unknown, None)
+        );
+    }
+
+    #[test]
+    fn antigravity_usage_parses_groups_orders_windows_and_clears_epoch_reset() {
+        let payload = r#"
+Fetching usage...
+{"conversation_id":"","status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.9,"reset_time":"2026-12-08T07:35:41Z"},{"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.97,"reset_time":"2026-12-02T06:16:16Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"},{"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.25,"reset_time":"2026-12-02T09:00:00Z"}]}]}}}
+"#;
+        let limits = parse_antigravity_usage(payload).expect("parsed limits");
+        assert_eq!(limits.len(), 4);
+        assert_eq!(limits[0].label, "Gemini (5h)");
+        assert!((limits[0].used_percent - 3.0).abs() < 1e-6);
+        assert!(limits[0].resets_at.is_some());
+        assert_eq!(limits[1].label, "Gemini (7d)");
+        assert!((limits[1].used_percent - 10.0).abs() < 1e-6);
+        assert!(limits[1].resets_at.is_some());
+        assert_eq!(limits[2].label, "Claude & GPT (5h)");
+        assert!((limits[2].used_percent - 75.0).abs() < 1e-6);
+        assert!(limits[2].resets_at.is_some());
+        assert_eq!(limits[3].label, "Claude & GPT (7d)");
+        assert!((limits[3].used_percent - 0.0).abs() < 1e-6);
+        assert_eq!(limits[3].resets_at, None);
+    }
+
+    #[test]
+    fn antigravity_usage_rejects_errors_and_empty_groups() {
+        assert_eq!(parse_antigravity_usage(""), None);
+        assert_eq!(parse_antigravity_usage("not json"), None);
+        assert_eq!(
+            parse_antigravity_usage(r#"{"status":"ERROR","command":{"data":{"groups":[]}}}"#),
+            None
+        );
+        assert_eq!(
+            parse_antigravity_usage(r#"{"status":"SUCCESS","command":{"data":{"groups":[]}}}"#),
+            None
         );
     }
 }

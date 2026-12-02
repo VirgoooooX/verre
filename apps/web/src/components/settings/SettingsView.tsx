@@ -24,6 +24,7 @@ import type {
   AgentSettings,
   BadgeClearMode,
   BadgeScope,
+  ConfigOption,
   NotificationMode,
   NotificationSettings,
   Pairing,
@@ -42,7 +43,6 @@ import {
 } from "~/lib/notifications";
 import { cn, copyText } from "~/lib/utils";
 import {
-  type BypassMemoryScope,
   type ChatWidth,
   type FontScale,
   type FontStyle,
@@ -50,7 +50,6 @@ import {
   type SidebarOrder,
   type ThemePref,
   type UsageDisplay,
-  setBypassMemoryScope,
   setChatWidth,
   setComposerShowContext,
   setComposerShowLimits,
@@ -71,7 +70,7 @@ import { AgentIcon } from "../AgentIcon";
 import { BUILTIN_AGENT_IDS, CustomAgents } from "./CustomAgents";
 import { SignInMethods } from "../SignIn";
 import { voiceModelDescription, voiceModelLabel } from "../chat/VoiceButton";
-import { limitBarTone, limitTone, resetLabel, shortLimitLabel, shownPercent, snapshotAge } from "../chat/RateLimits";
+import { detailLimitLabel, limitBarTone, limitTone, resetLabel, shownPercent, snapshotAge } from "../chat/RateLimits";
 import { QrCodeSvg } from "../QrCode";
 import { MobileSidebarButton } from "../Shell";
 import { useHeaderChromeClass, useWindowDragProps } from "../WindowChrome";
@@ -247,6 +246,7 @@ function AgentsSection() {
         }
       />
       {remoteClient ? <p className="mb-3 text-xs text-muted-foreground">{t("settings.remoteReadOnly")}</p> : null}
+      <AgentDefaultsSection agents={installedAgents.filter((agent) => agent.installed && settings?.agents[agent.id]?.enabled !== false)} settings={settings} update={update} readOnly={remoteClient} />
       <div className="flex flex-col gap-3">
         {installedAgents.map((agent) => (
           <AgentCard key={agent.id} agent={agent} settings={settings?.agents[agent.id]} custom={isCustom(agent.id)} onSave={update} readOnly={remoteClient} />
@@ -286,6 +286,134 @@ function AgentsSection() {
         }}
       />
     </section>
+  );
+}
+
+function AgentDefaultsSection({ agents, settings, update, readOnly }: {
+  agents: AgentInfo[];
+  settings: Settings | null;
+  update: (patch: unknown) => Promise<Settings | null>;
+  readOnly: boolean;
+}) {
+  const t = useT();
+  const projects = useStore((s) => s.projects);
+  const [open, setOpen] = useState(false);
+  const [agentId, setAgentId] = useState("");
+  const [cwd, setCwd] = useState("");
+  const [catalog, setCatalog] = useState<ConfigOption[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const agent = agents.find((item) => item.id === agentId) ?? agents[0];
+  const policy = agent && settings?.agentDefaults?.[agent.id];
+  const modelId = policy?.modelOptionId;
+  const preferredModel = modelId ? policy?.options[modelId] : undefined;
+  const model = catalog.find((option) => option.category === "model");
+  const effectiveModel = preferredModel ?? model?.currentValue;
+  const projectOptions = cwd && agent ? settings?.projectPermissions?.[cwd]?.[agent.id] : undefined;
+  const options = cwd ? catalog.filter((option) => option.category === "mode" && !(agent?.id === "codex" && option.id === "mode")) : catalog;
+  const selectClass = "min-w-0 max-w-full rounded-md border border-input bg-background px-2 py-1.5 text-sm text-foreground";
+
+  useEffect(() => {
+    if (!open || !agent) return;
+    let cancelled = false;
+    const params = { agentId: agent.id, ...(cwd ? { cwd } : {}), prepare: !readOnly };
+    setLoading(true);
+    setError("");
+    setCatalog([]);
+    void (async () => {
+      try {
+        let result = await client().request("agents.options", params);
+        if (cancelled) return;
+        const nativeModel = result.options.find((option) => option.category === "model");
+        if (!cwd && modelId && preferredModel && nativeModel?.currentValue !== preferredModel && nativeModel?.choices.some((choice) => choice.value === preferredModel)) {
+          result = await client().request("agents.options", { ...params, selected: { [modelId]: preferredModel } });
+        }
+        if (!cancelled) setCatalog(result.options);
+      } catch (reason) {
+        if (!cancelled) setError(errorMessage(reason));
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [open, agent?.id, cwd, modelId, preferredModel, readOnly]);
+
+  if (!agent) return null;
+  const save = async (patch: unknown) => {
+    setSaving(true);
+    try { await update(patch); } finally { setSaving(false); }
+  };
+  const change = (option: ConfigOption, value: string) => {
+    const values: Record<string, string | null> = { [option.id]: value || null };
+    if (agent.id === "codex" && value && (option.id === "sandbox" || option.id === "permissions")) {
+      values[option.id === "sandbox" ? "permissions" : "sandbox"] = null;
+    }
+    if (cwd) {
+      void save({ projectPermissions: { [cwd]: { [agent.id]: values } } });
+    } else {
+      const patch = option.category === "thought_level" && effectiveModel && model
+        ? { modelOptionId: model.id, thinkingByModel: { [effectiveModel]: values } }
+        : { ...(option.category === "model" ? { modelOptionId: option.id } : {}), options: values };
+      void save({ agentDefaults: { [agent.id]: patch } });
+    }
+  };
+
+  return (
+    <div className="mb-4">
+      <Group>
+        <Row label={t("settings.agentDefaults")} hint={t("settings.agentDefaultsHint")}>
+          <Button size="sm" variant="outline" aria-expanded={open} onClick={() => setOpen(!open)}>
+            <ChevronDownIcon className={cn("transition-transform", !open && "-rotate-90")} />
+            {t("settings.agentDefaults")}
+          </Button>
+        </Row>
+        {open ? <>
+          <div className="grid grid-cols-1 gap-3 px-4 py-3 sm:grid-cols-2">
+            <label className="flex min-w-0 flex-col gap-1 text-sm">
+              {t("settings.agentDefaultsAgent")}
+              <select className={selectClass} value={agent.id} disabled={saving} onChange={(event) => setAgentId(event.target.value)}>
+                {agents.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+              </select>
+            </label>
+            <label className="flex min-w-0 flex-col gap-1 text-sm">
+              {t("settings.agentDefaultsScope")}
+              <select className={selectClass} value={cwd} disabled={saving} onChange={(event) => setCwd(event.target.value)}>
+                <option value="">{t("settings.agentDefaultsAllProjects")}</option>
+                {projects.filter((project) => project.exists && !project.hidden).map((project) => (
+                  <option key={project.path} value={project.path}>{project.name} · {displayPath(project.path)}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+          {loading || error || !options.length ? (
+            <p className="px-4 py-3 text-sm text-muted-foreground">{loading ? t("common.loading") : error || t("settings.agentDefaultsUnavailable")}</p>
+          ) : options.map((option) => {
+            const current = (cwd ? projectOptions?.[option.id]
+              : option.category === "thought_level" && effectiveModel && model
+                ? policy?.thinkingByModel[effectiveModel]?.[option.id] : policy?.options[option.id]) ?? "";
+            const label = option.category === "model" ? t("settings.agentDefaultsModel")
+              : option.category === "thought_level" ? t("settings.agentDefaultsThinking") : option.name;
+            return (
+              <Row key={option.id} label={label}>
+                <select className={selectClass} aria-label={label} value={current} disabled={readOnly || saving || !settings} onChange={(event) => change(option, event.target.value)}>
+                  <option value="">{t(cwd ? "settings.agentDefaultsInherit" : "settings.agentDefaultsNative")}</option>
+                  {current && !option.choices.some((choice) => choice.value === current) ? <option value={current} disabled>{current} · {t("settings.agentDefaultsUnavailable")}</option> : null}
+                  {option.choices.map((choice) => <option key={choice.value} value={choice.value}>{choice.name}</option>)}
+                </select>
+              </Row>
+            );
+          })}
+          {(cwd ? projectOptions : policy) && !readOnly ? (
+            <div className="flex justify-end px-4 py-2">
+              <Button size="sm" variant="ghost" disabled={saving} onClick={() => void save(cwd
+                ? { projectPermissions: { [cwd]: { [agent.id]: null } } }
+                : { agentDefaults: { [agent.id]: null } })}>{t("settings.agentDefaultsReset")}</Button>
+            </div>
+          ) : null}
+        </> : null}
+      </Group>
+    </div>
   );
 }
 
@@ -430,8 +558,8 @@ function AgentRateLimits({ agent }: { agent: AgentInfo }) {
         const reset = resetLabel(limit, now, t);
         return (
           <div key={limit.label} className="flex items-center gap-3 text-xs tabular-nums">
-            <span className="w-16 shrink-0 truncate text-muted-foreground" title={limit.label}>
-              {shortLimitLabel(limit.label)}
+            <span className="w-28 shrink-0 truncate text-muted-foreground" title={limit.label}>
+              {detailLimitLabel(limit, limits)}
             </span>
             <div className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-muted">
               <div className={cn("h-full rounded-full", limitBarTone(limit))} style={{ width: `${percent}%` }} />
@@ -1026,7 +1154,6 @@ function ThreadsSection() {
   const showContext = usePrefs((s) => s.composerShowContext);
   const sidebarOrder = usePrefs((s) => s.sidebarOrder);
   const hideDisabled = usePrefs((s) => s.hideDisabledAgentHistory);
-  const bypassMemoryScope = usePrefs((s) => s.bypassMemoryScope);
   const limitsMode: "off" | UsageDisplay = showLimits ? usageDisplay : "off";
   return (
     <section>
@@ -1069,19 +1196,6 @@ function ThreadsSection() {
         </Row>
         <Row label={t("settings.hideDisabledHistory")} hint={t("settings.hideDisabledHistoryHint")}>
           <Switch checked={hideDisabled} aria-label={t("settings.hideDisabledHistory")} onCheckedChange={setHideDisabledAgentHistory} />
-        </Row>
-      </Group>
-      <SubTitle>{t("settings.permissions")}</SubTitle>
-      <Group>
-        <Row label={t("settings.bypassMemory")} hint={t("settings.bypassMemoryHint")}>
-          <Segmented<BypassMemoryScope>
-            value={bypassMemoryScope}
-            onChange={setBypassMemoryScope}
-            options={[
-              { value: "project", label: t("settings.bypassMemory.project") },
-              { value: "global", label: t("settings.bypassMemory.global") },
-            ]}
-          />
         </Row>
       </Group>
     </section>

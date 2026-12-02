@@ -503,8 +503,7 @@ pub(crate) async fn turn(core: &Arc<Core>, params: TurnParams, key: String) -> R
             && (matches!(
                 summary.status,
                 ThreadStatus::Running | ThreadStatus::AwaitingInput
-            ) || queue
-                || thread.background_processes() > 0)
+            ) || queue)
         {
             return Err(busy());
         }
@@ -843,6 +842,7 @@ mod roundtrip_tests {
         prompts: Mutex<Vec<Vec<ContentBlock>>>,
         starts: AtomicUsize,
         attaches: AtomicUsize,
+        background_processes: usize,
     }
     struct TestAgent {
         id: &'static str,
@@ -984,6 +984,9 @@ mod roundtrip_tests {
             Ok(())
         }
         async fn detach(&self) {}
+        fn background_processes(&self) -> usize {
+            self.native.background_processes
+        }
         fn wire_log(&self) -> Arc<WireLog> {
             self.log.clone()
         }
@@ -1023,7 +1026,10 @@ mod roundtrip_tests {
         std::fs::create_dir(&cwd).unwrap();
         let home =
             crate::home::Home::open(temp.path().join("verre"), temp.path().to_owned()).unwrap();
-        let a = Arc::new(Native::default());
+        let a = Arc::new(Native {
+            background_processes: 1,
+            ..Native::default()
+        });
         let b = Arc::new(Native::default());
         let registry = crate::registry::Registry::new([
             Arc::new(TestAgent {
@@ -1068,6 +1074,10 @@ mod roundtrip_tests {
         assert_eq!(first.group.anchor, anchor);
         let beta = first.thread.id.clone();
         assert_eq!(first.group.active, beta);
+        assert_eq!(
+            core.thread(&anchor).await.unwrap().background_processes(),
+            1
+        );
         assert!(prompt(&b, 0).contains("goal 735120"));
         assert!(prompt(&b, 0).ends_with("continue 481936"));
         idle(&core, &beta, 1).await;

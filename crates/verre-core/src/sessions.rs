@@ -257,6 +257,10 @@ impl Core {
         } else {
             crate::files::directory(Path::new(&params.cwd))?
         };
+        let mut options = self
+            .thread_defaults(&params.agent_id, Some(&cwd), &params.options, None)
+            .await?;
+        merge_thread_options(&params.agent_id, &mut options, params.options);
         let (sink, events) = mpsc::unbounded_channel();
         let session = self
             .user_agent_call_on(&registry, &params.agent_id, || {
@@ -264,7 +268,7 @@ impl Core {
                     StartRequest {
                         cwd: cwd.clone(),
                         content: params.content.clone(),
-                        options: params.options.clone(),
+                        options: options.clone(),
                     },
                     sink.clone(),
                 )
@@ -286,8 +290,8 @@ impl Core {
         if let Err(error) = self.home.change_state(|state| {
             let overlay = state.threads.entry(summary.id.clone()).or_default();
             overlay.created_here = true;
-            if !params.options.is_empty() {
-                overlay.options = params.options;
+            if !options.is_empty() {
+                overlay.options = options;
             }
         }) {
             self.home
@@ -304,7 +308,7 @@ impl Core {
         }
         let cached = self.cached_thread_options(&summary);
         let mut state = Timeline::new(summary.clone());
-        state.set_options(&cached.options);
+        state.set_options(&session.current_options().unwrap_or(cached.options));
         state.commands = cached.commands;
         state.session = Some(session.clone());
         let summary = state.summary.clone();
@@ -670,9 +674,11 @@ impl Thread {
         let event = match event {
             SessionEvent::TurnConfirmed { end_item_id } => {
                 if state.confirm_turn_end(end_item_id) {
-                    core.publish(ServerEvent::ThreadCompleted {
-                        thread: core.overlay(state.summary.clone()),
-                    });
+                    let agent_id = state.summary.agent_id.clone();
+                    let summary = core.overlay(state.summary.clone());
+                    drop(state);
+                    core.publish(ServerEvent::ThreadCompleted { thread: summary });
+                    core.schedule_rate_limit_refresh(&agent_id, Duration::from_secs(60));
                 }
                 return true;
             }
@@ -841,12 +847,16 @@ impl Thread {
                 .map(|overlay| overlay.options.clone())
                 .unwrap_or_default()
         });
+        let thinking = change
+            .map(|(id, value)| model_thinking(&core, &summary.agent_id, id, value))
+            .unwrap_or_default();
         if summary.agent_id == "codex" && saved.contains_key("permissions") {
             saved.remove("sandbox");
         }
         if let Some((id, value)) = change {
             remove_incompatible_option(&summary.id, &mut saved, id);
             saved.insert(id.to_owned(), value.to_owned());
+            saved.extend(thinking.clone());
         }
         let (launch, mut choices): (Vec<_>, Vec<_>) = saved
             .into_iter()
@@ -874,69 +884,71 @@ impl Thread {
             session.detach().await;
             return Err(internal("Agent attached to a different native session"));
         }
-        let requested_options = if let Some((id, value)) = change {
-            let options = session.current_options().unwrap_or_default();
-            if !options
-                .iter()
-                .any(|option| option.id == id && option.current_value == value)
-            {
-                session.detach().await;
-                return Err(bad_request(format!("Agent did not apply {id}={value}")));
-            }
-            if let Err(error) = Self::save_option(&core, &summary.id, id, value) {
-                session.detach().await;
-                return Err(error);
-            }
-            Some(options)
-        } else {
-            None
-        };
         choices.sort_by_key(|(id, _)| match id.as_str() {
             "model" => 0,
             "mode" | "permissions" | "approvalPolicy" | "sandbox" => 1,
             _ => 2,
         });
-        let mut restored = None;
-        let mut stale = Vec::new();
-        for (id, value) in choices {
-            match core
-                .user_agent_call_on(&registry, &summary.agent_id, || {
+        let mut restored = session.current_options();
+        let mut failure = None;
+        let mut changed = false;
+        for (id, value) in launch.into_iter().chain(choices) {
+            let applied = restored.as_ref().is_some_and(|options| {
+                options
+                    .iter()
+                    .any(|option| option.id == id && option.current_value == value)
+            });
+            let result = if applied {
+                Ok(())
+            } else if agent.resume_option_at_launch(&id) {
+                Err(bad_request("The agent did not confirm the launch option"))
+            } else {
+                core.user_agent_call_on(&registry, &summary.agent_id, || {
                     session.set_option(&id, &value)
                 })
                 .await
-            {
-                Ok(options) => restored = Some(options),
+                .and_then(|options| {
+                    let applied = options
+                        .iter()
+                        .any(|option| option.id == id && option.current_value == value);
+                    restored = Some(options);
+                    if applied {
+                        Ok(())
+                    } else {
+                        Err(bad_request("The agent returned a different option"))
+                    }
+                })
+            };
+            match result {
+                Ok(()) => changed |= change == Some((id.as_str(), value.as_str())),
                 Err(error) => {
-                    core.home.log(&format!(
-                        "Skipping unavailable saved option {id}={value} on {}: {error}",
-                        summary.id
-                    ));
-                    stale.push((id, value));
+                    let message = format!(
+                        "Could not restore {id}={value} before sending: {}",
+                        error.message
+                    );
+                    core.home.log(&message);
+                    failure.get_or_insert_with(|| AgentError::new(error.code, message));
                 }
             }
         }
-        if !stale.is_empty() {
-            let stale_keys: Vec<String> = stale.iter().map(|(id, _)| id.clone()).collect();
-            let _ = core.home.change_state(|state| {
-                if let Some(overlay) = state.threads.get_mut(&summary.id) {
-                    for key in &stale_keys {
-                        overlay.options.remove(key);
-                    }
-                }
-            });
-            let note = stale
-                .into_iter()
-                .map(|(id, value)| format!("{id}={value}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let mut state = self.state.lock().unwrap();
-            let event = state.info_notice(format!(
-                "Skipped unavailable saved options on resume: {note}"
-            ));
-            state.emit(&core, event);
+        if let Some((id, value)) = change.filter(|_| changed) {
+            if let Err(error) = Self::save_option(&core, &summary.id, id, value) {
+                session.detach().await;
+                return Err(error);
+            }
         }
-        if let Some(options) = restored {
-            let _ = sink.send(SessionEvent::Options(options));
+        if let Some(error) = failure {
+            session.detach().await;
+            return Err(error);
+        }
+        for (id, value) in thinking {
+            if let Err(error) = Self::save_option(&core, &summary.id, &id, &value) {
+                session.detach().await;
+                return Err(error);
+            }
+        }
+        if let Some(options) = &restored {
+            let _ = sink.send(SessionEvent::Options(options.clone()));
         }
         drop(sink);
         let previous = {
@@ -946,7 +958,7 @@ impl Thread {
                 state.generation += 1;
                 self.persist_log(&core, &summary.id, previous);
             }
-            if let Some(options) = requested_options {
+            if let Some(options) = restored {
                 state.set_options(&options);
                 state.emit(&core, ThreadEvent::Options { options });
             }
@@ -1023,20 +1035,57 @@ impl Thread {
         session: Arc<dyn Session>,
         content: Vec<ContentBlock>,
     ) -> Result<()> {
-        let (generation, was_active) = {
+        let (generation, was_active, thread_id, agent_id) = {
             let mut state = self.state.lock().unwrap();
             state.last_activity = Instant::now();
             let was_active = state.active();
             state.status = ThreadStatus::Running;
             state.update_status();
             state.changed(core);
-            (state.generation, was_active)
+            (
+                state.generation,
+                was_active,
+                state.summary.id.clone(),
+                state.summary.agent_id.clone(),
+            )
         };
-        let agent_id = self.state.lock().unwrap().summary.agent_id.clone();
-        if let Err(error) = core
-            .user_agent_call(&agent_id, || session.send(content.clone()))
-            .await
-        {
+        let result = async {
+            if !was_active {
+                let saved = core.home.read_state(|state| {
+                    state
+                        .threads
+                        .get(&thread_id)
+                        .map(|overlay| overlay.options.clone())
+                });
+                if let (Some(saved), Some(mut current)) = (saved, session.current_options()) {
+                    for (id, value) in saved {
+                        let drifted = current.iter().any(|option| {
+                            option.id == id
+                                && option.category == ConfigCategory::Mode
+                                && option.current_value != value
+                        });
+                        if !drifted {
+                            continue;
+                        }
+                        current = core
+                            .user_agent_call(&agent_id, || session.set_option(&id, &value))
+                            .await?;
+                        if !current
+                            .iter()
+                            .any(|option| option.id == id && option.current_value == value)
+                        {
+                            return Err(bad_request(format!(
+                                "Could not restore {id}={value} before sending"
+                            )));
+                        }
+                    }
+                }
+            }
+            core.user_agent_call(&agent_id, || session.send(content.clone()))
+                .await
+        }
+        .await;
+        if let Err(error) = result {
             let agent_id = {
                 let mut state = self.state.lock().unwrap();
                 if generation == state.generation {
@@ -1154,9 +1203,7 @@ impl Thread {
         };
         let registry = core.registry();
         let agent = registry.get(&agent_id)?;
-        if !agent.resume_option_requires_detach(&params.option_id)
-            && (live || !agent.resume_option_at_launch(&params.option_id))
-        {
+        if !agent.resume_option_requires_detach(&params.option_id) && live {
             let session = self.attach(None).await?;
             let result = core
                 .user_agent_call_on(&registry, &agent_id, || {
@@ -1164,11 +1211,42 @@ impl Thread {
                 })
                 .await;
             match result {
-                Ok(options) => {
+                Ok(mut options)
+                    if options.iter().any(|option| {
+                        option.id == params.option_id && option.current_value == params.value
+                    }) =>
+                {
                     Self::save_option(&core, &params.thread_id, &params.option_id, &params.value)?;
+                    for (id, value) in
+                        model_thinking(&core, &agent_id, &params.option_id, &params.value)
+                    {
+                        if !options
+                            .iter()
+                            .any(|option| option.id == id && option.current_value == value)
+                        {
+                            options = core
+                                .user_agent_call_on(&registry, &agent_id, || {
+                                    session.set_option(&id, &value)
+                                })
+                                .await?;
+                        }
+                        if !options
+                            .iter()
+                            .any(|option| option.id == id && option.current_value == value)
+                        {
+                            return Err(bad_request(format!("Agent did not apply {id}={value}")));
+                        }
+                        Self::save_option(&core, &params.thread_id, &id, &value)?;
+                    }
                     let generation = self.state.lock().unwrap().generation;
                     self.handle(generation, SessionEvent::Options(options.clone()));
                     return Ok(OptionsResult { options });
+                }
+                Ok(_) => {
+                    return Err(bad_request(format!(
+                        "Agent did not apply {}={}",
+                        params.option_id, params.value
+                    )))
                 }
                 Err(error) if agent.retry_option_on_resume(&params.option_id, &error) => {}
                 Err(error) => return Err(error),
@@ -2009,10 +2087,6 @@ impl Timeline {
         self.notice_with_level(NoticeLevel::Error, text)
     }
 
-    fn info_notice(&mut self, text: String) -> ThreadEvent {
-        self.notice_with_level(NoticeLevel::Info, text)
-    }
-
     fn notice_with_level(&mut self, level: NoticeLevel, text: String) -> ThreadEvent {
         self.item(ItemDraft {
             id: format!("verre:notice:{}", self.items.len()),
@@ -2119,7 +2193,33 @@ fn split_id(id: &str) -> Result<(&str, &str)> {
 }
 
 fn remove_incompatible_option(thread_id: &str, options: &mut BTreeMap<String, String>, id: &str) {
-    if !thread_id.starts_with("codex:") {
+    remove_conflicting_option(thread_id.split(':').next().unwrap_or_default(), options, id);
+}
+
+fn model_thinking(core: &Core, agent_id: &str, id: &str, model: &str) -> BTreeMap<String, String> {
+    let settings = core.home.settings();
+    settings
+        .agent_defaults
+        .get(agent_id)
+        .filter(|defaults| defaults.model_option_id.as_deref() == Some(id))
+        .and_then(|defaults| defaults.thinking_by_model.get(model))
+        .cloned()
+        .unwrap_or_default()
+}
+
+pub(crate) fn merge_thread_options(
+    agent_id: &str,
+    options: &mut BTreeMap<String, String>,
+    overrides: BTreeMap<String, String>,
+) {
+    for (id, value) in overrides {
+        remove_conflicting_option(agent_id, options, &id);
+        options.insert(id, value);
+    }
+}
+
+fn remove_conflicting_option(agent_id: &str, options: &mut BTreeMap<String, String>, id: &str) {
+    if agent_id != "codex" {
         return;
     }
     match id {

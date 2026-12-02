@@ -1565,6 +1565,145 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn scheduled_rate_limit_refresh_records_broadcasts_and_respects_cooldown() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use verre_proto::{AgentAuth, AgentCapabilities, AgentKind};
+
+        struct RefreshAgent {
+            calls: AtomicUsize,
+            limits: Vec<RateLimit>,
+        }
+
+        #[async_trait]
+        impl Agent for RefreshAgent {
+            fn id(&self) -> &str {
+                "antigravity"
+            }
+            async fn info(&self) -> AgentInfo {
+                AgentInfo {
+                    id: "antigravity".into(),
+                    name: "Antigravity".into(),
+                    kind: AgentKind::Acp,
+                    installed: true,
+                    path: Some("/usr/bin/agy".into()),
+                    version: None,
+                    auth: AgentAuth {
+                        state: AuthState::Ok,
+                        methods: Vec::new(),
+                        account: None,
+                        provider: None,
+                        endpoint: None,
+                    },
+                    capabilities: AgentCapabilities::default(),
+                    error: None,
+                    rate_limits: Vec::new(),
+                    rate_limits_updated_at: None,
+                }
+            }
+            async fn authenticate(&self, _: &str) -> Result<AuthenticateResult> {
+                unreachable!()
+            }
+            async fn options(
+                &self,
+                _: Option<&Path>,
+                _: &BTreeMap<String, String>,
+            ) -> Result<AgentOptions> {
+                Ok(AgentOptions::default())
+            }
+            async fn list(&self, _: Option<String>) -> Result<SessionPage> {
+                Ok(SessionPage::default())
+            }
+            async fn read(&self, _: &str, _: Option<&Path>) -> Result<Transcript> {
+                Ok(Transcript::default())
+            }
+            async fn start(&self, _: StartRequest, _: EventSink) -> Result<Arc<dyn Session>> {
+                unreachable!()
+            }
+            async fn attach(
+                &self,
+                _: &str,
+                _: Option<&Path>,
+                _: EventSink,
+            ) -> Result<Arc<dyn Session>> {
+                unreachable!()
+            }
+            fn supports_rate_limit_refresh(&self) -> bool {
+                true
+            }
+            async fn refresh_rate_limits(&self) -> Option<Vec<RateLimit>> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                Some(self.limits.clone())
+            }
+            async fn shutdown(&self) {}
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::open(root.path().join(".verre"), root.path().into()).unwrap();
+        let limits = vec![
+            RateLimit {
+                label: "Gemini (5h)".into(),
+                used_percent: 3.0,
+                resets_at: Some(1_800_000_000_000),
+            },
+            RateLimit {
+                label: "Gemini (7d)".into(),
+                used_percent: 10.0,
+                resets_at: Some(1_800_500_000_000),
+            },
+        ];
+        let agent = Arc::new(RefreshAgent {
+            calls: AtomicUsize::new(0),
+            limits: limits.clone(),
+        });
+        let core = Core::new(
+            home,
+            Registry::new([agent.clone() as Arc<dyn Agent>]).unwrap(),
+        );
+        let initial = core.agents(false).await;
+        assert!(initial[0].rate_limits.is_empty());
+
+        let mut events = core.events.subscribe();
+        core.schedule_rate_limit_refreshes(Duration::from_secs(300));
+        let updated = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let verre_proto::rpc::ServerEvent::AgentChanged { agent } =
+                    &*events.recv().await.unwrap()
+                {
+                    if agent.id == "antigravity" && !agent.rate_limits.is_empty() {
+                        break agent.clone();
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(updated.rate_limits, limits);
+        assert_eq!(agent.calls.load(Ordering::SeqCst), 1);
+
+        // Within cooldown: does not re-run.
+        core.schedule_rate_limit_refresh("antigravity", Duration::from_secs(300));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(agent.calls.load(Ordering::SeqCst), 1);
+
+        // Zero max_age (explicit refresh): runs again.
+        core.schedule_rate_limit_refresh("antigravity", Duration::ZERO);
+        let _ = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let verre_proto::rpc::ServerEvent::AgentChanged { agent } =
+                    &*events.recv().await.unwrap()
+                {
+                    if agent.id == "antigravity" {
+                        break;
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(agent.calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
     async fn old_state_options_are_normalized_in_agent_options_and_thread_open() {
         let root = tempfile::tempdir().unwrap();
         let home = Home::open(root.path().join(".verre"), root.path().into()).unwrap();

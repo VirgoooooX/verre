@@ -30,6 +30,7 @@ import type {
 import { translate } from "~/i18n";
 import {
   type NotificationKind,
+  canonicalBadgeThreadId,
   computeBadgeCount,
   hasPopup,
   hasSound,
@@ -258,8 +259,9 @@ export function needsThreadAttention(thread: ThreadSummary) {
 }
 
 function isThreadVisible(threadId: string) {
-  const route = get().route;
-  return route.view === "thread" && route.threadId === threadId && !document.hidden;
+  const { route, handoffGroups } = get();
+  if (route.view !== "thread" || document.hidden || !document.hasFocus()) return false;
+  return canonicalBadgeThreadId(route.threadId, handoffGroups) === canonicalBadgeThreadId(threadId, handoffGroups);
 }
 
 function alertThread(thread: ThreadSummary, kind: NotificationKind, key: "notify.finished" | "notify.needsInput" | "notify.failed") {
@@ -274,11 +276,12 @@ function alertThread(thread: ThreadSummary, kind: NotificationKind, key: "notify
 }
 
 function noticeCompletion(thread: ThreadSummary) {
-  if (!get().threadsLoaded || thread.parent || isExcludedCodexThread(thread)) return;
+  if (!get().threadsLoaded || thread.parent || thread.archived || thread.internal || isExcludedCodexThread(thread)) return;
   const notif = resolvedNotificationSettings(get().settings);
   const visible = isThreadVisible(thread.id);
-  if (!visible && !get().unreadCompleted[thread.id]) {
-    set({ unreadCompleted: { ...get().unreadCompleted, [thread.id]: true } });
+  const unreadKey = canonicalBadgeThreadId(thread.id, get().handoffGroups);
+  if (!visible && !get().unreadCompleted[unreadKey]) {
+    set({ unreadCompleted: { ...get().unreadCompleted, [unreadKey]: true } });
   }
   if (notif.onComplete && (!notif.backgroundOnly || !visible)) {
     alertThread(thread, "complete", "notify.finished");
@@ -290,7 +293,7 @@ function noticeTransitions(threads: ThreadSummary[]) {
   const notif = resolvedNotificationSettings(get().settings);
   for (const thread of threads) {
     const before = get().threads[thread.id] ?? get().open[thread.id]?.summary;
-    if (!before || before.status === thread.status || thread.parent) continue;
+    if (!before || before.status === thread.status || thread.parent || thread.archived || thread.internal) continue;
     const visible = isThreadVisible(thread.id);
     const shouldAlert = !notif.backgroundOnly || !visible;
     if (thread.status === "awaiting_input") {
@@ -302,10 +305,21 @@ function noticeTransitions(threads: ThreadSummary[]) {
 }
 
 function clearUnread(threadId: string) {
-  if (!get().unreadCompleted[threadId]) return;
-  const unreadCompleted = { ...get().unreadCompleted };
-  delete unreadCompleted[threadId];
-  set({ unreadCompleted });
+  const { unreadCompleted, handoffGroups } = get();
+  const key = canonicalBadgeThreadId(threadId, handoffGroups);
+  const group = handoffGroups[key];
+  const ids = group ? [key, threadId, ...group.members] : [key, threadId];
+  let changed = false;
+  for (const id of ids) {
+    if (unreadCompleted[id]) {
+      changed = true;
+      break;
+    }
+  }
+  if (!changed) return;
+  const next = { ...unreadCompleted };
+  for (const id of ids) delete next[id];
+  set({ unreadCompleted: next });
 }
 
 function mergeSummaries(threads: ThreadSummary[]) {
@@ -539,10 +553,10 @@ let updateCheckDone = false;
 let lastBadgeCount: number | null = null;
 
 function syncBadge() {
-  const { app, threads, unreadCompleted, settings, connection } = get();
+  const { app, threads, unreadCompleted, settings, connection, handoffGroups } = get();
   if (!app) return;
   const notif = resolvedNotificationSettings(settings);
-  const count = computeBadgeCount(threads, unreadCompleted, notif);
+  const count = computeBadgeCount(threads, unreadCompleted, notif, handoffGroups);
   if (lastBadgeCount === count) return;
   lastBadgeCount = count;
   if (!app.remoteClient && connection === "open") {
@@ -606,7 +620,7 @@ export function startSync() {
     if (route.view === "thread") clearUnread(route.threadId);
   });
   const seen = () => {
-    if (document.hidden) return;
+    if (document.hidden || !document.hasFocus()) return;
     const notif = resolvedNotificationSettings(get().settings);
     if (notif.badgeClear === "on_window_focus") {
       if (Object.keys(get().unreadCompleted).length > 0) set({ unreadCompleted: {} });

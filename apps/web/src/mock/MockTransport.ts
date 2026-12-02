@@ -383,10 +383,8 @@ export class MockTransport implements Transport {
     const id = `${params.agentId}:${nativeId}`;
     const cwd = trimmed || `${HOME}\\.verre\\scratch\\${new Date().toISOString().slice(0, 10)}-${nativeId.slice(-6)}`;
     const base = agentOptions[params.agentId] ?? { options: [], commands: [] };
-    const options = structuredClone(base.options).map((option) => {
-      const value = params.options[option.id];
-      return value ? { ...option, currentValue: value } : option;
-    });
+    const defaults = this.threadDefaults(params.agentId, trimmed, params.options);
+    const { options } = withSelection(base, { ...defaults, ...params.options });
     const text = params.content.find((block) => block.type === "text");
     const title = text?.type === "text" ? text.text.split("\n")[0]!.slice(0, 60) : "New thread";
     const model = options.find((o) => o.category === "model");
@@ -518,6 +516,18 @@ export class MockTransport implements Transport {
 
   private handoffGroups: string[][] = [];
   private handoffActive = new Map<string, string>();
+  private threadDefaults(agentId: string, cwd: string, selected: Record<string, string | undefined>) {
+    const policy = this.settings.agentDefaults[agentId];
+    const defaults = policy?.options ?? {};
+    const model = agentOptions[agentId]?.options.find((option) => option.category === "model");
+    const modelId = model ? selected[model.id] ?? defaults[model.id] ?? model.currentValue : "";
+    return {
+      ...defaults,
+      ...policy?.thinkingByModel[modelId],
+      ...this.settings.projectPermissions[cwd]?.[agentId],
+    };
+  }
+
   private handlers: { [M in Method]: (params: Params<M>) => Result<M> | Promise<Result<M>> } = {
     "handoff.groups": () => this.handoffGroups.map(members=>({anchor:members[0]!,members:[...members],active:this.handoffActive.get(members[0]!)??members[0]!,markers:[]})),
     "handoff.group": ({ threadId }) => {
@@ -592,11 +602,12 @@ export class MockTransport implements Transport {
     "agents.options": (params) => {
       const options = agentOptions[params.agentId];
       if (!options) throw new RpcFailure("agent_unavailable", "This agent is not available");
+      const defaults = this.threadDefaults(params.agentId, params.cwd ?? "", params.selected ?? {});
       if (SESSION_OPTIONS.has(params.agentId) && !this.prepared.has(params.agentId)) {
-        if (!params.prepare) return { options: [], commands: [], needsSession: true };
+        if (!params.prepare) return { options: [], commands: [], defaults, needsSession: true };
         this.prepared.add(params.agentId);
       }
-      return { ...withSelection(options, params.selected ?? {}), needsSession: false };
+      return { ...withSelection(options, params.selected ?? {}), defaults, needsSession: false };
     },
     "projects.list": () => ({ projects: this.projects }),
     "projects.add": (params) => {
@@ -824,6 +835,11 @@ export class MockTransport implements Transport {
     "settings.update": (params) => {
       this.desktopOnly();
       this.settings = mergePatch(this.settings, params.patch) as typeof this.settings;
+      for (const defaults of Object.values(this.settings.agentDefaults)) {
+        defaults.options ??= {};
+        defaults.modelOptionId ??= null;
+        defaults.thinkingByModel ??= {};
+      }
       return this.settings;
     },
     "prefs.get": () => ({ prefs: (this.prefs ?? null) as never }),

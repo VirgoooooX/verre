@@ -4,9 +4,9 @@ use std::{
     path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, RwLock,
+        Arc, RwLock, Weak,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde_json::Value;
@@ -58,6 +58,8 @@ pub struct Core {
 struct Detection {
     agents: Option<Vec<AgentInfo>>,
     pending_rate_limits: BTreeSet<String>,
+    rate_limit_refreshing: BTreeSet<String>,
+    rate_limit_attempted: BTreeMap<String, Instant>,
 }
 
 impl Core {
@@ -507,6 +509,100 @@ impl Core {
         detection.pending_rate_limits.insert(agent_id.into());
     }
 
+    pub(crate) fn schedule_rate_limit_refreshes(self: &Arc<Self>, max_age: Duration) {
+        let ids: Vec<String> = self
+            .registry()
+            .all()
+            .filter(|agent| agent.supports_rate_limit_refresh())
+            .map(|agent| agent.id().to_owned())
+            .collect();
+        for id in ids {
+            self.schedule_rate_limit_refresh(&id, max_age);
+        }
+    }
+
+    pub(crate) fn schedule_rate_limit_refresh(self: &Arc<Self>, agent_id: &str, max_age: Duration) {
+        if self.is_shutting_down() || self.check_agent_enabled(agent_id).is_err() {
+            return;
+        }
+        let Ok(agent) = self.registry().get(agent_id) else {
+            return;
+        };
+        if !agent.supports_rate_limit_refresh() {
+            return;
+        }
+        {
+            let mut detection = self.detection.write().unwrap();
+            if detection.rate_limit_refreshing.contains(agent_id) {
+                return;
+            }
+            if !max_age.is_zero()
+                && detection
+                    .rate_limit_attempted
+                    .get(agent_id)
+                    .is_some_and(|at| at.elapsed() < max_age)
+            {
+                return;
+            }
+            if let Some(info) = detection
+                .agents
+                .as_ref()
+                .and_then(|agents| agents.iter().find(|info| info.id == agent_id))
+            {
+                if !info.installed || info.error.is_some() || info.auth.state == AuthState::Required
+                {
+                    return;
+                }
+                if !max_age.is_zero() {
+                    if let Some(updated_at) = info.rate_limits_updated_at {
+                        let age_ms = now().saturating_sub(updated_at);
+                        if age_ms >= 0 && (age_ms as u128) < max_age.as_millis() {
+                            return;
+                        }
+                    }
+                }
+            }
+            detection.rate_limit_refreshing.insert(agent_id.into());
+            detection
+                .rate_limit_attempted
+                .insert(agent_id.into(), Instant::now());
+        }
+        let weak = Arc::downgrade(self);
+        let id = agent_id.to_owned();
+        tokio::spawn(async move {
+            struct Guard {
+                core: Weak<Core>,
+                id: String,
+            }
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    if let Some(core) = self.core.upgrade() {
+                        core.detection
+                            .write()
+                            .unwrap()
+                            .rate_limit_refreshing
+                            .remove(&self.id);
+                    }
+                }
+            }
+            let _guard = Guard {
+                core: weak.clone(),
+                id: id.clone(),
+            };
+            let Some(limits) = agent.refresh_rate_limits().await else {
+                return;
+            };
+            if limits.is_empty() {
+                return;
+            }
+            if let Some(core) = weak.upgrade() {
+                if !core.is_shutting_down() {
+                    core.record_agent_rate_limits(&id, limits);
+                }
+            }
+        });
+    }
+
     fn save_agent_rate_limits(
         &self,
         agent_id: &str,
@@ -736,6 +832,7 @@ impl Core {
                         Some(AgentOptionsResult {
                             options: value.options.clone(),
                             commands: value.commands.clone(),
+                            defaults: None,
                             needs_session: false,
                         })
                     })
@@ -751,6 +848,7 @@ impl Core {
             return Ok(AgentOptionsResult {
                 options: independent.options,
                 commands: independent.commands,
+                defaults: None,
                 needs_session: true,
             });
         }
@@ -766,12 +864,113 @@ impl Core {
         let mut result = AgentOptionsResult {
             options: options.options,
             commands: options.commands,
+            defaults: None,
             needs_session: false,
         };
         normalize_agent_options(agent.id(), &mut result.options);
         self.home
             .change_state(|state| state.options.insert(key, result.clone()))?;
         Ok(result)
+    }
+
+    pub(crate) async fn agent_options_with_defaults(
+        &self,
+        params: AgentOptionsParams,
+    ) -> Result<AgentOptionsResult> {
+        let mut result = self.agent_options(params.clone()).await?;
+        let cwd = params.cwd.as_deref().filter(|path| !path.trim().is_empty());
+        let defaults = self
+            .thread_defaults(
+                &params.agent_id,
+                cwd.map(Path::new),
+                &params.selected.unwrap_or_default(),
+                Some(&result.options),
+            )
+            .await?;
+        result.defaults = Some(defaults);
+        Ok(result)
+    }
+
+    pub(crate) async fn thread_defaults(
+        &self,
+        agent_id: &str,
+        cwd: Option<&Path>,
+        selected: &BTreeMap<String, String>,
+        reported: Option<&[ConfigOption]>,
+    ) -> Result<BTreeMap<String, String>> {
+        let settings = self.home.settings();
+        let mut defaults = BTreeMap::new();
+        if let Some(agent) = settings.agent_defaults.get(agent_id) {
+            defaults.clone_from(&agent.options);
+            if let Some(id) = agent
+                .model_option_id
+                .as_ref()
+                .filter(|_| !agent.thinking_by_model.is_empty())
+            {
+                let native;
+                let model = if let Some(model) = selected.get(id).or_else(|| defaults.get(id)) {
+                    Some(model.as_str())
+                } else {
+                    let options = match reported {
+                        Some(options) => options,
+                        None => {
+                            native = self
+                                .agent_options(AgentOptionsParams {
+                                    agent_id: agent_id.to_owned(),
+                                    cwd: cwd.map(|path| path.to_string_lossy().into_owned()),
+                                    selected: None,
+                                    prepare: Some(true),
+                                })
+                                .await?;
+                            &native.options
+                        }
+                    };
+                    options
+                        .iter()
+                        .find(|option| option.id == *id)
+                        .map(|option| option.current_value.as_str())
+                };
+                if let Some(thinking) = model.and_then(|model| agent.thinking_by_model.get(model)) {
+                    defaults.extend(thinking.clone());
+                }
+            }
+        }
+        let project_options = |path: &Path| {
+            settings
+                .project_permissions
+                .get(path.to_string_lossy().as_ref())
+                .and_then(|agents| agents.get(agent_id))
+                .filter(|options| !options.is_empty())
+        };
+        if let Some(cwd) = cwd.filter(|_| {
+            settings.project_permissions.values().any(|agents| {
+                agents
+                    .get(agent_id)
+                    .is_some_and(|options| !options.is_empty())
+            })
+        }) {
+            let cwd = files::normalize(cwd);
+            if cwd.starts_with(files::normalize(self.home.root())) {
+                return Ok(defaults);
+            }
+            let direct = project_options(&cwd);
+            let worktrees = if direct.is_none() {
+                match workspace::Repository::discover(&cwd).await {
+                    Ok(Some(repo)) => repo.worktrees().await.ok(),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let inherited = worktrees
+                .as_ref()
+                .and_then(|tree| tree.main_root.as_deref())
+                .and_then(|path| project_options(Path::new(path)));
+            if let Some(project) = direct.or(inherited) {
+                crate::sessions::merge_thread_options(agent_id, &mut defaults, project.clone());
+            }
+        }
+        Ok(defaults)
     }
 
     pub(crate) fn cached_thread_options(&self, summary: &ThreadSummary) -> AgentOptionsResult {
@@ -811,6 +1010,7 @@ impl Core {
                 .unwrap_or_else(|| AgentOptionsResult {
                     options: Vec::new(),
                     commands: Vec::new(),
+                    defaults: None,
                     needs_session: false,
                 });
             if let Some(selected) = selected {
@@ -846,6 +1046,7 @@ impl Core {
                 AgentOptionsResult {
                     options: options.options,
                     commands: options.commands,
+                    defaults: None,
                     needs_session: false,
                 },
             )
@@ -1521,6 +1722,49 @@ fn normalize_agent_options(agent_id: &str, options: &mut [verre_proto::ConfigOpt
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn thread_defaults_keep_project_permissions_independent_of_model() {
+        let root = tempfile::tempdir().unwrap();
+        let project = files::normalize(root.path());
+        let home = Home::open(project.join("verre"), project.clone()).unwrap();
+        let core = Core::new(home, Registry::default());
+        core.update_settings(SettingsUpdateParams {
+            patch: json!({
+                "agentDefaults": { "codex": {
+                    "options": { "model": "first", "permissions": ":read-only", "approvalPolicy": "on-request" },
+                    "modelOptionId": "model",
+                    "thinkingByModel": { "first": { "effort": "high" }, "second": { "effort": "low" } }
+                } },
+                "projectPermissions": { (project.to_string_lossy().into_owned()): {
+                    "codex": { "sandbox": "workspace-write" }
+                } }
+            }),
+        }).await.unwrap();
+
+        let explicit = BTreeMap::from([("model".into(), "second".into())]);
+        let mut result = core
+            .thread_defaults("codex", Some(&project), &explicit, None)
+            .await
+            .unwrap();
+        crate::sessions::merge_thread_options("codex", &mut result, explicit);
+        assert_eq!(
+            result,
+            BTreeMap::from([
+                ("model".into(), "second".into()),
+                ("effort".into(), "low".into()),
+                ("approvalPolicy".into(), "on-request".into()),
+                ("sandbox".into(), "workspace-write".into()),
+            ])
+        );
+
+        let quick_chat = core
+            .thread_defaults("codex", None, &BTreeMap::new(), None)
+            .await
+            .unwrap();
+        assert_eq!(quick_chat["permissions"], ":read-only");
+        assert_eq!(quick_chat["effort"], "high");
+    }
 
     #[test]
     fn project_archive_only_changes_inactive_unpinned_roots_in_that_project() {

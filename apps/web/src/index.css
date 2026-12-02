@@ -561,6 +561,7 @@ html.dark[data-paper-grain="true"]::after {
   width: 100%;
   border-collapse: collapse;
   font-size: 0.8125rem;
+  overflow-wrap: break-word;
 }
 .chat-markdown th,
 .chat-markdown td {
@@ -570,6 +571,9 @@ html.dark[data-paper-grain="true"]::after {
 }
 .chat-markdown td code {
   white-space: nowrap;
+}
+.chat-markdown :is(th, td):first-child {
+  min-inline-size: 6em;
 }
 .chat-markdown tr:last-child td {
   border-bottom: 0;

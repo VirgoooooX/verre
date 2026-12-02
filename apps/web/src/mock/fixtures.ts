@@ -1174,6 +1174,8 @@ export function buildThreads(): MockThread[] {
 }
 
 export const settings: Settings = {
+  agentDefaults: {},
+  projectPermissions: {},
   agents: {
     codex: { enabled: true, binaryPath: null, extraArgs: [], env: {} },
     claude: { enabled: true, binaryPath: null, extraArgs: [], env: {} },

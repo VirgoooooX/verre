@@ -1,7 +1,7 @@
 import { AlertTriangleIcon, FileIcon, ImagePlusIcon, PlusIcon, SlashIcon, XIcon } from "lucide-react";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { client } from "~/api/client";
-import type { AgentInfo, ConfigOption, ContentBlock, QueuedMessage, SlashCommand } from "~/api/types";
+import type { AgentInfo, ConfigOption, ContentBlock, QueuedMessage, SlashCommand, ThreadUsage } from "~/api/types";
 import { useT } from "~/i18n";
 import { basename } from "~/lib/format";
 import { getDesktopChrome, listenFileDrops, pickSystemFiles } from "~/lib/desktopChrome";
@@ -12,6 +12,7 @@ import { Menu, MenuItem, MenuItemHint, MenuPopup, MenuTrigger, Tip } from "../ui
 import { Spinner } from "../ui/primitives";
 import { composerControlClass } from "./OptionPicker";
 import { HarnessModelPicker } from "./HarnessModelPicker";
+import { ComposerUsage } from "./ComposerUsage";
 import { VoiceButton } from "./VoiceButton";
 
 type Trigger = { kind: "mention" | "command"; query: string; start: number; end: number };
@@ -73,6 +74,7 @@ export interface ComposerProps {
   switchHint?: string;
   pickerError?: string;
   agent?: AgentInfo | null;
+  usage?: ThreadUsage | null;
   autoFocus?: boolean;
 }
 
@@ -613,6 +615,7 @@ export function Composer(props: ComposerProps) {
               </MenuPopup>
             </Menu>
             <div className="min-w-0 flex-1"/>
+            <ComposerUsage agent={props.agent} usage={props.usage} modelId={props.options.find((option) => option.category === "model")?.currentValue} />
             <HarnessModelPicker agents={props.pickerAgents??(props.agent?[props.agent]:[])} agent={props.agent} agentName={props.agentName}
               options={props.options} defaults={props.defaultOptions} open={modelMenu} onOpenChange={setModelMenu}
               query={modelSearch} onQuery={setModelSearch} onAgentChange={props.onAgentChange} onOptionChange={props.onOptionChange}

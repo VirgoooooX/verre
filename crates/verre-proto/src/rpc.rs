@@ -260,6 +260,8 @@ pub struct AuthenticateResult {
 pub struct AgentOptionsResult {
     pub options: Vec<ConfigOption>,
     pub commands: Vec<SlashCommand>,
+    #[serde(default)]
+    pub defaults: Option<BTreeMap<String, String>>,
     /// Nothing is cached yet and this agent only reports options from a session. The UI offers an explicit
     /// "load options" action (`prepare`) and otherwise starts the thread with the agent's defaults.
     #[serde(default)]
@@ -843,6 +845,15 @@ impl Default for NotificationSettings {
 
 // --- settings ----------------------------------------------------------------------------------
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export)]
+pub struct AgentDefaults {
+    pub options: BTreeMap<String, String>,
+    pub model_option_id: Option<String>,
+    pub thinking_by_model: BTreeMap<String, BTreeMap<String, String>>,
+}
+
 /// Per-agent launch settings. Verre passes nothing to an agent beyond what is listed here.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
@@ -954,6 +965,8 @@ pub struct VoiceTranscribeResult {
 pub struct Settings {
     /// Keyed by agent id. Missing entries mean defaults (enabled, auto-detected binary).
     pub agents: BTreeMap<String, AgentSettings>,
+    pub agent_defaults: BTreeMap<String, AgentDefaults>,
+    pub project_permissions: BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>>,
     pub custom_acp_agents: Vec<CustomAcpAgent>,
     /// Stop an idle agent process after this many minutes; the session is resumed on demand. 0 disables.
     pub idle_release_minutes: u32,
@@ -973,6 +986,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             agents: BTreeMap::new(),
+            agent_defaults: BTreeMap::new(),
+            project_permissions: BTreeMap::new(),
             custom_acp_agents: Vec::new(),
             idle_release_minutes: 30,
             close_to_tray: false,
