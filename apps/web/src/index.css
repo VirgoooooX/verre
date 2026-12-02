@@ -364,6 +364,18 @@ kbd,
   background: transparent;
 }
 
+.sidebar-scroll::-webkit-scrollbar-thumb {
+  background: transparent;
+}
+[data-sidebar-surface]:hover .sidebar-scroll::-webkit-scrollbar-thumb,
+.sidebar-scroll:hover::-webkit-scrollbar-thumb {
+  background: var(--app-scrollbar-thumb);
+}
+[data-sidebar-surface]:hover .sidebar-scroll::-webkit-scrollbar-thumb:hover,
+.sidebar-scroll:hover::-webkit-scrollbar-thumb:hover {
+  background: var(--app-scrollbar-thumb-hover);
+}
+
 /* Paper texture: a faint static grain over the whole window, never intercepting input. */
 
 html[data-paper-grain="true"]::after {

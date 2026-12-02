@@ -124,7 +124,7 @@ function StatusLabel({ thread, iconOnly }: { thread: ThreadSummary; iconOnly?: b
   );
 }
 
-const ROW_HEIGHT = { project: 34, thread: 31, more: 29, empty: 29, loadall: 37, section: 40, heading: 32, subgroup: 30 } as const;
+const ROW_HEIGHT = { project: 35, thread: 31, more: 29, empty: 29, loadall: 37, section: 40, heading: 32, subgroup: 30 } as const;
 
 type Heading = "active" | "quick" | "projects";
 
@@ -327,7 +327,7 @@ const ThreadRow = memo(function ThreadRow({
         <span
           className={cn(
             "min-w-0 flex-1 truncate text-start text-sm",
-            active || busy || unread ? "font-medium text-sidebar-foreground" : "text-sidebar-foreground/80 group-hover/sidebar-row:text-sidebar-foreground",
+            active || busy || unread ? "font-medium text-sidebar-foreground" : "text-sidebar-foreground/70 group-hover/sidebar-row:text-sidebar-foreground",
             thread.archived && "italic",
           )}
         >
@@ -460,7 +460,7 @@ const ProjectHeader = memo(function ProjectHeader({ row }: { row: Extract<Sideba
         else toast.error(errorMessage(error));
       });
   return (
-    <div className="group/project-folder relative pt-0.5">
+    <div className="group/project-folder relative pt-0.5 pb-px">
       <ContextMenu disabled={!real} content={() => <ProjectMenuItems project={project} onArchive={() => setArchiveOpen(true)} onRemove={() => void remove()} onIcon={()=>setIconOpen(true)} />}>
         <button
           type="button"
@@ -471,7 +471,7 @@ const ProjectHeader = memo(function ProjectHeader({ row }: { row: Extract<Sideba
           className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-popup-open:bg-sidebar-row-hover"
         >
           <ProjectIcon path={project.path} className="size-[22px] rounded-[4px]" />
-          <span className={cn("min-w-0 flex-1 truncate text-sm font-semibold", !project.exists || project.hidden ? "text-sidebar-muted-foreground" : "text-sidebar-foreground")}>
+          <span className={cn("min-w-0 flex-1 truncate text-sm font-medium", !project.exists || project.hidden ? "text-sidebar-muted-foreground" : "text-sidebar-foreground/90")}>
             {project.name}
             {suffix ? <span className="ms-1.5 font-normal text-xs text-sidebar-muted-foreground">{suffix}</span> : null}
           </span>
@@ -660,7 +660,7 @@ function VirtualRows({
     <div
       ref={scrollerRef}
       onScroll={(event) => setView({ top: event.currentTarget.scrollTop, height: event.currentTarget.clientHeight })}
-      className="min-h-0 flex-1 overflow-y-auto px-2 pb-2 [scrollbar-gutter:stable]"
+      className="sidebar-scroll min-h-0 flex-1 overflow-y-auto px-2 pb-2 [scrollbar-gutter:stable]"
     >
       <div style={{ height: offsets.at(-1), position: "relative" }}>
         <div style={{ transform: `translateY(${offsets[start]}px)` }}>
@@ -1259,7 +1259,7 @@ export function SidebarContent() {
 
   return (
     <RenameContext value={setRenaming}>
-      <div className="flex h-full min-h-0 flex-col">
+      <div data-sidebar-surface className="flex h-full min-h-0 flex-col">
         <div {...drag} className={cn("flex h-(--workspace-topbar-height) shrink-0 items-center gap-1 ps-4 pe-2", chromeClass)}>
           <VerreMark className="size-4.5" />
           <span className="ms-1 flex-1 truncate font-medium text-sm tracking-tight">{t("app.name")}</span>
