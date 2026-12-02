@@ -375,10 +375,10 @@ function ChildSessionCapsule({ threadId, call, callRunning }: { threadId: string
       )}
     >
       <AgentIcon agentId={agentId} className="size-4 shrink-0" />
-      <span className="shrink-0 font-medium">{t("item.delegatedTo", { agent: agent?.name ?? agentId })}</span>
-      <span className="min-w-0 flex-1 truncate text-muted-foreground">{summary?.title}</span>
+      <span className="shrink-0 whitespace-nowrap font-medium">{t("item.delegatedTo", { agent: agent?.name ?? agentId })}</span>
+      <span className="min-w-0 flex-1 truncate text-muted-foreground">{summary?.title ?? call.title}</span>
       <ChildOutcome child={summary} call={call} callRunning={callRunning} />
-      <span className="shrink-0 text-xs text-muted-foreground group-hover/capsule:text-foreground">{t("item.inspect")}</span>
+      <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground group-hover/capsule:text-foreground">{t("item.inspect")}</span>
     </button>
   );
 }

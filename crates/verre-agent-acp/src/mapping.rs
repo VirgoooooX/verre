@@ -581,11 +581,30 @@ pub fn patch_tool(tool: &mut ToolCall, value: &Value) {
             _ => tool.status,
         };
     }
-    if let Some(input) = value.get("rawInput").filter(|value| !value.is_null()) {
+    if let Some(input) = value
+        .get("rawInput")
+        .filter(|value| !value.is_null())
+        .or_else(|| value.get("args").filter(|value| !value.is_null()))
+    {
         tool.input = Some(input.clone());
     }
     if let Some(output) = value.get("rawOutput").filter(|value| !value.is_null()) {
         tool.output = Some(output.clone());
+    }
+    if tool.kind == ToolKind::Other && tool.name.as_deref().is_some_and(is_agent_tool_name) {
+        tool.kind = ToolKind::Agent;
+    }
+    if tool.kind == ToolKind::Agent {
+        if let Some(derived) = derive_agent_title(tool.name.as_deref(), tool.input.as_ref()) {
+            if tool.title.is_empty()
+                || tool
+                    .name
+                    .as_deref()
+                    .is_some_and(|name| tool.title == name || tool.title == format!("Run {name}"))
+            {
+                tool.title = derived;
+            }
+        }
     }
     if let Some(content) = value["content"].as_array() {
         tool.content = content.iter().filter_map(tool_content).collect();
@@ -603,6 +622,45 @@ pub fn patch_tool(tool: &mut ToolCall, value: &Value) {
             })
             .collect();
     }
+}
+
+fn is_agent_tool_name(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "invoke_subagent"
+            | "define_subagent"
+            | "manage_subagents"
+            | "send_message"
+            | "swarm"
+            | "subagent"
+            | "spawn_agent"
+            | "spawnagent"
+    )
+}
+
+fn derive_agent_title(name: Option<&str>, input: Option<&Value>) -> Option<String> {
+    let input = input?;
+    let keys: &[&str] = match name.unwrap_or_default().to_ascii_lowercase().as_str() {
+        "invoke_subagent" => &["Role", "role", "Prompt", "prompt"],
+        "swarm" => &["title", "name", "action", "brief"],
+        "send_message" => &["Recipient", "recipient", "Message", "message"],
+        _ => &["Role", "role", "title", "name", "Prompt", "prompt", "task"],
+    };
+    let text = keys.iter().find_map(|key| {
+        input[*key]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    })?;
+    let first = text.lines().next().unwrap_or(text).trim();
+    if first.is_empty() {
+        return None;
+    }
+    let mut shortened: String = first.chars().take(80).collect();
+    if first.chars().count() > 80 {
+        shortened.push('…');
+    }
+    Some(shortened)
 }
 
 fn tool_content(value: &Value) -> Option<ToolContent> {
@@ -623,5 +681,34 @@ fn tool_content(value: &Value) -> Option<ToolContent> {
             _ => None,
         },
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tool_tests {
+    use super::*;
+
+    #[test]
+    fn promotes_antigravity_subagent_tool_from_other_and_uses_role_title() {
+        let mut tool = new_tool("call_1".into());
+        patch_tool(
+            &mut tool,
+            &json!({
+                "name": "invoke_subagent",
+                "kind": "other",
+                "title": "Run invoke_subagent",
+                "status": "in_progress",
+                "args": {
+                    "Role": "UI Inspector Demo",
+                    "Prompt": "Read ChildOutcome.tsx and summarize."
+                }
+            }),
+        );
+        assert_eq!(tool.kind, ToolKind::Agent);
+        assert_eq!(tool.title, "UI Inspector Demo");
+        assert_eq!(
+            tool.input.as_ref().and_then(|v| v["Prompt"].as_str()),
+            Some("Read ChildOutcome.tsx and summarize.")
+        );
     }
 }

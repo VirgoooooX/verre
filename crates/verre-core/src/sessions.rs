@@ -151,30 +151,46 @@ impl Core {
                 .log(&format!("Opening {id} failed ({:?}): {error}", error.code));
         })?;
         let mut snapshot = thread.snapshot(limit);
-        // Refresh imported desktop history on open, not just on the background indexing cadence.
-        // Never attach the runtime or mutate the original store for this read.
-        if snapshot.thread.agent_id == "antigravity"
-            && snapshot.thread.source == ThreadSource::Desktop
-            && !snapshot.thread.live
+        // Refresh imported desktop history and linked child transcripts on open, not just on
+        // the background indexing cadence. Never attach the runtime or mutate the original store.
+        if !snapshot.thread.live
+            && ((snapshot.thread.agent_id == "antigravity"
+                && (snapshot.thread.source == ThreadSource::Desktop
+                    || snapshot.thread.parent.is_some()))
+                || (snapshot.thread.agent_id == "codex" && snapshot.thread.parent.is_some()))
         {
-            let registry = self.registry();
-            if let Ok(agent) = registry.get("antigravity") {
-                match agent.read_without_runtime(&snapshot.thread.native_id).await {
-                    Ok(Some(transcript)) => {
-                        let summary = self
-                            .store
-                            .get(id)?
-                            .unwrap_or_else(|| snapshot.thread.clone());
-                        thread.refresh_history(summary, transcript);
-                        snapshot = thread.snapshot(limit);
-                    }
-                    Ok(None) => self.home.log(&format!(
-                        "Desktop history unavailable for {id}; keeping prior cached transcript"
-                    )),
-                    Err(error) => self
-                        .home
-                        .log(&format!("Desktop history refresh for {id}: {error}")),
+            let refreshed = if snapshot.thread.agent_id == "antigravity" {
+                let registry = self.registry();
+                if let Ok(agent) = registry.get("antigravity") {
+                    agent.read_without_runtime(&snapshot.thread.native_id).await
+                } else {
+                    Ok(None)
                 }
+            } else {
+                #[cfg(feature = "codex")]
+                {
+                    self.read_codex_store(&snapshot.thread.native_id).await
+                }
+                #[cfg(not(feature = "codex"))]
+                {
+                    Ok(None)
+                }
+            };
+            match refreshed {
+                Ok(Some(transcript)) => {
+                    let summary = self
+                        .store
+                        .get(id)?
+                        .unwrap_or_else(|| snapshot.thread.clone());
+                    thread.refresh_history(summary, transcript);
+                    snapshot = thread.snapshot(limit);
+                }
+                Ok(None) => self.home.log(&format!(
+                    "Local history unavailable for {id}; keeping prior cached transcript"
+                )),
+                Err(error) => self
+                    .home
+                    .log(&format!("Local history refresh for {id}: {error}")),
             }
         }
         if !snapshot.thread.live {
@@ -558,26 +574,30 @@ impl Thread {
         if previous == state.children {
             return;
         }
-        let Timeline {
-            items, children, ..
-        } = &mut *state;
-        let updated: Vec<_> = items
-            .iter_mut()
-            .filter_map(|item| {
-                let ItemKind::ToolCall(call) = &mut item.kind else {
-                    return None;
-                };
-                let current = children
-                    .get(&call.call_id)
-                    .map(Vec::as_slice)
-                    .unwrap_or_default();
-                if current == call.child_thread_ids {
-                    return None;
-                }
-                call.child_thread_ids = current.to_vec();
-                Some(item.clone())
-            })
-            .collect();
+        let updated: Vec<_> = {
+            let Timeline {
+                items,
+                children,
+                native_children,
+                session,
+                ..
+            } = &mut *state;
+            let live = session.is_some();
+            items
+                .iter_mut()
+                .filter_map(|item| {
+                    let ItemKind::ToolCall(call) = &mut item.kind else {
+                        return None;
+                    };
+                    let current = merge_child_ids(children, native_children, live, &call.call_id);
+                    if current == call.child_thread_ids {
+                        return None;
+                    }
+                    call.child_thread_ids = current;
+                    Some(item.clone())
+                })
+                .collect()
+        };
         for item in updated {
             state.emit(&core, ThreadEvent::ItemUpdated { item });
         }
@@ -1657,6 +1677,25 @@ impl Thread {
     }
 }
 
+fn merge_child_ids(
+    linked: &HashMap<String, Vec<String>>,
+    native: &HashMap<String, Vec<String>>,
+    live: bool,
+    call_id: &str,
+) -> Vec<String> {
+    let mut ids = linked.get(call_id).cloned().unwrap_or_default();
+    if live {
+        if let Some(extra) = native.get(call_id) {
+            for id in extra {
+                if !ids.contains(id) {
+                    ids.push(id.clone());
+                }
+            }
+        }
+    }
+    ids
+}
+
 fn raw_prefix_len(entries: &[RawEntry]) -> usize {
     if !entries
         .first()
@@ -1813,11 +1852,12 @@ impl Timeline {
 
     fn decorate(&self, kind: &mut ItemKind) {
         if let ItemKind::ToolCall(call) = kind {
-            call.child_thread_ids = self
-                .children
-                .get(&call.call_id)
-                .cloned()
-                .unwrap_or_default();
+            call.child_thread_ids = merge_child_ids(
+                &self.children,
+                &self.native_children,
+                self.session.is_some(),
+                &call.call_id,
+            );
         }
     }
 

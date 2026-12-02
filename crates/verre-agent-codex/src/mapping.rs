@@ -334,10 +334,10 @@ fn tool(item_type: &str, id: &str, raw: &Value, streaming: bool) -> Option<ToolC
         }
         "collabAgentToolCall" => {
             tool.kind = ToolKind::Agent;
-            tool.title = string(raw, "tool").unwrap_or_else(|| "Collaborate with agent".into());
+            tool.title = collab_title(raw);
             tool.input = non_null(&raw["prompt"]);
             tool.output = non_null(&raw["agentsStates"]);
-            if raw["tool"] == "spawnAgent" {
+            if matches!(raw["tool"].as_str(), Some("spawnAgent" | "spawn_agent")) {
                 tool.child_thread_ids = array(&raw["receiverThreadIds"])
                     .iter()
                     .filter_map(Value::as_str)
@@ -347,7 +347,7 @@ fn tool(item_type: &str, id: &str, raw: &Value, streaming: bool) -> Option<ToolC
         }
         "subAgentActivity" => {
             tool.kind = ToolKind::Agent;
-            tool.title = string(raw, "kind").unwrap_or_else(|| "Sub-agent activity".into());
+            tool.title = subagent_activity_title(raw);
             tool.output = Some(raw.clone());
             if let Some(id) = raw["agentThreadId"].as_str() {
                 tool.child_thread_ids = vec![format!("codex:{id}")];
@@ -378,6 +378,45 @@ fn mcp_content(raw: &Value) -> Option<ToolContent> {
 
 fn non_null(raw: &Value) -> Option<Value> {
     (!raw.is_null()).then(|| raw.clone())
+}
+
+fn short_line(text: &str) -> Option<String> {
+    let first = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let mut out: String = first.chars().take(72).collect();
+    if first.chars().count() > 72 {
+        out.push('…');
+    }
+    Some(out)
+}
+
+fn collab_title(raw: &Value) -> String {
+    let verb = match raw["tool"].as_str() {
+        Some("spawnAgent" | "spawn_agent") => "Spawn agent",
+        Some("sendInput" | "send_input") => "Send input to agent",
+        Some("wait" | "waitAgent" | "wait_agent") => "Wait for agent",
+        Some("resumeAgent" | "resume_agent") => "Resume agent",
+        Some("closeAgent" | "close_agent") => "Close agent",
+        Some(other) if !other.trim().is_empty() => other,
+        _ => "Collaborate with agent",
+    };
+    let label = ["agentNickname", "nickname", "agentRole", "role", "prompt"]
+        .into_iter()
+        .find_map(|key| raw[key].as_str().and_then(short_line));
+    match label {
+        Some(label) => format!("{verb} · {label}"),
+        None => verb.into(),
+    }
+}
+
+fn subagent_activity_title(raw: &Value) -> String {
+    let kind = string(raw, "kind").unwrap_or_else(|| "Sub-agent activity".into());
+    let label = ["agentNickname", "nickname", "agentRole", "role"]
+        .into_iter()
+        .find_map(|key| raw[key].as_str().and_then(short_line));
+    match label {
+        Some(label) => format!("{label} · {kind}"),
+        None => kind,
+    }
 }
 
 pub(crate) fn diffs(raw: &Value) -> Vec<ToolContent> {

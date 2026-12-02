@@ -255,6 +255,11 @@ function SubSessionsPill({ summary }: { summary: ThreadSummary }) {
   const children = useChildren(summary.id);
   const drawer = useStore((s) => s.rightDrawer);
   const count = Math.max(summary.childCount, children.length);
+  useEffect(() => {
+    if (summary.childCount > 0) {
+      void actions.fetchChildren(summary.id).catch(() => undefined);
+    }
+  }, [summary.id, summary.childCount]);
   if (count === 0) return null;
   const active =
     (drawer?.kind === "children" && drawer.parentId === summary.id) ||
@@ -444,7 +449,7 @@ function ThreadHeader({ thread, threadId, activeId }: { thread: OpenThread | und
           </Tip>
         ) : null}
         {summary.archived ? <Badge variant="secondary">{t("sidebar.archived")}</Badge> : null}
-        <SubSessionsPill summary={summary} />
+        <SubSessionsPill summary={active} />
         <ChangesPill threadId={threadId} cwd={cwd} />
         {local && cwd ? <OpenMenu cwd={cwd} /> : null}
         <Menu>

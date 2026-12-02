@@ -9,7 +9,8 @@ use std::{
 };
 use verre_agent_api::{ItemDraft, Result, SessionPage, SessionRecord, Transcript};
 use verre_proto::{
-    ContentBlock, ItemKind, NoticeLevel, StopReason, ThreadSource, ToolCall, ToolKind, ToolStatus,
+    ContentBlock, ItemKind, NoticeLevel, StopReason, ThreadSource, ToolCall, ToolContent, ToolKind,
+    ToolStatus,
 };
 
 pub(super) fn str_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
@@ -68,14 +69,98 @@ pub(super) fn item(id: String, turn: Option<&str>, ts: Option<i64>, kind: ItemKi
     }
 }
 pub(super) fn tool_kind(name: &str) -> ToolKind {
-    match name {
+    match name.to_ascii_lowercase().as_str() {
         "read" => ToolKind::Read,
         "edit" | "write" => ToolKind::Edit,
-        "bash" => ToolKind::Execute,
+        "bash" | "powershell" | "pwsh" | "sh" | "shell" => ToolKind::Execute,
         "find" | "grep" | "ls" => ToolKind::Search,
+        "subagent" | "agent" | "task" | "delegate" | "spawn_agent" | "invoke_subagent" => {
+            ToolKind::Agent
+        }
         n if n.starts_with("mcp__") => ToolKind::Mcp,
         _ => ToolKind::Other,
     }
+}
+fn first_arg<'a>(input: Option<&'a Value>, keys: &[&str]) -> Option<&'a str> {
+    let input = input?;
+    keys.iter().find_map(|key| {
+        input
+            .get(*key)?
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    })
+}
+fn tool_title(name: &str, kind: ToolKind, input: Option<&Value>) -> String {
+    let derived = match kind {
+        ToolKind::Execute => first_arg(input, &["command", "cmd", "commandLine", "CommandLine"]),
+        ToolKind::Read | ToolKind::Edit => first_arg(input, &["path", "file_path", "filePath"]),
+        ToolKind::Agent => first_arg(
+            input,
+            &[
+                "role",
+                "Role",
+                "agent",
+                "description",
+                "task",
+                "Task",
+                "prompt",
+                "Prompt",
+            ],
+        ),
+        _ => None,
+    };
+    match derived {
+        Some(value) => {
+            let line = value.lines().next().unwrap_or(value).trim();
+            if line.chars().count() > 80 {
+                format!("{}…", line.chars().take(80).collect::<String>())
+            } else {
+                line.to_owned()
+            }
+        }
+        None => name.into(),
+    }
+}
+pub(super) fn refresh_tool_display(value: &mut ToolCall) {
+    let name = value.name.as_deref().unwrap_or("tool");
+    value.kind = tool_kind(name);
+    value.title = tool_title(name, value.kind, value.input.as_ref());
+    value.content = tool_content(value.kind, value.input.as_ref(), value.output.as_ref());
+}
+fn tool_content(kind: ToolKind, input: Option<&Value>, output: Option<&Value>) -> Vec<ToolContent> {
+    let text_out = output
+        .map(|value| {
+            let raw = text(value);
+            if !raw.is_empty() {
+                raw
+            } else {
+                text(&value["content"])
+            }
+        })
+        .unwrap_or_default();
+    if kind == ToolKind::Execute {
+        let command =
+            first_arg(input, &["command", "cmd", "commandLine", "CommandLine"]).map(str::to_owned);
+        let cwd = first_arg(input, &["cwd", "workdir", "workingDirectory"]).map(str::to_owned);
+        if command.is_some() || !text_out.is_empty() {
+            return vec![ToolContent::Terminal {
+                command,
+                cwd,
+                output: text_out,
+                exit_code: output
+                    .and_then(|value| {
+                        value["exitCode"]
+                            .as_i64()
+                            .or_else(|| value["exit_code"].as_i64())
+                    })
+                    .and_then(|code| i32::try_from(code).ok()),
+            }];
+        }
+    } else if !text_out.is_empty() {
+        return vec![ToolContent::Text { text: text_out }];
+    }
+    Vec::new()
 }
 pub(super) fn tool(
     call_id: &str,
@@ -84,15 +169,18 @@ pub(super) fn tool(
     input: Option<Value>,
     output: Option<Value>,
 ) -> ToolCall {
+    let kind = tool_kind(name);
+    let title = tool_title(name, kind, input.as_ref());
+    let content = tool_content(kind, input.as_ref(), output.as_ref());
     ToolCall {
         call_id: call_id.into(),
-        kind: tool_kind(name),
+        kind,
         name: Some(name.into()),
-        title: name.into(),
+        title,
         status,
         input,
         output,
-        content: vec![],
+        content,
         locations: vec![],
         child_thread_ids: vec![],
     }
@@ -281,6 +369,7 @@ fn transcript(rows: &[Value]) -> Transcript {
                         ToolStatus::Completed
                     };
                     value.output = message.get("content").cloned();
+                    refresh_tool_display(&mut value);
                     if let Some(old) = items.iter_mut().find(|i| i.id == tool_id(id)) {
                         old.kind = ItemKind::ToolCall(value);
                     } else {
@@ -398,7 +487,10 @@ pub(super) fn list(root: &Path) -> SessionPage {
             origin: Some("Pi JSONL".into()),
             model,
             resumable: true,
-            parent_native_id: None,
+            parent_native_id: str_at(header, "parentSession")
+                .or_else(|| str_at(header, "parentSessionId"))
+                .or_else(|| str_at(header, "parentThreadId"))
+                .map(str::to_owned),
             internal: false,
         });
     }
@@ -420,5 +512,43 @@ mod tests {
         let result = transcript(&rows);
         assert!(!format!("{:?}", result.items).contains("abandoned"));
         assert!(format!("{:?}", result.items).contains("latest"));
+    }
+
+    #[test]
+    fn classifies_pi_subagent_and_powershell_tools_with_readable_content() {
+        let agent = tool(
+            "call-1",
+            "subagent",
+            ToolStatus::Completed,
+            Some(json!({"role": "Code Auditor", "task": "Inspect links.rs"})),
+            Some(json!([{"type": "text", "text": "Done auditing"}])),
+        );
+        assert_eq!(agent.kind, ToolKind::Agent);
+        assert_eq!(agent.title, "Code Auditor");
+        assert_eq!(
+            agent.content,
+            vec![ToolContent::Text {
+                text: "Done auditing".into()
+            }]
+        );
+
+        let shell = tool(
+            "call-2",
+            "powershell",
+            ToolStatus::Completed,
+            Some(json!({"command": "pi -p hello", "cwd": "L:/Web/verre"})),
+            Some(json!({"content": [{"type": "text", "text": "ok"}], "exitCode": 0})),
+        );
+        assert_eq!(shell.kind, ToolKind::Execute);
+        assert_eq!(shell.title, "pi -p hello");
+        assert_eq!(
+            shell.content,
+            vec![ToolContent::Terminal {
+                command: Some("pi -p hello".into()),
+                cwd: Some("L:/Web/verre".into()),
+                output: "ok".into(),
+                exit_code: Some(0),
+            }]
+        );
     }
 }

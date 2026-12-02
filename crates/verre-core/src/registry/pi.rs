@@ -1,7 +1,9 @@
 //! Direct Pi stdio JSONL transport; no ACP bridge, injected extension, or alternate runtime.
 mod history;
 
-use history::{item, message_id, message_items, stop_reason, str_at, tool, tool_id};
+use history::{
+    item, message_id, message_items, refresh_tool_display, stop_reason, str_at, tool, tool_id,
+};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -307,8 +309,10 @@ impl Rpc {
                         ToolStatus::Completed
                     };
                     value.output = record.get("result").cloned();
+                    refresh_tool_display(&mut value);
                     live.tools.remove(call_id);
                 } else {
+                    refresh_tool_display(&mut value);
                     live.tools.insert(call_id.into(), value.clone());
                 }
                 self.emit(SessionEvent::Item(item(

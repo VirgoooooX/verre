@@ -48,6 +48,29 @@ fn app_server() {
             initialized = true;
             continue;
         }
+        if message["id"] == "child-command" {
+            assert_eq!(message["result"], json!({"decision": "accept"}));
+            send(event(
+                "serverRequest/resolved",
+                json!({"threadId": "child-thread-1", "requestId": "child-command"}),
+            ));
+            send(event(
+                "item/completed",
+                json!({"threadId": "thread-1", "turnId": "turn-1", "item": {
+                    "type": "collabAgentToolCall",
+                    "id": "spawn-1",
+                    "tool": "spawnAgent",
+                    "prompt": "Check repository tests",
+                    "receiverThreadIds": ["child-thread-1"],
+                    "status": "completed",
+                }}),
+            ));
+            send(event(
+                "turn/completed",
+                json!({"threadId": "thread-1", "turn": {"id": "turn-1", "status": "completed"}}),
+            ));
+            continue;
+        }
         if message["id"] == "server-command" {
             assert_eq!(message["result"], json!({"decision": "accept"}));
             send(event(
@@ -153,6 +176,31 @@ fn app_server() {
                     );
                 }
                 json!({"thread": {"id": format!("thread-{started}"), "status": {"type": "idle"}}, "model": "fixture"})
+            }
+            "turn/start" if scenario.as_deref() == Some("child-approval") => {
+                send(event(
+                    "item/started",
+                    json!({"threadId": "thread-1", "turnId": "turn-1", "item": {
+                        "type": "collabAgentToolCall",
+                        "id": "spawn-1",
+                        "tool": "spawnAgent",
+                        "prompt": "Check repository tests",
+                        "receiverThreadIds": ["child-thread-1"],
+                        "status": "inProgress",
+                    }}),
+                ));
+                send(json!({
+                    "id": "child-command",
+                    "method": "item/commandExecution/requestApproval",
+                    "params": {
+                        "threadId": "child-thread-1",
+                        "turnId": "child-turn-1",
+                        "itemId": "child-cmd",
+                        "command": "cargo test",
+                        "availableDecisions": ["accept", "decline"],
+                    }
+                }));
+                json!({"turn": {"id": "turn-1", "status": "inProgress"}})
             }
             "turn/start" if params["threadId"] == "thread-1" => {
                 assert_eq!(
@@ -389,6 +437,7 @@ fn text(text: &str) -> ContentBlock {
 
 async fn test_adapter() {
     test_info_rate_limits().await;
+    test_child_approval_routing().await;
     let agent = CodexAgent::new(Some(env::current_exe().unwrap()));
     let info = agent.info().await;
     assert_eq!(info.version.as_deref(), Some("0.169.0"));
@@ -700,6 +749,66 @@ async fn test_info_rate_limits() {
         }
         agent.shutdown().await;
     }
+}
+
+async fn test_child_approval_routing() {
+    let mut spec = SpawnSpec::new(env::current_exe().unwrap());
+    spec.args.push("child-approval".into());
+    let agent = CodexAgent::from_spec(Some(spec));
+    let (sink, mut events) = mpsc::unbounded_channel();
+    let session = agent
+        .start(
+            StartRequest {
+                cwd: PathBuf::from("scratch"),
+                options: BTreeMap::new(),
+                content: vec![text("spawn a child")],
+            },
+            sink,
+        )
+        .await
+        .unwrap();
+    let mut saw_spawn = false;
+    let request = loop {
+        if let SessionEvent::Item(item) = recv(&mut events).await {
+            match item.kind {
+                ItemKind::ToolCall(tool) if tool.call_id == "spawn-1" => {
+                    assert_eq!(tool.kind, ToolKind::Agent);
+                    assert_eq!(tool.title, "Spawn agent · Check repository tests");
+                    assert_eq!(tool.child_thread_ids, ["codex:child-thread-1"]);
+                    saw_spawn = true;
+                }
+                ItemKind::Request(request) => break request,
+                _ => {}
+            }
+        }
+    };
+    assert!(saw_spawn);
+    assert_eq!(request.title, "Sub-agent · Approve command execution");
+    assert_eq!(request.detail.as_deref(), Some("cargo test"));
+    session
+        .respond(
+            &request.request_id,
+            RequestResolution::Selected {
+                option_id: "accept".into(),
+            },
+        )
+        .await
+        .unwrap();
+    loop {
+        if let SessionEvent::Item(item) = recv(&mut events).await {
+            if matches!(
+                item.kind,
+                ItemKind::TurnEnd {
+                    stop_reason: StopReason::EndTurn,
+                    ..
+                }
+            ) {
+                break;
+            }
+        }
+    }
+    session.detach().await;
+    agent.shutdown().await;
 }
 
 async fn recv(events: &mut mpsc::UnboundedReceiver<SessionEvent>) -> SessionEvent {

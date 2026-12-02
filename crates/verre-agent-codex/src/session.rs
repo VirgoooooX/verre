@@ -342,10 +342,15 @@ impl Live {
         }
     }
 
-    pub(crate) fn request(&self, id: Id, method: &str, params: &Value) -> bool {
+    pub(crate) fn request(&self, id: Id, method: &str, params: &Value, from_child: bool) -> bool {
         let Some(mut pending) = Pending::new(id, method, params) else {
             return false;
         };
+        if from_child {
+            if let ItemKind::Request(request) = &mut pending.item.kind {
+                request.title = format!("Sub-agent · {}", request.title);
+            }
+        }
         let mut state = self.state.lock().unwrap();
         if state.closed || self.sink.is_closed() {
             return false;
@@ -954,6 +959,7 @@ impl Session for Live {
             .await;
         let mut app = self.app.state.lock().unwrap();
         app.threads.remove(&self.id);
+        app.child_parents.retain(|_, parent| parent != &self.id);
         self.close(None);
     }
 

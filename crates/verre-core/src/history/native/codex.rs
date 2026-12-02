@@ -621,6 +621,28 @@ fn rollout_item(event: &Value, ts: Option<i64>) -> Option<ItemDraft> {
             "status": if done { item["status"].as_str().unwrap_or("completed") } else { "inProgress" },
             "completedAtMs": if done { ts } else { None },
         }),
+        "CollabAgentToolCall" => json!({
+            "id": native_id,
+            "type": "collabAgentToolCall",
+            "tool": item["tool"],
+            "prompt": item["prompt"],
+            "receiverThreadIds": item["receiver_thread_ids"]
+                .as_array()
+                .or_else(|| item["receiverThreadIds"].as_array()),
+            "agentsStates": item.get("agents_states").or_else(|| item.get("agentsStates")),
+            "agentNickname": item.get("agent_nickname").or_else(|| item.get("agentNickname")),
+            "role": item.get("role").or_else(|| item.get("agentRole")),
+            "status": if done { item["status"].as_str().unwrap_or("completed") } else { "inProgress" },
+            "completedAtMs": if done { ts } else { None },
+        }),
+        "SubAgentActivity" => json!({
+            "id": native_id,
+            "type": "subAgentActivity",
+            "kind": item["kind"],
+            "agentThreadId": item["agent_thread_id"].as_str().or_else(|| item["agentThreadId"].as_str()),
+            "agentNickname": item.get("agent_nickname").or_else(|| item.get("agentNickname")),
+            "role": item.get("role").or_else(|| item.get("agentRole")),
+        }),
         "UserMessage" | "AgentMessage" => return None,
         other => {
             verre_agent_api::drift::report("codex", "rollout item", Some(other));
@@ -734,21 +756,40 @@ fn projected_item(raw: &Value, ts: Option<i64>, turn_id: Option<String>) -> Opti
                 .join("\n"),
             streaming: false,
         },
-        "subAgentActivity" => ItemKind::ToolCall(ToolCall {
-            call_id: id.clone(),
-            kind: ToolKind::Agent,
-            name: None,
-            title: string(raw, "kind")?,
-            status: ToolStatus::Completed,
-            input: None,
-            output: Some(json!({ "agentThreadId": raw["agentThreadId"] })),
-            content: Vec::new(),
-            locations: Vec::new(),
-            child_thread_ids: Vec::new(),
-        }),
+        "subAgentActivity" => {
+            let kind = string(raw, "kind")?;
+            let child_thread_ids = string(raw, "agentThreadId")
+                .map(|child| vec![format!("codex:{child}")])
+                .unwrap_or_default();
+            ItemKind::ToolCall(ToolCall {
+                call_id: id.clone(),
+                kind: ToolKind::Agent,
+                name: None,
+                title: subagent_activity_title(raw, &kind),
+                status: ToolStatus::Completed,
+                input: None,
+                output: Some(json!({ "agentThreadId": raw["agentThreadId"], "kind": kind })),
+                content: Vec::new(),
+                locations: Vec::new(),
+                child_thread_ids,
+            })
+        }
         "commandExecution" | "collabAgentToolCall" => {
             let command = string(raw, "command");
             let collab = raw["type"] == "collabAgentToolCall";
+            let tool_name = string(raw, "tool");
+            let child_thread_ids =
+                if collab && matches!(tool_name.as_deref(), Some("spawnAgent" | "spawn_agent")) {
+                    raw["receiverThreadIds"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(|child| format!("codex:{child}"))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
             ItemKind::ToolCall(ToolCall {
                 call_id: id.clone(),
                 kind: if collab {
@@ -756,8 +797,12 @@ fn projected_item(raw: &Value, ts: Option<i64>, turn_id: Option<String>) -> Opti
                 } else {
                     ToolKind::Execute
                 },
-                name: string(raw, "tool"),
-                title: command.clone().unwrap_or_else(|| "Codex tool".into()),
+                name: tool_name,
+                title: if collab {
+                    collab_title(raw)
+                } else {
+                    command.clone().unwrap_or_else(|| "Codex tool".into())
+                },
                 status: match raw["status"].as_str() {
                     Some("inProgress" | "in_progress") => ToolStatus::InProgress,
                     Some("failed" | "declined") => ToolStatus::Failed,
@@ -766,7 +811,16 @@ fn projected_item(raw: &Value, ts: Option<i64>, turn_id: Option<String>) -> Opti
                 input: Some(
                     json!({ "prompt": raw["prompt"], "completedAtMs": raw["completedAtMs"] }),
                 ),
-                output: collab.then(|| json!({ "receiverThreadIds": raw["receiverThreadIds"] })),
+                output: collab.then(|| {
+                    if !raw["agentsStates"].is_null() {
+                        json!({
+                            "receiverThreadIds": raw["receiverThreadIds"],
+                            "agentsStates": raw["agentsStates"],
+                        })
+                    } else {
+                        json!({ "receiverThreadIds": raw["receiverThreadIds"] })
+                    }
+                }),
                 content: if collab {
                     Vec::new()
                 } else {
@@ -780,7 +834,7 @@ fn projected_item(raw: &Value, ts: Option<i64>, turn_id: Option<String>) -> Opti
                     }]
                 },
                 locations: Vec::new(),
-                child_thread_ids: Vec::new(),
+                child_thread_ids,
             })
         }
         _ => return None,
@@ -791,6 +845,44 @@ fn projected_item(raw: &Value, ts: Option<i64>, turn_id: Option<String>) -> Opti
         turn_id,
         kind,
     })
+}
+
+fn short_line(text: &str) -> Option<String> {
+    let first = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let mut out: String = first.chars().take(72).collect();
+    if first.chars().count() > 72 {
+        out.push('…');
+    }
+    Some(out)
+}
+
+fn collab_title(raw: &Value) -> String {
+    let verb = match raw["tool"].as_str() {
+        Some("spawnAgent" | "spawn_agent") => "Spawn agent",
+        Some("sendInput" | "send_input") => "Send input to agent",
+        Some("wait" | "waitAgent" | "wait_agent") => "Wait for agent",
+        Some("resumeAgent" | "resume_agent") => "Resume agent",
+        Some("closeAgent" | "close_agent") => "Close agent",
+        Some(other) if !other.trim().is_empty() => other,
+        _ => "Collaborate with agent",
+    };
+    let label = ["agentNickname", "nickname", "agentRole", "role", "prompt"]
+        .into_iter()
+        .find_map(|key| raw[key].as_str().and_then(short_line));
+    match label {
+        Some(label) => format!("{verb} · {label}"),
+        None => verb.into(),
+    }
+}
+
+fn subagent_activity_title(raw: &Value, kind: &str) -> String {
+    let label = ["agentNickname", "nickname", "agentRole", "role"]
+        .into_iter()
+        .find_map(|key| raw[key].as_str().and_then(short_line));
+    match label {
+        Some(label) => format!("{label} · {kind}"),
+        None => kind.into(),
+    }
 }
 
 #[cfg(test)]
@@ -1113,5 +1205,55 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn parses_collab_and_subagent_activity_rollout_items() {
+        let spawn = rollout_item(
+            &json!({
+                "type": "item_completed",
+                "turn_id": "turn-1",
+                "item": {
+                    "type": "CollabAgentToolCall",
+                    "id": "call-spawn",
+                    "tool": "spawnAgent",
+                    "prompt": "Audit child drawer layout",
+                    "receiver_thread_ids": ["child-42"],
+                    "status": "completed"
+                }
+            }),
+            Some(1000),
+        )
+        .expect("collab rollout item");
+        let ItemKind::ToolCall(spawn_tool) = spawn.kind else {
+            panic!("expected tool call");
+        };
+        assert_eq!(spawn_tool.kind, ToolKind::Agent);
+        assert_eq!(spawn_tool.name.as_deref(), Some("spawnAgent"));
+        assert_eq!(spawn_tool.title, "Spawn agent · Audit child drawer layout");
+        assert_eq!(spawn_tool.child_thread_ids, ["codex:child-42"]);
+
+        let activity = rollout_item(
+            &json!({
+                "type": "item_completed",
+                "turn_id": "turn-1",
+                "item": {
+                    "type": "SubAgentActivity",
+                    "id": "act-1",
+                    "kind": "started",
+                    "agent_thread_id": "child-42",
+                    "role": "Layout Auditor"
+                }
+            }),
+            Some(1001),
+        )
+        .expect("subagent activity rollout item");
+        let ItemKind::ToolCall(act_tool) = activity.kind else {
+            panic!("expected tool call");
+        };
+        assert_eq!(act_tool.kind, ToolKind::Agent);
+        assert_eq!(act_tool.title, "Layout Auditor · started");
+        assert_eq!(act_tool.child_thread_ids, ["codex:child-42"]);
+        assert_eq!(act_tool.output.as_ref().unwrap()["kind"], "started");
     }
 }

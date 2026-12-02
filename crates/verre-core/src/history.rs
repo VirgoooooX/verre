@@ -598,7 +598,7 @@ impl Core {
     }
 
     #[cfg(feature = "codex")]
-    async fn read_codex_store(&self, native_id: &str) -> Result<Option<Transcript>> {
+    pub(crate) async fn read_codex_store(&self, native_id: &str) -> Result<Option<Transcript>> {
         let Some(root) = self
             .registry()
             .history_paths

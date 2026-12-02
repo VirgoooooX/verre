@@ -148,14 +148,14 @@ function ChildSessionsList({ parentId }: { parentId: string }) {
             <AgentIcon agentId={child.agentId} className="size-4 shrink-0" />
             <span className="min-w-0 flex-1 truncate text-sm">{child.title}</span>
             {child.parent?.callId === null ? (
-              <span className="shrink-0 text-2xs text-muted-foreground/80">{t(`drawer.link.${child.parent.confidence}`)}</span>
+              <span className="shrink-0 whitespace-nowrap text-2xs text-muted-foreground/80">{t(`drawer.link.${child.parent.confidence}`)}</span>
             ) : null}
             <ChildOutcome
               child={child}
               call={calls.get(child.id)}
               callRunning={calls.get(child.id)?.status === "in_progress" && !!parent && (parent.live || parent.status !== "idle")}
             />
-            <span className="w-8 shrink-0 text-right text-xs tabular-nums text-muted-foreground">{relativeTime(child.updatedAt, t, now)}</span>
+            <span className="shrink-0 whitespace-nowrap text-right text-xs tabular-nums text-muted-foreground">{relativeTime(child.updatedAt, t, now)}</span>
           </button>
         ))}
       </div>

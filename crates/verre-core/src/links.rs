@@ -90,7 +90,16 @@ impl Projection {
                         .or_else(|| {
                             string(
                                 input,
-                                &["command", "cmd", "CommandLine", "commandLine", "prompt"],
+                                &[
+                                    "command",
+                                    "cmd",
+                                    "CommandLine",
+                                    "commandLine",
+                                    "prompt",
+                                    "Prompt",
+                                    "task",
+                                    "Task",
+                                ],
                             )
                         })
                         .or_else(|| input.as_str())
@@ -98,14 +107,18 @@ impl Projection {
                     let mut targets = invocations(command);
                     let activity = tool.kind == ToolKind::Agent
                         && summary.agent_id == "codex"
-                        && tool.title == "started"
+                        && (tool.title == "started"
+                            || tool
+                                .output
+                                .as_ref()
+                                .is_some_and(|output| output["kind"] == "started"))
                         && tool
                             .output
                             .as_ref()
                             .is_some_and(|output| output["agentThreadId"].is_string());
                     if tool.kind == ToolKind::Agent
                         && (summary.agent_id != "codex"
-                            || tool.name.as_deref() == Some("spawnAgent")
+                            || matches!(tool.name.as_deref(), Some("spawnAgent" | "spawn_agent"))
                             || activity)
                     {
                         targets.push(summary.agent_id.clone());
@@ -490,6 +503,7 @@ fn invocations(command: &str) -> Vec<String> {
             "claude" => ("claude", &["-p", "--print"]),
             "agy" => ("antigravity", &["-p", "--prompt"]),
             "devin" => ("devin", &["-p", "--print", "--prompt"]),
+            "pi" => ("pi", &["-p", "--print"]),
             _ => continue,
         };
         if args.into_iter().any(|(arg, quoted)| {
@@ -1313,5 +1327,69 @@ session_id={}",
             matcher.consider("acp:parent".into(), call);
             assert!(matcher.finish().is_none(), "{call:?} {candidate:?}");
         }
+    }
+
+    #[test]
+    fn antigravity_parallel_subagents_bind_each_call_id_by_uppercase_prompt() {
+        let mut parent = child("antigravity");
+        parent.id = "antigravity:parent".into();
+        parent.native_id = "parent".into();
+        parent.source = ThreadSource::Verre;
+        let call_a = ItemKind::ToolCall(verre_proto::ToolCall {
+            call_id: "call_a".into(),
+            kind: ToolKind::Agent,
+            name: Some("invoke_subagent".into()),
+            title: "Drawer Layout Reader".into(),
+            status: ToolStatus::Completed,
+            input: Some(serde_json::json!({
+                "Role": "Drawer Layout Reader",
+                "Prompt": "Read RightDrawer.tsx and summarize switching."
+            })),
+            output: None,
+            content: Vec::new(),
+            locations: Vec::new(),
+            child_thread_ids: Vec::new(),
+        });
+        let call_b = ItemKind::ToolCall(verre_proto::ToolCall {
+            call_id: "call_b".into(),
+            kind: ToolKind::Agent,
+            name: Some("invoke_subagent".into()),
+            title: "Sidebar Tree Reader".into(),
+            status: ToolStatus::Completed,
+            input: Some(serde_json::json!({
+                "Role": "Sidebar Tree Reader",
+                "Prompt": "Read Sidebar.tsx and summarize tree rows."
+            })),
+            output: None,
+            content: Vec::new(),
+            locations: Vec::new(),
+            child_thread_ids: Vec::new(),
+        });
+        let items = [(&call_a, None, None), (&call_b, None, None)];
+        let projection = Projection::from_items(&parent, items.into_iter(), None);
+        assert_eq!(projection.calls.len(), 2);
+
+        let mut child_b = child("antigravity");
+        child_b.id = "antigravity:child-b".into();
+        child_b.native_id = "child-b".into();
+        child_b.source = ThreadSource::Cli;
+        let mut matcher = Matcher::new(
+            &child_b,
+            Some("antigravity:parent"),
+            Some("Read Sidebar.tsx and summarize tree rows."),
+        );
+        for call in &projection.calls {
+            matcher.consider("antigravity:parent".into(), call);
+        }
+        let link = matcher.finish().expect("exact call match");
+        assert_eq!(link.thread_id, "antigravity:parent");
+        assert_eq!(link.call_id.as_deref(), Some("call_b"));
+        assert_eq!(link.confidence, LinkConfidence::Exact);
+    }
+
+    #[test]
+    fn recognizes_pi_print_mode_invocation() {
+        assert_eq!(invocations("pi -p 'summarize repo'"), vec!["pi"]);
+        assert_eq!(invocations("pi --print 'summarize repo'"), vec!["pi"]);
     }
 }

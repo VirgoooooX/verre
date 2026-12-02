@@ -93,7 +93,7 @@ function segment(items: Item[], running: boolean): Segment[] {
       if (item.type === "turn_end" || (item.type === "agent_message" && !item.streaming)) break;
       continue;
     }
-    current.live = isLive(current.items.at(-1)!);
+    current.live = current.items.some(isLive);
     break;
   }
   return segments;
@@ -290,21 +290,27 @@ function WorkGroup({ items, live, threadId }: { items: Item[]; live: boolean; th
   }
 
   if (live) {
-    const done = items.slice(0, -1);
-    const current = items.at(-1)!;
+    const runningItems = items.filter(isLive);
+    const activeItems = runningItems.length > 0 ? runningItems : [items.at(-1)!];
+    const activeIds = new Set(activeItems.map((item) => item.id));
+    const done = items.filter((item) => !activeIds.has(item.id));
     return (
       <div data-work-group="live">
-        <WorkLogRow
-          icon={<LayersIcon className="size-4" />}
-          expanded={open}
-          onToggle={() => setOpen(!open)}
-          label={<span className="text-secondary-label">{plural(t, done.length, "group.completedOne", "group.completed")}</span>}
-        >
-          {open ? <GroupItems items={done} threadId={threadId} /> : null}
-        </WorkLogRow>
-        <div data-item-id={current.id}>
-          <ItemView item={current} threadId={threadId} />
-        </div>
+        {done.length > 0 ? (
+          <WorkLogRow
+            icon={<LayersIcon className="size-4" />}
+            expanded={open}
+            onToggle={() => setOpen(!open)}
+            label={<span className="text-secondary-label">{plural(t, done.length, "group.completedOne", "group.completed")}</span>}
+          >
+            {open ? <GroupItems items={done} threadId={threadId} /> : null}
+          </WorkLogRow>
+        ) : null}
+        {activeItems.map((current) => (
+          <div key={current.id} data-item-id={current.id}>
+            <ItemView item={current} threadId={threadId} />
+          </div>
+        ))}
       </div>
     );
   }

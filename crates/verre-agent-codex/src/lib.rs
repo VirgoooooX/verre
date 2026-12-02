@@ -442,6 +442,7 @@ fn auth_methods(requirements: &Value) -> Vec<AuthMethod> {
 struct AppState {
     closed: bool,
     threads: HashMap<String, Weak<Live>>,
+    child_parents: HashMap<String, String>,
     limits: BTreeMap<String, Value>,
     limits_revision: u64,
 }
@@ -737,8 +738,83 @@ impl App {
     fn close(&self, error: Option<String>) {
         let mut state = self.state.lock().unwrap();
         state.closed = true;
+        state.child_parents.clear();
         for live in state.threads.drain().filter_map(|(_, live)| live.upgrade()) {
             live.close(error.clone());
+        }
+    }
+
+    fn resolve_live(state: &AppState, thread_id: &str) -> Option<(Arc<Live>, bool)> {
+        if let Some(live) = state.threads.get(thread_id).and_then(Weak::upgrade) {
+            return Some((live, false));
+        }
+        Self::resolve_ancestor(state, thread_id).map(|live| (live, true))
+    }
+
+    fn resolve_ancestor(state: &AppState, thread_id: &str) -> Option<Arc<Live>> {
+        let mut current = thread_id;
+        for _ in 0..8 {
+            let parent = state.child_parents.get(current)?;
+            if parent == current {
+                return None;
+            }
+            if let Some(live) = state.threads.get(parent).and_then(Weak::upgrade) {
+                return Some(live);
+            }
+            current = parent;
+        }
+        None
+    }
+
+    fn track_children(state: &mut AppState, method: &str, params: &Value) {
+        if method == "thread/started" {
+            let thread = &params["thread"];
+            let parent = mapping::string(thread, "parentThreadId")
+                .or_else(|| {
+                    mapping::string(
+                        &thread["source"]["subagent"]["thread_spawn"],
+                        "parent_thread_id",
+                    )
+                })
+                .or_else(|| {
+                    mapping::string(
+                        &thread["source"]["subAgent"]["threadSpawn"],
+                        "parentThreadId",
+                    )
+                });
+            if let (Some(child), Some(parent)) = (mapping::string(thread, "id"), parent) {
+                if child != parent {
+                    state.child_parents.insert(child, parent);
+                }
+            }
+            return;
+        }
+        if !matches!(method, "item/started" | "item/completed") {
+            return;
+        }
+        let Some(parent) = params["threadId"].as_str() else {
+            return;
+        };
+        let item = &params["item"];
+        match item["type"].as_str() {
+            Some("collabAgentToolCall") => {
+                for child in mapping::array(&item["receiverThreadIds"])
+                    .iter()
+                    .filter_map(Value::as_str)
+                {
+                    if child != parent {
+                        state.child_parents.insert(child.into(), parent.into());
+                    }
+                }
+            }
+            Some("subAgentActivity") => {
+                if let Some(child) = item["agentThreadId"].as_str() {
+                    if child != parent {
+                        state.child_parents.insert(child.into(), parent.into());
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -751,6 +827,7 @@ impl App {
                 Incoming::Notification { method, params } => {
                     let params = params.unwrap_or_default();
                     let mut state = app.state.lock().unwrap();
+                    Self::track_children(&mut state, &method, &params);
                     if method == "account/rateLimits/updated" {
                         state.limits_revision += 1;
                         let new = &params["rateLimits"];
@@ -776,6 +853,10 @@ impl App {
                     } else if let Some(id) = params["threadId"].as_str() {
                         if let Some(live) = state.threads.get(id).and_then(Weak::upgrade) {
                             live.notification(&method, &params);
+                        } else if method == "serverRequest/resolved" {
+                            if let Some(parent) = Self::resolve_ancestor(&state, id) {
+                                parent.notification(&method, &params);
+                            }
                         }
                     } else if mapping::global_notice(&method) {
                         for live in state.threads.values().filter_map(Weak::upgrade) {
@@ -785,16 +866,13 @@ impl App {
                 }
                 Incoming::Request { id, method, params } => {
                     let params = params.unwrap_or_default();
-                    let live = params["threadId"].as_str().and_then(|thread_id| {
-                        app.state
-                            .lock()
-                            .unwrap()
-                            .threads
-                            .get(thread_id)
-                            .and_then(Weak::upgrade)
+                    let target = params["threadId"].as_str().and_then(|thread_id| {
+                        let state = app.state.lock().unwrap();
+                        Self::resolve_live(&state, thread_id)
                     });
-                    let supported =
-                        live.is_some_and(|live| live.request(id.clone(), &method, &params));
+                    let supported = target.is_some_and(|(live, from_child)| {
+                        live.request(id.clone(), &method, &params, from_child)
+                    });
                     if !supported {
                         let _ = app
                             .peer
