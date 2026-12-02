@@ -215,7 +215,7 @@ export function ChangesPanel({ threadId }: { threadId: string }) {
     <>
       <div {...drag} className={cn("flex h-(--workspace-topbar-height) shrink-0 items-center gap-2 border-b ps-4 pe-2", chromeClass)}>
         <FileDiffIcon className="size-4 shrink-0 text-muted-foreground" />
-        <span className="text-sm font-medium">{t("changes.title")}</span>
+        <span className="shrink-0 whitespace-nowrap text-sm font-medium">{t("changes.title")}</span>
         {repo?.branch ? (
           <span className="inline-flex min-w-0 items-center gap-1 text-xs text-muted-foreground" title={repo.root ?? undefined}>
             <GitBranchIcon className="size-3 shrink-0" />
