@@ -45,6 +45,7 @@ import { ProjectIcon, ProjectIconDialog } from "../ProjectIcon";
 import { FolderBrowser } from "../FolderBrowser";
 import { useNow } from "../hooks";
 import { RenameDialog } from "../RenameDialog";
+import { projectActivityAt } from "../chat/ProjectPicker";
 import { Button } from "../ui/button";
 import { OverlayScrollArea } from "../ui/OverlayScrollArea";
 import {
@@ -734,6 +735,7 @@ function VirtualRows({
   rows,
   activeId,
   now,
+  onHeightChange,
   onToggleMore,
   onToggleSection,
   onToggleGroup,
@@ -742,6 +744,7 @@ function VirtualRows({
   rows: SidebarRow[];
   activeId: string | null;
   now: number;
+  onHeightChange: (height: number) => void;
   onToggleMore: (path: string) => void;
   onToggleSection: (group: SectionGroup, open: boolean) => void;
   onToggleGroup: (group: string, open: boolean) => void;
@@ -759,11 +762,14 @@ function VirtualRows({
     const scroller = scrollerRef.current;
     if (!scroller) return;
     const update = () => setView({ top: scroller.scrollTop, height: scroller.clientHeight });
-    const observer = new ResizeObserver(update);
+    const observer = new ResizeObserver(([entry]) => {
+      update();
+      if (entry) onHeightChange(entry.contentRect.height);
+    });
     observer.observe(scroller);
     update();
     return () => observer.disconnect();
-  }, []);
+  }, [onHeightChange]);
 
   const overscan = 600;
   const start = Math.max(0, upperBound(offsets, view.top - overscan) - 1);
@@ -1021,8 +1027,11 @@ function ProjectFilter({selected,onSelect}:{selected:string|null;onSelect:(v:str
   const [query,setQuery]=useState("");
   const input=useRef<HTMLInputElement>(null);
   const current=projects.find(p=>p.path===selected);
-  const filtered=projects.filter(p=>(showHidden||!p.hidden)&&!isQuickChatPath(p.path,dataDir)&&!isScratchOrTempPath(p.path)
-    &&(p.name+" "+p.path).toLowerCase().includes(query.trim().toLowerCase()));
+  const search = query.trim().toLowerCase();
+  const filtered = projects
+    .filter((p) => (showHidden || !p.hidden) && !isQuickChatPath(p.path, dataDir) && !isScratchOrTempPath(p.path)
+      && `${p.name} ${p.path}`.toLowerCase().includes(search))
+    .sort((a, b) => (projectActivityAt(b) ?? 0) - (projectActivityAt(a) ?? 0) || a.name.localeCompare(b.name));
   const choose=(v:string|null)=>{onSelect(v);setOpen(false);};
   return <Popover open={open} onOpenChange={v=>{setOpen(v);if(v)setQuery("");}}>
     <PopoverTrigger aria-label={t("project.filter")} title={current?.name??t("project.all")} data-project-filter
@@ -1221,7 +1230,7 @@ export function SidebarContent() {
       const key = normalize(project.path);
       const list = byProject.get(key) ?? [];
       const newest = list.reduce<number | null>((max, thread) => Math.max(max ?? 0, thread.updatedAt), null);
-      const latest = newest ?? (project.threadCount === 0 ? project.lastActivityAt : project.lastRootActivityAt);
+      const latest = newest ?? projectActivityAt(project);
       const busy = list.some((thread) => needsThreadAttention(thread) || !!unreadCompleted[thread.id]);
       const containsActive = key === activeKey || list.some((thread) => thread.id === activeId);
       // Folders the user added (no sessions of their own yet) or pinned stay listed even when empty.
@@ -1243,6 +1252,7 @@ export function SidebarContent() {
   const projectCursors = useStore((s) => s.projectCursors);
   const threadsCursor = useStore((s) => s.threadsCursor);
   const groupsOpen = usePrefs((s) => s.sidebarGroupsOpen);
+  const [listHeight, setListHeight] = useState(0);
   const [expandedMore, setExpandedMore] = useState<Record<string, boolean>>({});
   const [childrenOpen, setChildrenOpen] = useState<Record<string, boolean>>({});
   const [childrenLoading, setChildrenLoading] = useState<Record<string, boolean>>({});
@@ -1360,7 +1370,15 @@ export function SidebarContent() {
       }
       const expanded = !!expandedMore[project.path];
       const activeIndex = normal.findIndex((thread) => thread.id === activeId || thread.id === activeThread?.parent?.threadId);
-      const limit = expanded ? normal.length : Math.max(PAGE, activeIndex + 1);
+      let available = 0;
+      if (project.path === projectPath) {
+        const occupied = out.reduce((height, row) => height + rowHeight(row), 0);
+        const footer = (groups.archivedShelf.length > 0 ? ROW_HEIGHT.section : 0)
+          + (automated.length > 0 ? ROW_HEIGHT.subgroup : 0);
+        available = listHeight - occupied - footer;
+        if (remote > 0 || normal.length * ROW_HEIGHT.thread > available) available -= ROW_HEIGHT.more;
+      }
+      const limit = expanded ? normal.length : Math.max(PAGE, activeIndex + 1, Math.floor(available / ROW_HEIGHT.thread));
       for (const thread of normal.slice(0, limit)) {
         const wtInfo = groups.worktreeParent.get(normalize(thread.cwd));
         pushThread(thread, "t", wtInfo?.label);
@@ -1450,6 +1468,7 @@ export function SidebarContent() {
     groups,
     unreadCompleted,
     projectExpanded,
+    listHeight,
     expandedMore,
     groupsOpen,
     childrenOpen,
@@ -1527,6 +1546,7 @@ export function SidebarContent() {
           rows={rows}
           activeId={activeId}
           now={now}
+          onHeightChange={setListHeight}
           onToggleMore={toggleMore}
           onToggleSection={toggleSection}
           onToggleGroup={toggleGroup}

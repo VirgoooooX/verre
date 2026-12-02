@@ -569,18 +569,22 @@ public final class MainActivity extends Activity {
         super.onActivityResult(request, result, data);
         if (request == PICK_FILE) {
             pickingFile = false;
-            Uri[] files = WebChromeClient.FileChooserParams.parseResult(result, data);
-            if (files != null) {
-                for (Uri file : files) {
-                    if (!"content".equals(file.getScheme()) || checkUriPermission(file, Process.myPid(),
-                            Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION) != PackageManager.PERMISSION_GRANTED) {
-                        files = null;
-                        break;
-                    }
-                }
-            }
-            completeFileSelection(files);
+            completeFileSelection(result == RESULT_OK && data != null ? selectedFiles(data) : null);
         }
+    }
+
+    private Uri[] selectedFiles(Intent data) {
+        var clip = data.getClipData();
+        Uri[] files = new Uri[clip == null ? 1 : clip.getItemCount()];
+        for (int index = 0; index < files.length; index++) {
+            Uri file = clip == null ? data.getData() : clip.getItemAt(index).getUri();
+            if (file == null || !"content".equals(file.getScheme()) || checkUriPermission(file, Process.myPid(),
+                    Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION) != PackageManager.PERMISSION_GRANTED) {
+                return null;
+            }
+            files[index] = file;
+        }
+        return files;
     }
 
     private void completeFileSelection(Uri[] files) {
