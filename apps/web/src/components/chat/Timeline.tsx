@@ -33,6 +33,7 @@ import { WorkLogRow } from "./WorkLog";
 /** The window counts rendered rows, not items: a long run of tool calls folds into one row. */
 const INITIAL_ROWS = 60;
 const PAGE_ROWS = 40;
+const OLDER_PREFETCH_DISTANCE = 600;
 const BOTTOM_SLACK = 48;
 const USER_INTENT_MS = 320;
 const TOUCH_DRAG_PX = 10;
@@ -987,7 +988,6 @@ function ScrollingTimeline({
   const items = useMemo(() => thread?.items ?? [], [thread?.items]);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const sentinelRef = useRef<HTMLDivElement>(null);
   const [memory] = useState(() => scrollMemory.get(memoryKey));
   const initialFollowing = memory ? memory.following : true;
   const followRef = useRef<FollowMode>(initialFollowing ? "following" : "released");
@@ -1088,23 +1088,22 @@ function ScrollingTimeline({
     [persistMemory, syncAtBottom],
   );
 
+  const hasUpwardIntent = useCallback(() =>
+    performance.now() <= userUpUntilRef.current || pointerScrollRef.current
+    || middleAutoscrollRef.current || draggingInsideRef.current, []);
+
   const pinToBottom = useCallback(() => {
     const scroller = scrollerRef.current;
     if (!scroller || readThread()?.holdScrollForSend) return;
     const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
     const prev = lastScrollRef.current;
-    const userUp =
-      performance.now() <= userUpUntilRef.current ||
-      pointerScrollRef.current ||
-      middleAutoscrollRef.current ||
-      draggingInsideRef.current;
-    if (restoredRef.current && userUp && maxTop >= prev.maxTop && scroller.scrollTop < prev.top - 1) {
+    if (restoredRef.current && hasUpwardIntent() && maxTop >= prev.maxTop && scroller.scrollTop < prev.top - 1) {
       commitRelease(scroller);
       return;
     }
     writeScrollTop(scroller, scroller.scrollHeight);
     persistMemory(scroller, true);
-  }, [commitRelease, persistMemory, readThread, writeScrollTop]);
+  }, [commitRelease, hasUpwardIntent, persistMemory, readThread, writeScrollTop]);
 
   /** The only place the window returns to the tail: the reader explicitly came back to the latest
    * messages. Pinning and scrolling never trim, so loading older rows cannot be undone in a loop. */
@@ -1129,7 +1128,7 @@ function ScrollingTimeline({
   const revealOlder = useCallback(async () => {
     const current = readThread();
     const scroller = scrollerRef.current;
-    if (!current || !scroller) return;
+    if (!current || !scroller || prependAnchorRef.current) return;
     commitRelease(scroller);
     const row = firstRowRef.current;
     if (row > 0) {
@@ -1142,16 +1141,25 @@ function ScrollingTimeline({
     }
     if (!current.hasMore || current.loadingOlder) return;
     const start = effectiveStartRef.current;
+    const windowId = startRowRef.current?.id ?? start?.id;
     await loadOlder();
     const currentScroller = scrollerRef.current;
     const after = readThread();
-    if (!mountedRef.current || !currentScroller || !after || !start || followRef.current !== "released" || effectiveStartRef.current?.id !== start.id) return;
+    if (!mountedRef.current || !currentScroller || !after || !start || followRef.current !== "released"
+      || (startRowRef.current?.id ?? start.id) !== windowId) return;
     const rows = buildRows(after.items, isRunningStatus(after.summary.status), dockRequests, order).segments;
     const index = startRowIndex(rows, start);
     if (index <= 0) return;
     prependAnchorRef.current = captureVisibleAnchor(currentScroller);
     setStartRow(rowStart(first(rows[Math.max(0, index - PAGE_ROWS)]!)));
   }, [readThread, loadOlder, dockRequests, commitRelease, order]);
+
+  const loadOlderNearTop = useCallback((scroller: HTMLDivElement) => {
+    if (restoredRef.current && scroller.scrollTop <= OLDER_PREFETCH_DISTANCE
+      && (firstRowRef.current > 0 || readThread()?.hasMore)) {
+      void revealOlder();
+    }
+  }, [readThread, revealOlder]);
 
   const loaded = !!thread;
 
@@ -1333,6 +1341,9 @@ function ScrollingTimeline({
     }
 
     if (followRef.current === "released") {
+      const previous = lastScrollRef.current;
+      const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      if (hasUpwardIntent() && maxTop >= previous.maxTop && scroller.scrollTop < previous.top - 1) return;
       /** Rows above the reader can shrink, as when a finished turn folds its narration. */
       const anchor = lastAnchorRef.current;
       const row = anchor ? findRowByItemId(scroller, anchor.itemId) : null;
@@ -1359,6 +1370,7 @@ function ScrollingTimeline({
     loadOlder,
     loadThrough,
     readThread,
+    hasUpwardIntent,
     enterFollow,
     persistMemory,
     pinToBottom,
@@ -1407,6 +1419,20 @@ function ScrollingTimeline({
     const scroller = scrollerRef.current;
     if (!scroller) return;
     let touch: { x: number; y: number; target: EventTarget | null } | null = null;
+    let olderFrame = 0;
+    const noteUpwardIntent = () => {
+      if (scroller.scrollTop <= 1) {
+        loadOlderNearTop(scroller);
+      } else if (hasScrollableHistory(scroller)) {
+        userUpUntilRef.current = performance.now() + USER_INTENT_MS;
+        if (!olderFrame) {
+          olderFrame = requestAnimationFrame(() => {
+            olderFrame = 0;
+            if (scroller.scrollTop <= 1) loadOlderNearTop(scroller);
+          });
+        }
+      }
+    };
 
     const finishPointerInteraction = () => {
       const wasPointerScroll = pointerScrollRef.current;
@@ -1427,9 +1453,7 @@ function ScrollingTimeline({
       if (event.ctrlKey) return;
       markInteractedScroller(scroller);
       if (event.deltaY < 0) {
-        if (hasScrollableHistory(scroller) && isTimelineScrollTarget(event.target, scroller, event.deltaY, event)) {
-          userUpUntilRef.current = performance.now() + USER_INTENT_MS;
-        }
+        if (isTimelineScrollTarget(event.target, scroller, event.deltaY, event)) noteUpwardIntent();
       } else if (event.deltaY > 0 && followRef.current === "released") {
         if (isTimelineScrollTarget(event.target, scroller, event.deltaY, event)) {
           userDownUntilRef.current = performance.now() + USER_INTENT_MS;
@@ -1457,9 +1481,7 @@ function ScrollingTimeline({
       if (Math.abs(dy) < TOUCH_DRAG_PX) return;
       if (Math.abs(dy) <= Math.abs(dx) * 1.2) return;
       if (dy > 0) {
-        if (hasScrollableHistory(scroller) && isTimelineScrollTarget(touch.target, scroller, -1)) {
-          userUpUntilRef.current = performance.now() + USER_INTENT_MS;
-        }
+        if (isTimelineScrollTarget(touch.target, scroller, -1)) noteUpwardIntent();
       } else if (followRef.current === "released" && isTimelineScrollTarget(touch.target, scroller, 1)) {
         userDownUntilRef.current = performance.now() + USER_INTENT_MS;
         const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
@@ -1504,9 +1526,7 @@ function ScrollingTimeline({
       }
       const direction = timelineScrollKeyDirection(event, scroller, isPrimary);
       if (direction === "up") {
-        if (hasScrollableHistory(scroller)) {
-          userUpUntilRef.current = performance.now() + USER_INTENT_MS;
-        }
+        noteUpwardIntent();
       } else if (direction === "down" && followRef.current === "released") {
         userDownUntilRef.current = performance.now() + USER_INTENT_MS;
         const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
@@ -1527,6 +1547,7 @@ function ScrollingTimeline({
     window.addEventListener("blur", finishPointerInteraction);
     window.addEventListener("keydown", onKeyDown);
     return () => {
+      if (olderFrame) cancelAnimationFrame(olderFrame);
       pointerScrollRef.current = false;
       draggedDownRef.current = false;
       draggingInsideRef.current = false;
@@ -1545,21 +1566,7 @@ function ScrollingTimeline({
       window.removeEventListener("blur", finishPointerInteraction);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [enterFollow, isPrimary, pinToBottom]);
-
-  useEffect(() => {
-    const sentinel = sentinelRef.current;
-    const scroller = scrollerRef.current;
-    if (!sentinel || !scroller || !canLoadMore) return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (followRef.current === "released" && entries.some((entry) => entry.isIntersecting) && scroller.scrollTop > 0) void revealOlder();
-      },
-      { root: scroller, rootMargin: "600px 0px 0px 0px" },
-    );
-    observer.observe(sentinel);
-    return () => observer.disconnect();
-  }, [canLoadMore, revealOlder]);
+  }, [enterFollow, isPrimary, loadOlderNearTop, pinToBottom]);
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -1586,9 +1593,10 @@ function ScrollingTimeline({
           const nearBottom = distanceFromBottom < BOTTOM_SLACK;
           const prev = lastScrollRef.current;
           const delta = el.scrollTop - prev.top;
+          const movedUp = delta < 0 && maxTop >= prev.maxTop;
           lastScrollRef.current = { top: el.scrollTop, height: el.scrollHeight, maxTop };
 
-          if (delta < 0 && maxTop >= prev.maxTop) {
+          if (movedUp) {
             upwardAccumRef.current += -delta;
             downwardAccumRef.current = 0;
           } else if (delta > 0 && maxTop >= prev.maxTop) {
@@ -1605,14 +1613,10 @@ function ScrollingTimeline({
           const now = performance.now();
           if (followRef.current === "following") {
             if (!prependAnchorRef.current && upwardAccumRef.current >= 1 && maxTop >= prev.maxTop) {
-              const userUp =
-                now <= userUpUntilRef.current ||
-                pointerScrollRef.current ||
-                middleAutoscrollRef.current ||
-                draggingInsideRef.current;
               upwardAccumRef.current = 0;
-              if (userUp) {
+              if (hasUpwardIntent()) {
                 commitRelease(el);
+                loadOlderNearTop(el);
               } else {
                 pinToBottom();
               }
@@ -1629,11 +1633,11 @@ function ScrollingTimeline({
           }
           syncAtBottom(nearBottom);
           persistMemory(el, false);
+          if (movedUp) loadOlderNearTop(el);
         }}
         className="overscroll-contain outline-none [overflow-anchor:none]"
       >
         <div ref={attachContent} className="mx-auto w-full max-w-(--chat-content-max-width) px-(--workspace-gutter) pt-4 pb-8">
-          <div ref={sentinelRef} />
           {canLoadMore ? (
             <div className="mb-4 flex justify-center">
               <Button size="xs" variant="ghost-muted" onClick={() => void revealOlder()} disabled={thread?.loadingOlder}>

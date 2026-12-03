@@ -195,6 +195,39 @@ const shots = [
   ["changes-panel", `/t/${PARENT}?theme=light&panel=changes`, desktop, [{ type: "wait", ms: 300 }, { type: "focus", selector: "[data-right-drawer] [role=button]" }, { type: "key", key: "Enter" }, { type: "wait", ms: 500 }]],
   ["sidebar-verre-scope", `/t/${MAIN}?theme=dark`, desktop, [{ type: "click", text: "Verre" }, { type: "wait", ms: 300 }]],
   ["long-thread", `/t/${LONG}?theme=dark`, desktop],
+  ["timeline-load-older-at-top", `/t/${LONG}?theme=light`, desktop, [
+    { type: "wait", ms: 400 },
+    { type: "assert", expression: `(() => {
+      const timeline = document.querySelector("[data-chat-timeline]");
+      const first = timeline?.querySelector("[data-row-id]");
+      if (!first || timeline.scrollTop <= 0) return false;
+      window.beforeOlderRow = first.dataset.rowId;
+      const initialOffset = first.getBoundingClientRect().top - timeline.getBoundingClientRect().top + timeline.scrollTop;
+      window.beforeOlderOffset = initialOffset;
+      timeline.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -100000 }));
+      timeline.scrollTop = 0;
+      return true;
+    })()` },
+    { type: "wait", ms: 250 },
+    { type: "assert", expression: `(() => {
+      const timeline = document.querySelector("[data-chat-timeline]");
+      const first = timeline.querySelector("[data-row-id]");
+      const prior = timeline.querySelector('[data-row-id="' + CSS.escape(window.beforeOlderRow) + '"]');
+      return first.dataset.rowId !== window.beforeOlderRow && prior && timeline.scrollTop > 0 &&
+        Math.abs(prior.getBoundingClientRect().top - timeline.getBoundingClientRect().top - window.beforeOlderOffset) < 2;
+    })()` },
+    ...Array.from({ length: 14 }, () => [
+      { type: "assert", expression: `(() => {
+        const timeline = document.querySelector("[data-chat-timeline]");
+        if (timeline.textContent.includes("Step 1:")) return true;
+        timeline.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -100000 }));
+        timeline.scrollTop = 0;
+        return true;
+      })()` },
+      { type: "wait", ms: 180 },
+    ]).flat(),
+    { type: "assert", expression: 'document.querySelector("[data-chat-timeline]").textContent.includes("Step 1:")' },
+  ]],
   ["long-thread-narrow", `/t/${LONG}?theme=light&lang=zh`, { width: 420, height: 900, scale: 2, mobile: true }],
   ["read-only", `/t/${READONLY}?theme=light`, desktop],
   ["palette", `/t/${MAIN}?theme=dark&palette=1`, desktop, [{ type: "text", text: "raw" }, { type: "wait", ms: 600 }]],
