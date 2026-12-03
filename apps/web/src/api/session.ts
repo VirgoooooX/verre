@@ -1,53 +1,11 @@
 const KEY = "verre:session";
 const REMOTE_KEY = "verre:remote-session";
+const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 let memory: string | null = null;
 
-type AndroidPairingStorage = Pick<EventTarget, "addEventListener" | "removeEventListener"> & {
-  postMessage: (message: string) => void;
-};
-let storageRequestId = 0;
-
-function androidStorage(): AndroidPairingStorage | undefined {
-  return location.protocol === "http:"
-    ? (window as Window & { verreAndroidSession?: AndroidPairingStorage }).verreAndroidSession
-    : undefined;
-}
-
-export function hasAndroidPairingStorage() {
-  return !!androidStorage();
-}
-
-function androidSession(storage: AndroidPairingStorage, action: "load" | "save" | "forget", session?: string) {
-  return new Promise<string | null>((resolve, reject) => {
-    const id = ++storageRequestId;
-    const cleanup = () => {
-      storage.removeEventListener("message", receive);
-      window.clearTimeout(timer);
-    };
-    const receive = (event: Event) => {
-      const result = JSON.parse((event as MessageEvent<string>).data) as { id?: number; ok?: boolean; session?: string };
-      if (result.id !== id) return;
-      cleanup();
-      if (result.ok) resolve(result.session ?? null);
-      else reject(new Error("Android pairing storage failed"));
-    };
-    const timer = window.setTimeout(() => {
-      cleanup();
-      reject(new Error("Android pairing storage did not respond"));
-    }, 2500);
-    storage.addEventListener("message", receive);
-    try {
-      storage.postMessage(JSON.stringify({ id, action, session }));
-    } catch (error) {
-      cleanup();
-      reject(error);
-    }
-  });
-}
-
-export async function restoreAndroidSession() {
-  const storage = androidStorage();
-  if (storage) memory = await androidSession(storage, "load").catch(() => null);
+/** A paired browser may keep its session; the host's own loopback page signs in with the local token. */
+function remembersRemote() {
+  return location.protocol === "https:" || !LOOPBACK.has(location.hostname);
 }
 
 export function newPairingSession(): string {
@@ -65,7 +23,7 @@ export function takeLocalToken(): string | null {
 
 export function getSession(): string | null {
   return readSession("sessionStorage", KEY) ??
-    (location.protocol === "https:" ? readSession("localStorage", REMOTE_KEY) : null) ??
+    (remembersRemote() ? readSession("localStorage", REMOTE_KEY) : null) ??
     memory;
 }
 
@@ -82,15 +40,9 @@ function readSession(storage: "sessionStorage" | "localStorage", key: string) {
   }
 }
 
-export async function setSession(session: string, rememberRemote: boolean, remote: boolean) {
-  const storage = remote ? androidStorage() : undefined;
-  if (storage) await androidSession(storage, rememberRemote ? "save" : "forget", rememberRemote ? session : undefined);
+export function setSession(session: string, rememberRemote: boolean) {
   memory = session;
-  if (storage && rememberRemote) {
-    try { sessionStorage.removeItem(KEY); } catch { /* The session is stored by Android. */ }
-    return;
-  }
-  if (rememberRemote && location.protocol === "https:") {
+  if (rememberRemote && remembersRemote()) {
     try {
       localStorage.setItem(REMOTE_KEY, session);
       sessionStorage.removeItem(KEY);
@@ -106,15 +58,11 @@ export async function setSession(session: string, rememberRemote: boolean, remot
   }
 }
 
-export async function clearSession(session: string | null) {
+export function clearSession(session: string | null) {
   if (!session) return;
   if (memory === session) memory = null;
   removeMatchingSession("sessionStorage", KEY, session);
-  if (location.protocol === "https:") removeMatchingSession("localStorage", REMOTE_KEY, session);
-  const storage = androidStorage();
-  if (storage && pairedDraftStorageKey(session)) {
-    await androidSession(storage, "forget", session).catch(() => undefined);
-  }
+  if (remembersRemote()) removeMatchingSession("localStorage", REMOTE_KEY, session);
   const draftsKey = pairedDraftStorageKey(session);
   if (draftsKey) {
     try {

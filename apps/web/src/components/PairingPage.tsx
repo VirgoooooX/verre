@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { authApi } from "~/api/client";
-import { hasAndroidPairingStorage, newPairingSession } from "~/api/session";
+import { newPairingSession } from "~/api/session";
 import { useT } from "~/i18n";
 import { Button } from "./ui/button";
 import { Input, Label, Spinner } from "./ui/primitives";
@@ -39,8 +39,6 @@ export function PairingPage({ initialCode = "", onPaired }: { initialCode?: stri
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const proposedSession = useRef<string | null>(null);
-  const androidStorage = hasAndroidPairingStorage();
-  const localHttp = location.protocol === "http:";
   if (/^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname))
     return (
       <div className="flex min-h-dvh items-center justify-center bg-background px-4 py-10">
@@ -111,15 +109,10 @@ export function PairingPage({ initialCode = "", onPaired }: { initialCode?: stri
             setName(event.target.value);
           }} />
         </div>
-        {(!localHttp || androidStorage) ? (
-          <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={remember} disabled={busy} onChange={(event) => setRemember(event.target.checked)} />
-            {t(androidStorage ? "pair.rememberDevice" : "pair.remember")}
-          </label>
-        ) : null}
-        {localHttp ? <p className="text-xs text-muted-foreground">
-          {t(androidStorage ? "pair.lanHint" : "pair.lanTabHint")}
-        </p> : null}
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={remember} disabled={busy} onChange={(event) => setRemember(event.target.checked)} />
+          {t("pair.remember")}
+        </label>
         {error ? <p className="text-sm text-destructive-foreground">{error}</p> : null}
         <Button type="submit" size="lg" disabled={busy || code.trim().length < 4}>
           {busy ? <Spinner className="size-4" /> : null}

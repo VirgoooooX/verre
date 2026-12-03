@@ -924,9 +924,9 @@ export class MockTransport implements Transport {
       this.remote.enabled = params.enabled;
       const dns = this.remote.tailscale.dnsName;
       this.remote.tailscale.serveUrl = params.enabled && params.tailscaleServe && dns ? `https://${dns}:8443` : null;
-      this.remote.externalUrl = !params.enabled ? null
-        : params.lan ? `http://192.168.1.50:${this.remote.port}`
-        : params.externalUrl ? new URL(params.externalUrl).origin : null;
+      this.remote.externalUrl = params.enabled && params.externalUrl ? new URL(params.externalUrl).origin : null;
+      this.remote.lanUrl = params.enabled && params.lan ? `http://192.168.1.23:${this.remote.port}` : null;
+      this.remote.resumeError = null;
       this.remote.pairingExpiresAt = null;
       this.emit({ event: "remote.updated", data: { status: this.remote } });
       return this.remote;
@@ -934,7 +934,7 @@ export class MockTransport implements Transport {
     "remote.createPairing": () => {
       this.desktopOnly();
       const code = "503bb401";
-      const address = this.remote.externalUrl ?? this.remote.tailscale.serveUrl;
+      const address = this.remote.externalUrl ?? this.remote.tailscale.serveUrl ?? this.remote.lanUrl;
       this.remote.pairingExpiresAt = Date.now() + 10 * 60_000;
       this.emit({ event: "remote.updated", data: { status: this.remote } });
       return { code, url: address ? `${address}/#pair=${code}` : null, expiresAt: this.remote.pairingExpiresAt };

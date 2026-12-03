@@ -1,5 +1,5 @@
 import { PROTOCOL_VERSION, type AuthApi, type Transport } from "./protocol";
-import { getSession, restoreAndroidSession } from "./session";
+import { getSession } from "./session";
 import { WsTransport, httpAuth, wsUrl } from "./ws";
 
 export const isMock =
@@ -15,7 +15,6 @@ export async function initClient() {
     transport = new mock.MockTransport();
     auth = mock.mockAuth;
   } else {
-    await restoreAndroidSession();
     transport = new WsTransport(wsUrl(), () => {
       const session = getSession();
       return { clientName: "verre-web", protocolVersion: PROTOCOL_VERSION, ...(session ? { session } : {}) };

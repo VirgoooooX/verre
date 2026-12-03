@@ -815,11 +815,9 @@ impl Thread {
         let event = match event {
             SessionEvent::TurnConfirmed { end_item_id } => {
                 if state.confirm_turn_end(end_item_id) {
-                    let agent_id = state.summary.agent_id.clone();
                     let summary = core.overlay(state.summary.clone());
                     drop(state);
                     core.publish(ServerEvent::ThreadCompleted { thread: summary });
-                    core.schedule_rate_limit_refresh(&agent_id, Duration::from_secs(60));
                 }
                 return true;
             }

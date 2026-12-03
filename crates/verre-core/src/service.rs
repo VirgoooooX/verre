@@ -4,7 +4,7 @@ use std::{
     path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex as StdMutex, RwLock, Weak,
+        Arc, Mutex as StdMutex, RwLock,
     },
     time::{Duration, Instant},
 };
@@ -70,8 +70,6 @@ pub struct Core {
 struct Detection {
     agents: Option<Vec<AgentInfo>>,
     pending_rate_limits: BTreeSet<String>,
-    rate_limit_refreshing: BTreeSet<String>,
-    rate_limit_attempted: BTreeMap<String, Instant>,
     external_rate_limits: rate_limits::Feed,
 }
 
@@ -640,100 +638,6 @@ impl Core {
             }
         }
         detection.pending_rate_limits.insert(agent_id.into());
-    }
-
-    pub(crate) fn schedule_rate_limit_refreshes(self: &Arc<Self>, max_age: Duration) {
-        let ids: Vec<String> = self
-            .registry()
-            .all()
-            .filter(|agent| agent.supports_rate_limit_refresh())
-            .map(|agent| agent.id().to_owned())
-            .collect();
-        for id in ids {
-            self.schedule_rate_limit_refresh(&id, max_age);
-        }
-    }
-
-    pub(crate) fn schedule_rate_limit_refresh(self: &Arc<Self>, agent_id: &str, max_age: Duration) {
-        if self.is_shutting_down() || self.check_agent_enabled(agent_id).is_err() {
-            return;
-        }
-        let Ok(agent) = self.registry().get(agent_id) else {
-            return;
-        };
-        if !agent.supports_rate_limit_refresh() {
-            return;
-        }
-        {
-            let mut detection = self.detection.write().unwrap();
-            if detection.rate_limit_refreshing.contains(agent_id) {
-                return;
-            }
-            if !max_age.is_zero()
-                && detection
-                    .rate_limit_attempted
-                    .get(agent_id)
-                    .is_some_and(|at| at.elapsed() < max_age)
-            {
-                return;
-            }
-            if let Some(info) = detection
-                .agents
-                .as_ref()
-                .and_then(|agents| agents.iter().find(|info| info.id == agent_id))
-            {
-                if !info.installed || info.error.is_some() || info.auth.state == AuthState::Required
-                {
-                    return;
-                }
-                if !max_age.is_zero() {
-                    if let Some(updated_at) = info.rate_limits_updated_at {
-                        let age_ms = now().saturating_sub(updated_at);
-                        if age_ms >= 0 && (age_ms as u128) < max_age.as_millis() {
-                            return;
-                        }
-                    }
-                }
-            }
-            detection.rate_limit_refreshing.insert(agent_id.into());
-            detection
-                .rate_limit_attempted
-                .insert(agent_id.into(), Instant::now());
-        }
-        let weak = Arc::downgrade(self);
-        let id = agent_id.to_owned();
-        tokio::spawn(async move {
-            struct Guard {
-                core: Weak<Core>,
-                id: String,
-            }
-            impl Drop for Guard {
-                fn drop(&mut self) {
-                    if let Some(core) = self.core.upgrade() {
-                        core.detection
-                            .write()
-                            .unwrap()
-                            .rate_limit_refreshing
-                            .remove(&self.id);
-                    }
-                }
-            }
-            let _guard = Guard {
-                core: weak.clone(),
-                id: id.clone(),
-            };
-            let Some(limits) = agent.refresh_rate_limits().await else {
-                return;
-            };
-            if limits.is_empty() {
-                return;
-            }
-            if let Some(core) = weak.upgrade() {
-                if !core.is_shutting_down() {
-                    core.record_agent_rate_limits(&id, limits);
-                }
-            }
-        });
     }
 
     fn save_agent_rate_limits(

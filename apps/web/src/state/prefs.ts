@@ -255,13 +255,11 @@ function pick<T extends string>(value: string | undefined, allowed: readonly T[]
 }
 
 export const SIDEBAR_MIN = 200;
+export const SIDEBAR_MAX = 420;
 export const SIDEBAR_DEFAULT = 256;
-export const SIDEBAR_MAX = 600;
 
-export function clampSidebarWidth(width: unknown) {
-  return typeof width === "number" && Number.isFinite(width)
-    ? Math.round(Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, width)))
-    : SIDEBAR_DEFAULT;
+export function clampSidebarWidth(width: number) {
+  return Math.round(Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, width)));
 }
 
 export const ZOOM_MIN = 0.8;
@@ -348,7 +346,7 @@ function derived(prefs: PrefsData): UiPrefs {
     sidebarProject: typeof prefs.sidebarProject==="string"?prefs.sidebarProject:null,
     sidebarOrder: prefs.sidebarOrder === "quickChats" ? "quickChats" : "projects",
     sidebarGroupsOpen: prefs.sidebarGroupsOpen && typeof prefs.sidebarGroupsOpen === "object" ? prefs.sidebarGroupsOpen : {},
-    sidebarWidth: clampSidebarWidth(prefs.sidebarWidth),
+    sidebarWidth: clampSidebarWidth(typeof prefs.sidebarWidth === "number" ? prefs.sidebarWidth : SIDEBAR_DEFAULT),
     drawerWidth: clampDrawerWidth(typeof prefs.drawerWidth === "number" ? prefs.drawerWidth : 480),
     uiZoom: clampUiZoom(typeof prefs.uiZoom === "number" ? prefs.uiZoom : 1),
     themeId: paletteOverride(prefs) ?? (typeof prefs.themeId === "string" && prefs.themeId ? prefs.themeId : DEFAULT_THEME_ID),

@@ -30,7 +30,7 @@
   <img src="../images/ja/hero.webp" width="100%" alt="T3 Chat ダークテーマで Codex スレッドを表示している Verre">
 </p>
 
-**Verre**（フランス語で「ガラス」、発音は vair）は、**21 の組み込みコーディングエージェント**（**Claude Code**、**Codex**、**Cursor**、**Antigravity**、**Gemini CLI**、**DeepSeek Harness**、**Grok**、**GitHub Copilot**、**OpenCode**、**Cline**、**CodeBuddy / WorkBuddy**、**Kiro**、**Devin** など）とあらゆる [Agent Client Protocol](https://agentclientprotocol.com)（ACP）ツールに対応した軽量ネイティブ UI です。[T3 Code](https://github.com/pingdotgg/t3code) をベースに設計されています。
+**Verre**（フランス語で「ガラス」、発音は vair）は、**22 の組み込みコーディングエージェント**（**Claude Code**、**Codex**、**Cursor**、**Antigravity**、**Gemini CLI**、**DeepSeek Harness**、**Grok**、**GitHub Copilot**、**OpenCode**、**Cline**、**CodeBuddy / WorkBuddy**、**Kiro**、**Devin**、**Pi** など）とあらゆる [Agent Client Protocol](https://agentclientprotocol.com)（ACP）ツールに対応した軽量ネイティブ UI です。[T3 Code](https://github.com/pingdotgg/t3code) をベースに設計されています。
 
 ## なぜ「ガラス（Verre）」なのか
 
@@ -38,7 +38,7 @@
 - **軽量ネイティブ構成。** 単一 Rust コア（約 14 MB）と OS 標準 WebView（待機時約 40 MB、Electron / Node 不使用）で動作し、読み取り専用 Git 差分、10 種のテーマ、オフライン音声入力、8 言語 UI を備えています。
 - **痕跡ゼロ・後腐れなし。** Verre が書くのは `~/.verre`（`VERRE_HOME` で変更可）だけ。他ツールの履歴 DB は読み取り専用で開き、プロジェクトを汚さず、終了時は子プロセスツリーもすべて停止します。アンインストールはアプリと `~/.verre` を消すだけです。
 - **ツール横断の単一サイドバー。** Verre や各社公式アプリ・CLI のローカル履歴をまとめて表示し、英語・CJK の全文検索や、Claude Code が起動した `codex exec` のような子セッションへのジャンプも行えます。
-- **プライベートなリモート操作。** Tailscale Serve や自前の HTTPS リバースプロキシ経由でスマートフォンやブラウザーをペアリング可能（`127.0.0.1` のみ待機）。移動中でも承認や割り込み送信ができます。
+- **プライベートなリモート操作。** Tailscale Serve、自前の HTTPS リバースプロキシ、またはローカルネットワーク経由でスマートフォンやブラウザーをペアリング可能。移動中でも承認や割り込み送信ができます。
 
 ## スクリーンショット
 
@@ -77,7 +77,7 @@ Verre は各エージェントの公式プロトコルを既存の設定・認�
 |---|---|---|
 | **Claude Code** | `claude -p`（双方向 `stream-json`） | `CLAUDE.md`、hooks、skills、プラグイン、MCP、サインイン |
 | **Codex** | `codex app-server` | `~/.codex/config.toml`、ChatGPT / API ログイン、独自プロバイダー、MCP |
-| **19 の組み込み ACP エージェント**<br>Cursor、Antigravity、Gemini CLI、GitHub Copilot、DeepSeek Harness、Grok、OpenCode、Cline、CodeBuddy / WorkBuddy、Qwen Code、Kimi Code、Kiro、Devin、Goose、Factory Droid、Amp、Auggie、Mistral Vibe、Kilo | 公式 ACP（`acp` / `--acp` / `--profile acp`） | 各エージェントのネイティブツール・設定・認証 |
+| **20 の組み込み ACP エージェント**<br>Cursor、Antigravity、Gemini CLI、GitHub Copilot、DeepSeek Harness、Grok、OpenCode、Cline、CodeBuddy / WorkBuddy、Qwen Code、Kimi Code、Kiro、Devin、Pi、Goose、Factory Droid、Amp、Auggie、Mistral Vibe、Kilo | 公式 ACP（`acp` / `--acp` / `--profile acp`）およびコミュニティ ACP アダプター（`amp-acp`、`pi-acp`） | 各エージェントのネイティブツール・設定・認証 |
 | **カスタム ACP** | 任意の stdio ACP コマンド | **設定 → エージェント**から追加 |
 
 ## インストール
@@ -133,7 +133,7 @@ cargo test --workspace
 
 ## ドキュメント
 
-- [リモートアクセス](../remote.md) — Tailscale Serve、HTTPS リバースプロキシ、ペアリング権限制御
+- [リモートアクセス](../remote.md) — Tailscale Serve、HTTPS リバースプロキシ、ローカルネットワーク、ペアリング権限制御
 - [アーキテクチャ](../ARCHITECTURE.md) — コア構造、ストレージ設計、テスト構成（英語）
 - [WebSocket / RPC API](../API.md) — UI 通信仕様（英語）
 - [デスクトップシェル](../desktop.md) — Tauri 2 ビルドとプラットフォーム別パッケージ（英語）

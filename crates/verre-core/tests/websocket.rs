@@ -70,6 +70,7 @@ fn main() {
     std::env::set_var("USERPROFILE", path);
     std::env::remove_var("VERRE_HOME");
     std::env::remove_var("VERRE_WEB_DIR");
+    std::env::set_var("VERRE_TEST_LAN_ADDRESS", "127.0.0.1");
     let cwd = path.join("workspace");
     fs::create_dir_all(&cwd).unwrap();
     fs::write(cwd.join(".gitignore"), "ignored.rs\n").unwrap();
@@ -714,7 +715,7 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
     assert_eq!(first.call("remote.status", json!({})).await, before);
     first.call("remote.set", settings).await;
     exercise_external_proxy(addr, &mut first, &session).await;
-    let lan_available = exercise_direct_lan(addr, &mut first).await;
+    exercise_lan(addr, &mut first, path).await;
 
     let content = json!([{"type": "text", "text": "  Exact \r\nテキスト \"\u{1f30d}\"\n"}, {"type": "file", "path": "file.rs", "name": null}]);
     let start =
@@ -1240,10 +1241,11 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
     let settings = first
         .call(
             "settings.update",
-            json!({"patch": {"idleReleaseMinutes": 0}}),
+            json!({"patch": {"idleReleaseMinutes": 0, "remoteResume": true}}),
         )
         .await;
     assert_eq!(settings["idleReleaseMinutes"], 0);
+    assert_eq!(settings["remoteResume"], true);
 
     let proxy_origin = "https://restart.example.test";
     first
@@ -1268,15 +1270,6 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
     paired.call("app.hello", hello()).await;
     drop(paired);
 
-    let lan_before_restart = if lan_available {
-        first
-            .call("remote.set", json!({"enabled": true, "lan": true}))
-            .await["externalUrl"]
-            .as_str()
-            .map(str::to_owned)
-    } else {
-        None
-    };
     stop.send(()).unwrap();
     serving.await.unwrap().unwrap();
     assert!(std::net::TcpStream::connect(&marker).is_err());
@@ -1305,26 +1298,13 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
     )
     .await;
     resumed.call("app.hello", hello()).await;
-    if let Some(address) = lan_before_restart {
-        let old_lan: SocketAddr = address.strip_prefix("http://").unwrap().parse().unwrap();
-        assert!(TcpStream::connect(old_lan).await.is_err());
-        let restored = SocketAddr::new(old_lan.ip(), restarted_addr.port());
-        assert_eq!(
-            resumed.call("remote.status", json!({})).await["externalUrl"],
-            format!("http://{restored}")
-        );
-        assert_eq!(
-            http(restored, "GET", "/api/health", &[], None).await.status,
-            200
-        );
-    }
-    assert_eq!(socket_error(restarted_addr, proxy_origin).await, 403);
-    resumed
-        .call(
-            "remote.set",
-            json!({"enabled": true, "externalUrl": proxy_origin}),
-        )
-        .await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while resumed.call("remote.status", json!({})).await["externalUrl"] != proxy_origin {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("Remote access did not resume at launch");
     let mut retained = Client::connect(restarted_addr, retained_session, proxy_origin).await;
     assert_eq!(
         retained.call("app.hello", hello()).await["remoteClient"],
@@ -1483,42 +1463,59 @@ impl Client {
     }
 }
 
-async fn exercise_direct_lan(loopback: SocketAddr, desktop: &mut Client) -> bool {
-    let enabled = desktop
-        .request("remote.set", json!({"enabled": true, "lan": true}))
+async fn exercise_lan(addr: SocketAddr, desktop: &mut Client, home: &Path) {
+    let remembered = || {
+        let state: Value =
+            serde_json::from_slice(&fs::read(home.join(".verre/state.json")).unwrap()).unwrap();
+        state["remote"].clone()
+    };
+    assert_eq!(
+        desktop
+            .request(
+                "remote.set",
+                json!({"enabled": true, "lan": true, "tailscaleServe": true})
+            )
+            .await["error"]["code"],
+        "bad_request"
+    );
+    let status = desktop
+        .call("remote.set", json!({"enabled": true, "lan": true}))
         .await;
-    if enabled["error"]["message"]
-        .as_str()
-        .is_some_and(|message| message.starts_with("No private IPv4 address found"))
-    {
-        return false;
+    assert_eq!(status["enabled"], true);
+    assert_eq!(remembered()["lan"], true);
+    let origin = status["lanUrl"].as_str().unwrap().to_owned();
+    let lan: SocketAddr = origin.trim_start_matches("http://").parse().unwrap();
+    assert_ne!(lan, addr);
+    let host = lan.to_string();
+    for spoofed in ["localhost", "127.0.0.1", &addr.to_string(), "[::1]"] {
+        let reply = http(lan, "GET", "/api/health", &[("Host", spoofed)], None).await;
+        assert_eq!(reply.status, 403, "{spoofed}");
     }
-    let address = enabled["result"]["externalUrl"]
-        .as_str()
-        .expect("LAN access enabled");
-    let authority = address.strip_prefix("http://").unwrap();
-    let lan: SocketAddr = authority.parse().unwrap();
-    assert_eq!(lan.port(), loopback.port());
-    assert_eq!(http(lan, "GET", "/api/health", &[], None).await.status, 200);
+    let headers = [("Host", host.as_str()), ("Origin", origin.as_str())];
     assert_eq!(
-        http(loopback, "GET", "/api/health", &[("Host", authority)], None)
-            .await
-            .status,
-        403
+        http(lan, "GET", "/api/health", &headers, None).await.status,
+        200
     );
-    assert_eq!(
-        http(lan, "GET", "/api/health", &[("Host", "localhost")], None)
-            .await
-            .status,
-        403
-    );
+    let https = format!("https://{host}");
     assert_eq!(
         http(
             lan,
             "GET",
             "/api/health",
-            &[("X-Forwarded-For", "192.168.1.1")],
+            &[("Host", host.as_str()), ("Origin", https.as_str())],
             None
+        )
+        .await
+        .status,
+        403
+    );
+    assert_eq!(
+        http(
+            lan,
+            "POST",
+            "/api/auth/local",
+            &headers,
+            Some(json!({"token": "unused"}))
         )
         .await
         .status,
@@ -1526,34 +1523,40 @@ async fn exercise_direct_lan(loopback: SocketAddr, desktop: &mut Client) -> bool
     );
     let pairing = desktop.call("remote.createPairing", json!({})).await;
     let code = pairing["code"].as_str().unwrap();
-    assert_eq!(pairing["url"], format!("{address}/#pair={code}"));
+    assert_eq!(pairing["url"], format!("{origin}/#pair={code}"));
     let paired = http(
         lan,
         "POST",
         "/api/auth/pair",
-        &[("Origin", address)],
-        Some(json!({
-            "code": code, "deviceName": "LAN device",
-        })),
+        &headers,
+        Some(json!({"code": code, "deviceName": "LAN phone"})),
     )
     .await;
     assert_eq!(paired.status, 200);
-    let mut remote = Client::connect(lan, paired.body["session"].as_str().unwrap(), address).await;
+    let session = paired.body["session"].as_str().unwrap();
+    let mut phone = Client::connect(lan, session, &origin).await;
+    assert_eq!(phone.call("app.hello", hello()).await["remoteClient"], true);
     assert_eq!(
-        remote.call("app.hello", hello()).await["remoteClient"],
-        true
-    );
-    assert_eq!(
-        remote
-            .request("remote.set", json!({"enabled": false}))
-            .await["error"]["code"],
+        phone.request("remote.set", json!({"enabled": false})).await["error"]["code"],
         "unauthorized"
     );
-    let disabled = desktop.call("remote.set", json!({"enabled": false})).await;
-    assert_eq!(disabled["enabled"], false);
-    remote.wait_closed().await;
+    let stopped = desktop.call("remote.set", json!({"enabled": false})).await;
+    assert!(stopped["lanUrl"].is_null());
+    assert!(remembered().is_null());
+    phone.wait_closed().await;
     assert!(TcpStream::connect(lan).await.is_err());
-    true
+    let id = stopped["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|device| device["name"] == "LAN phone")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    desktop
+        .call("remote.revokeDevice", json!({"deviceId": id}))
+        .await;
 }
 
 async fn exercise_external_proxy(addr: SocketAddr, desktop: &mut Client, local_session: &str) {

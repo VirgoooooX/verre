@@ -78,12 +78,6 @@ export function snapshotAge(updatedAt: number | null, now: number, t: Translate)
   return age < 60_000 ? t("usage.updatedNow") : t("usage.updated", { time: formatSpan(age, t) });
 }
 
-function splitLimitLabel(label: string): { group: string | null; window: string } {
-  const match = /^(.+?)\s*\(([^)]+)\)$/.exec(label.trim());
-  if (match) return { group: match[1]!.trim(), window: match[2]!.trim() };
-  return { group: null, window: label.trim() };
-}
-
 /** "codex (5h)", "5-hour" or "weekly" become "5h" / "7d" for the inline pill; a multi-word group
  * such as "Gemini Models (5h)" keeps its first word ("Gemini 5h") so groups stay apart, and its
  * whole name when a sibling label would shorten the same way. Tooltips keep the agent's label. */
@@ -95,14 +89,11 @@ export function shortLimitLabel(label: string, siblings: readonly string[] = [])
 }
 
 function shortParts(label: string) {
-  const { group, window: labelWindow } = splitLimitLabel(label);
-  const window = shortWindow(labelWindow);
+  const named = /^(.+?)\s*\(([^)]+)\)$/.exec(label.trim());
+  const window = shortWindow((named?.[2] ?? label).trim());
+  const group = named?.[1]?.trim() || null;
   if (!group) return { window, group, short: window };
   return { window, group, short: /\s/.test(group) ? `${group.split(/\s+/)[0]} ${window}` : window };
-}
-
-export function limitWindowLabel(label: string) {
-  return shortWindow(splitLimitLabel(label).window);
 }
 
 function shortWindow(inner: string) {
@@ -118,37 +109,6 @@ function shortWindow(inner: string) {
   if (lower === "daily") return "1d";
   const span = /^(\d+)\s*-?\s*(m|mins?|minutes?|h|hrs?|hours?|d|days?|w|wks?|weeks?)$/.exec(lower);
   return span ? `${span[1]}${span[2]![0]}` : inner;
-}
-
-/** Include the quota pool prefix in detail views when an agent reports multiple pools. */
-export function detailLimitLabel(limit: RateLimit, all: RateLimit[]) {
-  const { group, window } = splitLimitLabel(limit.label);
-  const short = shortWindow(window);
-  if (!group) return short;
-  const distinctGroups = new Set(all.map((item) => splitLimitLabel(item.label).group).filter(Boolean));
-  return distinctGroups.size > 1 ? `${group} · ${short}` : short;
-}
-
-/** Pick the quota pool matching the active model when an agent exposes multiple pools. */
-export function selectModelPoolLimits(limits: RateLimit[], modelId?: string | null) {
-  const groups = new Set(limits.map((item) => splitLimitLabel(item.label).group).filter(Boolean));
-  if (groups.size <= 1) return limits;
-  const lower = (modelId ?? "").toLowerCase();
-  const matchGroup = (group: string | null) => {
-    if (!group) return false;
-    const g = group.toLowerCase();
-    if (/(claude|sonnet|opus|haiku|gpt|openai|o1|o3|o4)/.test(lower)) {
-      return g.includes("claude") || g.includes("gpt") || g.includes("3p");
-    }
-    if (/(gemini|orchestrator)/.test(lower)) {
-      return g.includes("gemini");
-    }
-    return false;
-  };
-  const matched = limits.filter((limit) => matchGroup(splitLimitLabel(limit.label).group));
-  if (matched.length > 0) return matched;
-  const firstGroup = splitLimitLabel(limits[0]!.label).group;
-  return firstGroup ? limits.filter((limit) => splitLimitLabel(limit.label).group === firstGroup) : limits;
 }
 
 /** The two most constrained windows, kept in the order the agent reported them. */

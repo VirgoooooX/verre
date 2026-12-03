@@ -81,7 +81,7 @@ import { BUILTIN_AGENT_IDS, CustomAgents } from "./CustomAgents";
 import { SignInMethods } from "../SignIn";
 import { voiceModelDescription, voiceModelLabel } from "../chat/VoiceButton";
 import { Markdown } from "../chat/Markdown";
-import { detailLimitLabel, limitBarTone, limitTone, rateLimitSource, resetLabel, shownPercent, snapshotAge } from "../chat/RateLimits";
+import { limitBarTone, limitTone, rateLimitSource, resetLabel, shortLimitLabel, shownPercent, snapshotAge } from "../chat/RateLimits";
 import { QrCodeSvg } from "../QrCode";
 import { MobileSidebarButton } from "../Shell";
 import { useHeaderChromeClass, useWindowDragProps } from "../WindowChrome";
@@ -562,6 +562,7 @@ function AgentRateLimits({ agent }: { agent: AgentInfo }) {
   const display = usePrefs((s) => s.usageDisplay);
   const now = useNow(30_000);
   const { limits, updatedAt, provider, source } = rateLimitSource(null, agent);
+  const labels = limits.map((limit) => limit.label);
   const age = snapshotAge(updatedAt, now, t);
   return (
     <div className="flex flex-col gap-1.5 px-4 py-2.5">
@@ -571,8 +572,8 @@ function AgentRateLimits({ agent }: { agent: AgentInfo }) {
         return (
           <div key={limit.label} className="flex flex-col gap-0.5">
             <div className="flex items-center gap-3 text-xs tabular-nums">
-              <span className="w-28 shrink-0 truncate text-muted-foreground" title={limit.label}>
-                {detailLimitLabel(limit, limits)}
+              <span className="w-24 min-w-0 truncate text-muted-foreground" title={limit.label}>
+                {shortLimitLabel(limit.label, labels)}
               </span>
               <div className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-muted">
                 <div className={cn("h-full rounded-full", limitBarTone(limit))} style={{ width: `${percent}%` }} />
@@ -580,7 +581,7 @@ function AgentRateLimits({ agent }: { agent: AgentInfo }) {
               <span className={cn("w-20 shrink-0 text-right", limitTone(limit))}>
                 {t(display === "used" ? "usage.used" : "usage.remaining", { n: percent })}
               </span>
-              <span className="w-28 shrink-0 truncate text-right text-muted-foreground/80">{reset ?? ""}</span>
+              <span className="w-28 min-w-0 truncate text-right text-muted-foreground/80">{reset ?? ""}</span>
             </div>
             {limit.detail ? <div className="text-[11px] text-muted-foreground/75">{limit.detail}</div> : null}
           </div>
@@ -805,6 +806,32 @@ function CloseToTraySetting() {
   );
 }
 
+function RemoteResumeSetting({ error }: { error: string | null }) {
+  const t = useT();
+  const { settings, update } = useSettings();
+  const [saving, setSaving] = useState(false);
+  const label = t("settings.remoteResume");
+  return (
+    <Row
+      label={label}
+      hint={<>
+        {t("settings.remoteResumeHint")}
+        {error ? <span role="alert" className="mt-0.5 block text-destructive-foreground">{t("settings.remoteResumeFailed", { error })}</span> : null}
+      </>}
+    >
+      <Switch
+        aria-label={label}
+        checked={settings?.remoteResume ?? false}
+        disabled={!settings || saving}
+        onCheckedChange={(remoteResume) => {
+          setSaving(true);
+          void update({ remoteResume }).finally(() => setSaving(false));
+        }}
+      />
+    </Row>
+  );
+}
+
 /** The system's login items are the only record; Verre keeps no copy of this choice. */
 function LaunchAtLoginSetting() {
   const t = useT();
@@ -883,7 +910,7 @@ function RemoteSection() {
       .finally(() => setBusy(false));
   };
 
-  const address = remote?.externalUrl ?? remote?.tailscale.serveUrl;
+  const address = remote?.externalUrl ?? remote?.tailscale.serveUrl ?? remote?.lanUrl;
   const tailscaleSetup = !!remote && !remoteClient && !address && !tailscaleReady(remote.tailscale);
   useEffect(() => {
     if (!tailscaleSetup) return;
@@ -910,7 +937,6 @@ function RemoteSection() {
     </div>
   ) : <Spinner className="mx-auto my-10 block text-muted-foreground" />;
   const tailscale = remote.tailscale;
-  const lanActive = remote.externalUrl?.startsWith("http://") ?? false;
   const visiblePairing = pairing && pairing.expiresAt === remote.pairingExpiresAt ? pairing : null;
   return (
     <section className="flex flex-col gap-6">
@@ -918,22 +944,14 @@ function RemoteSection() {
         <SectionTitle title={t("settings.remote")} />
         {error ? <p role="alert" className="mb-3 rounded-lg border border-destructive/30 bg-error-surface px-3 py-2 text-sm text-destructive-foreground">{error}</p> : null}
         <Group>
-          <Row
-            label={t("settings.remoteLan")}
-            hint={lanActive ? <span className="break-all font-mono">{address}</span> : t("settings.remoteLanHint")}
-          >
-            <Switch
-              checked={lanActive}
-              disabled={busy || (remote.enabled && !lanActive)}
-              aria-label={t("settings.remoteLan")}
-              onCheckedChange={(enabled) => set({ enabled, tailscaleServe: false, lan: enabled })}
-            />
-          </Row>
-          {remote.enabled && !lanActive ? <Row
+          {remote.enabled ? <Row
             label={t("settings.remoteActive")}
-            hint={address ? <span className="break-all font-mono">{address}</span> : t("settings.tailscaleStopped")}
+            hint={address ? <>
+              <span className="break-all font-mono">{address}</span>
+              {remote.lanUrl ? <span className="mt-0.5 block text-warning-foreground">{t("settings.lanActiveHint")}</span> : null}
+            </> : t("settings.tailscaleStopped")}
           >
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => set({ enabled: false, tailscaleServe: false })}>
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => set({ enabled: false, tailscaleServe: false, lan: false })}>
               {t("settings.remoteStop")}
             </Button>
           </Row> : null}
@@ -944,16 +962,21 @@ function RemoteSection() {
             <Badge variant={!tailscale.installed ? "error" : tailscale.running ? "success" : "warning"}>
               {!tailscale.installed ? t("settings.tailscaleMissing") : tailscale.running ? t("settings.tailscaleRunning") : t("settings.tailscaleStopped")}
             </Badge>
-            {tailscale.running ? <Button size="sm" variant="outline" disabled={busy} onClick={() => set({ enabled: true, tailscaleServe: true })}>
+            {tailscale.running ? <Button size="sm" variant="outline" disabled={busy} onClick={() => set({ enabled: true, tailscaleServe: true, lan: false })}>
               {t("settings.tailscaleServe")}
             </Button> : <Button size="sm" variant="outline" disabled={busy} onClick={refresh}>
               {t("settings.remoteRefresh")}
             </Button>}
           </Row> : null}
           {tailscaleSetup ? <TailscaleSetup tailscale={tailscale} /> : null}
+          {!address ? <Row label={t("settings.lan")} hint={t("settings.lanHint")}>
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => set({ enabled: true, tailscaleServe: false, lan: true })}>
+              {t("settings.remoteStart")}
+            </Button>
+          </Row> : null}
           {!address ? <form className="grid gap-3 px-4 py-3" onSubmit={(event) => {
             event.preventDefault();
-            if (!busy && externalUrl.trim()) set({ enabled: true, tailscaleServe: false, externalUrl: externalUrl.trim() });
+            if (!busy && externalUrl.trim()) set({ enabled: true, tailscaleServe: false, lan: false, externalUrl: externalUrl.trim() });
           }}>
             <div>
               <Label htmlFor="remote-proxy-url">{t("settings.remoteProxy")}</Label>
@@ -979,6 +1002,9 @@ function RemoteSection() {
               </Button>
             </div>
           </form> : null}
+        </Group>
+        <Group className="mt-4">
+          <RemoteResumeSetting error={remote.resumeError} />
         </Group>
       </div> : null}
 

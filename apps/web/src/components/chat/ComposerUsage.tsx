@@ -1,12 +1,43 @@
 import { GaugeIcon } from "lucide-react";
-import type { AgentInfo, ThreadUsage } from "~/api/types";
+import type { AgentInfo, RateLimit, ThreadUsage } from "~/api/types";
 import { useT } from "~/i18n";
 import { formatTokens } from "~/lib/format";
 import { usePrefs } from "~/state/prefs";
 import { useNow } from "../hooks";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/overlay";
 import { composerControlClass } from "./OptionPicker";
-import { rateLimitSource, limitLevel, resetLabel, shownPercent, snapshotAge, remainingPercent, usedPercent, limitWindowLabel, detailLimitLabel, selectModelPoolLimits, UsageHairline, usageValueClass } from "./RateLimits";
+import { rateLimitSource, limitLevel, resetLabel, shortLimitLabel, shownPercent, snapshotAge, remainingPercent, usedPercent, UsageHairline, usageValueClass } from "./RateLimits";
+
+function splitLimitLabel(label: string): { group: string | null; window: string } {
+  const match = /^(.+?)\s*\(([^)]+)\)$/.exec(label.trim());
+  if (match) return { group: match[1]!.trim(), window: match[2]!.trim() };
+  return { group: null, window: label.trim() };
+}
+
+function limitWindowLabel(label: string) {
+  return shortLimitLabel(splitLimitLabel(label).window);
+}
+
+function selectModelPoolLimits(limits: RateLimit[], modelId?: string | null) {
+  const groups = new Set(limits.map((item) => splitLimitLabel(item.label).group).filter(Boolean));
+  if (groups.size <= 1) return limits;
+  const lower = (modelId ?? "").toLowerCase();
+  const matchGroup = (group: string | null) => {
+    if (!group) return false;
+    const g = group.toLowerCase();
+    if (/(claude|sonnet|opus|haiku|gpt|openai|o1|o3|o4)/.test(lower)) {
+      return g.includes("claude") || g.includes("gpt") || g.includes("3p");
+    }
+    if (/(gemini|orchestrator)/.test(lower)) {
+      return g.includes("gemini");
+    }
+    return false;
+  };
+  const matched = limits.filter((limit) => matchGroup(splitLimitLabel(limit.label).group));
+  if (matched.length > 0) return matched;
+  const firstGroup = splitLimitLabel(limits[0]!.label).group;
+  return firstGroup ? limits.filter((limit) => splitLimitLabel(limit.label).group === firstGroup) : limits;
+}
 
 /** Account quota follows the selected harness; context belongs to a real active session. */
 export function ComposerUsage({ agent, usage, modelId }: { agent?: AgentInfo | null; usage?: ThreadUsage | null; modelId?: string | null }) {
@@ -20,6 +51,7 @@ export function ComposerUsage({ agent, usage, modelId }: { agent?: AgentInfo | n
   const ratio=showContext && used!==null && window!==null && window>0 ? Math.max(0,Math.min(1,used/window)) : null;
   const source=rateLimitSource(usage,agent);
   const limits=showLimits?source.limits:[];
+  const labels=limits.map((limit) => limit.label);
   const inlineLimits=selectModelPoolLimits(limits, modelId);
   const shortWindow = inlineLimits.find((limit) => limitWindowLabel(limit.label) === "5h");
   const weeklyWindow = inlineLimits.find((limit) => ["7d", "1w"].includes(limitWindowLabel(limit.label)));
@@ -63,7 +95,7 @@ export function ComposerUsage({ agent, usage, modelId }: { agent?: AgentInfo | n
       {limits.length?<div className="flex flex-col gap-2 text-xs">
         <span className="font-medium">{t("usage.limits")}</span>
         {limits.map(limit=><div key={limit.label} className="flex flex-col gap-1">
-          <div className="flex items-center justify-between gap-2"><span title={limit.label}>{detailLimitLabel(limit, limits)}</span><span className={usageValueClass(limitLevel(limit))}>{t(primaryKey,{n:shownPercent(limit,display)})}</span></div>
+          <div className="flex items-center justify-between gap-2"><span title={limit.label}>{shortLimitLabel(limit.label, labels)}</span><span className={usageValueClass(limitLevel(limit))}>{t(primaryKey,{n:shownPercent(limit,display)})}</span></div>
           <UsageHairline fill={shownPercent(limit,display)} tone={limitLevel(limit)} className="w-full"/>
           <div className="flex justify-between gap-2 text-muted-foreground"><span>{t(secondaryKey,{n:display==="used"?remainingPercent(limit):usedPercent(limit)})}</span><span>{resetLabel(limit,now,t)}</span></div>
         </div>)}

@@ -461,12 +461,6 @@ pub trait Agent: Send + Sync + 'static {
             "Codex usage limits are not available for this agent",
         ))
     }
-    fn supports_rate_limit_refresh(&self) -> bool {
-        false
-    }
-    async fn refresh_rate_limits(&self) -> Option<Vec<verre_proto::RateLimit>> {
-        None
-    }
     async fn shutdown(&self);
 }
 

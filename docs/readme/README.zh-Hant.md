@@ -30,7 +30,7 @@
   <img src="../images/zh-Hant/hero.webp" width="100%" alt="T3 Chat 深色主題下的 Verre，顯示 Codex 對話與工具日誌">
 </p>
 
-**Verre**（法文「玻璃」，讀作 vair）是一款輕量原生介面，預設支援 **21 個內建程式設計代理**——涵蓋 **Claude Code**、**Codex**、**Cursor**、**Antigravity**、**Gemini CLI**、**DeepSeek Harness**、**Grok**、**GitHub Copilot**、**OpenCode**、**Cline**、**CodeBuddy / WorkBuddy**、**Kiro**、**Devin** 等工具，以及任何支援 [Agent Client Protocol](https://agentclientprotocol.com)（ACP）的代理，介面參照 [T3 Code](https://github.com/pingdotgg/t3code) 設計。
+**Verre**（法文「玻璃」，讀作 vair）是一款輕量原生介面，預設支援 **22 個內建程式設計代理**——涵蓋 **Claude Code**、**Codex**、**Cursor**、**Antigravity**、**Gemini CLI**、**DeepSeek Harness**、**Grok**、**GitHub Copilot**、**OpenCode**、**Cline**、**CodeBuddy / WorkBuddy**、**Kiro**、**Devin**、**Pi** 等工具，以及任何支援 [Agent Client Protocol](https://agentclientprotocol.com)（ACP）的代理，介面參照 [T3 Code](https://github.com/pingdotgg/t3code) 設計。
 
 ## 為什麼叫「玻璃」
 
@@ -38,7 +38,7 @@
 - **原生輕量架構。** 單一 Rust 核心（約 14 MB）搭配系統 WebView（待機約 40 MB 記憶體，無 Electron 與 Node），內建唯讀 Git Diff、10 款可自訂主題、選用離線語音輸入與 8 種介面語言。
 - **零痕跡，退出即淨。** 自身資料只存放在 `~/.verre`（可用 `VERRE_HOME` 更改），其他工具的資料庫一律唯讀開啟，絕不往專案資料夾寫入隱藏設定；結束時自動清理所有子程序樹，刪除程式與 `~/.verre` 即完全移除。
 - **跨代理共用單一側邊欄。** 統一瀏覽 Verre、各家桌面版與 CLI 的本機紀錄，支援中英文全文檢索，並能直接展開由代理啟動的關聯子工作階段（如 Claude Code 執行的 `codex exec`）。
-- **手機與瀏覽器私密遠控。** 透過 Tailscale Serve 或自建 HTTPS 反向代理配對裝置（僅監聽 `127.0.0.1`），外出也能即時核准權限或中途插話。
+- **手機與瀏覽器私密遠控。** 透過 Tailscale Serve、自建 HTTPS 反向代理或區域網路配對裝置，外出也能即時核准權限或中途插話。
 
 ## 介面一覽
 
@@ -77,7 +77,7 @@ Verre 直接透過各家官方協定啟動代理，完整保留你既有的設�
 |---|---|---|
 | **Claude Code** | `claude -p`（雙向 `stream-json`） | `CLAUDE.md`、hooks、skills、外掛、MCP、登入態 |
 | **Codex** | `codex app-server` | `~/.codex/config.toml`、ChatGPT / API 登入、自訂供應商、MCP |
-| **19 個內建 ACP 代理**<br>Cursor、Antigravity、Gemini CLI、GitHub Copilot、DeepSeek Harness、Grok、OpenCode、Cline、CodeBuddy / WorkBuddy、Qwen Code、Kimi Code、Kiro、Devin、Goose、Factory Droid、Amp、Auggie、Mistral Vibe、Kilo | 官方 ACP（`acp` / `--acp` / `--profile acp`） | 各代理自身的工具、設定與驗證狀態 |
+| **20 個內建 ACP 代理**<br>Cursor、Antigravity、Gemini CLI、GitHub Copilot、DeepSeek Harness、Grok、OpenCode、Cline、CodeBuddy / WorkBuddy、Qwen Code、Kimi Code、Kiro、Devin、Pi、Goose、Factory Droid、Amp、Auggie、Mistral Vibe、Kilo | 官方 ACP（`acp` / `--acp` / `--profile acp`）與社群 ACP 轉接器（`amp-acp`、`pi-acp`） | 各代理自身的工具、設定與驗證狀態 |
 | **自訂 ACP** | 任意 stdio ACP 命令 | 可於**設定 → 代理**新增 |
 
 ## 安裝
@@ -133,7 +133,7 @@ cargo test --workspace
 
 ## 文件
 
-- [遠端存取指南](../remote.md) — Tailscale Serve、HTTPS 反向代理與配對權限邊界
+- [遠端存取指南](../remote.md) — Tailscale Serve、HTTPS 反向代理、區域網路與配對權限邊界
 - [架構文件](../ARCHITECTURE.md) — 核心設計、資料儲存結構與可驗證測試（英文）
 - [WebSocket / RPC 協定](../API.md) — 前後端通訊契約（英文）
 - [桌面殼層文件](../desktop.md) — Tauri 2 建置、各平台打包與圖示產生（英文）

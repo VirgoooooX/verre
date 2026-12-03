@@ -103,6 +103,7 @@ export function CommandPalette() {
   const [searching, setSearching] = useState(false);
   const [active, setActive] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
+  const requestRef = useRef(0);
   const hitsQueryRef = useRef("");
 
   const close = () => useStore.setState({ paletteOpen: false });
@@ -120,35 +121,31 @@ export function CommandPalette() {
       void ensureLocale("zh");
       void ensureLocale("zh-Hant");
     }
+    const request = ++requestRef.current;
     if (!q) {
-      setSearching(false);
       setHits(null);
       setSearching(false);
       return;
     }
     setHits(null);
     setSearching(true);
-    let valid = true;
     const handle = setTimeout(() => {
       client()
         .request("search.threads", { query: q, limit: 30, includeHidden: showHidden, ...(projectPath ? { projectPath } : {}) })
         .then((result) => {
-          if (!valid) return;
+          if (request !== requestRef.current) return;
           hitsQueryRef.current = q;
           setHits(result.hits.filter((hit) => !isExcludedCodexThread(hit.thread)));
         })
         .catch(() => {
-          if (valid) setHits([]);
+          if (request === requestRef.current) setHits([]);
         })
         .finally(() => {
-          if (valid) setSearching(false);
+          if (request === requestRef.current) setSearching(false);
         });
     }, 120);
-    return () => {
-      valid = false;
-      clearTimeout(handle);
-    };
-  }, [query, showHidden,projectPath]);
+    return () => clearTimeout(handle);
+  }, [query, showHidden, projectPath]);
 
   const openThread = (thread: ThreadSummary, itemId?: string) => {
     close();

@@ -1326,7 +1326,7 @@ async fn native_quota_command() {
         .iter()
         .map(|limit| (limit.label.as_str(), limit.used_percent.round() as i64))
         .collect();
-    assert_eq!(labels, [("Fake (5h)", 75), ("Fake (7d)", 10)]);
+    assert_eq!(labels, [("Fake Models (5h)", 75), ("Fake Models (7d)", 10)]);
     assert!(info.rate_limits_updated_at.is_some());
 
     let (sink, mut events) = mpsc::unbounded_channel();

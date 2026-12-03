@@ -4,19 +4,23 @@
 
 Verre is a local process. It starts the coding-agent CLIs installed on your
 machine (Claude Code, Codex, Kiro, Antigravity, Devin, and custom ACP agents) as
-child processes with your own permissions, and it serves the UI on `127.0.0.1`
-by default, with an opt-in private IPv4 LAN listener. Everything Verre stores goes under `~/.verre` (`VERRE_HOME` overrides it);
+child processes with your own permissions, and it serves the UI on `127.0.0.1`.
+Everything Verre stores goes under `~/.verre` (`VERRE_HOME` overrides it);
 the agents' own session stores are opened read-only. Verre never silently writes
 hidden config into project workspaces — only explicit, user-triggered actions
 touch a workspace.
 
 Verre never sees agent credentials: sign-in happens inside each agent's own
-flow. Remote access uses Tailscale, a user-managed HTTPS reverse proxy,
-or the explicitly configured private IPv4 LAN listener. Protected API requests
-require a local or paired-device session (HTTP bearer token or WebSocket
-`app.hello`); local bootstrap is restricted to loopback peers. Direct LAN HTTP
-is unencrypted and does not protect against local network observers. Restrict it
-to a trusted subnet using the host firewall; use HTTPS for stronger security.
+flow. Remote access is off until the user turns it on, and goes through one of:
+the user's own Tailscale network (`tailscale serve`), a reverse proxy the user
+runs, or the local network. Only local network access adds a listener: it binds
+the computer's private IPv4 address (never `0.0.0.0` or a public address),
+serves plain HTTP, and is meant for trusted networks only. Requests on that
+listener are never treated as local, whatever their `Host` header says. Every
+request requires the local token or a paired-device bearer session token
+(`Authorization: Bearer` on HTTP and `app.hello` on WebSocket; Verre sets no
+cookies). Remote access turns itself back on at launch only when the user
+enabled **Resume remote access at launch** and it was on when Verre last quit.
 
 ## Local data & raw wire logs (`~/.verre`)
 
@@ -43,7 +47,7 @@ to a trusted subnet using the host firewall; use HTTPS for stronger security.
 
 ## Paired-device (remote) boundaries
 
-Paired remote browsers share the UI over HTTPS or opt-in LAN HTTP with strict host-only guards:
+Paired remote browsers share the UI over HTTPS with strict host-only guards:
 
 - **Allowed**: list/search/open/fork/rollback/rewind threads, send/steer/queue
   or interrupt turns, answer approvals/questions, inspect raw logs, view

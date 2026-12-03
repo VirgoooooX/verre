@@ -241,10 +241,7 @@ async function optionalJson<T>(response: Response): Promise<T | null> {
 
 async function keepSession(response: Response, rememberRemote = false) {
   const body = await optionalJson<Partial<AuthSession>>(response);
-  if (body && typeof body.session === "string") {
-    const remote = body.remoteClient === true;
-    await setSession(body.session, rememberRemote && remote, remote);
-  }
+  if (body && typeof body.session === "string") setSession(body.session, rememberRemote && body.remoteClient === true);
   return body;
 }
 
@@ -255,7 +252,7 @@ export const httpAuth: AuthApi = {
       headers: session ? { authorization: `Bearer ${session}` } : {},
     }, async (response) => {
       if (response.status === 401) {
-        await clearSession(session);
+        clearSession(session);
         return null;
       }
       if (!response.ok) throw new Error(`HTTP ${response.status}`);

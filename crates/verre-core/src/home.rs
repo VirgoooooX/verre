@@ -11,7 +11,9 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use verre_agent_api::{AgentError, Result};
 use verre_proto::{
-    rpc::{AgentOptionsResult, ErrorCode, NotificationMode, RemoteDevice, Settings},
+    rpc::{
+        AgentOptionsResult, ErrorCode, NotificationMode, RemoteDevice, RemoteSetParams, Settings,
+    },
     RateLimit, RawEntry,
 };
 
@@ -32,8 +34,6 @@ pub(crate) struct State {
     pub local_token: String,
     pub local_session_hashes: Vec<String>,
     pub devices: BTreeMap<String, Device>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub lan_ip: Option<std::net::Ipv4Addr>,
     pub threads: BTreeMap<String, ThreadOverlay>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub handoff_groups: BTreeMap<String, Vec<String>>,
@@ -46,6 +46,9 @@ pub(crate) struct State {
     pub prefs: BTreeMap<String, serde_json::Value>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub agents: BTreeMap<String, AgentState>,
+    /// The remote connection started from Settings, kept until the user stops it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteSetParams>,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]

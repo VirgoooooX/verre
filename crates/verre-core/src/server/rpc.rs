@@ -2,7 +2,6 @@ use std::{
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 use serde::{de::DeserializeOwned, Serialize};
@@ -133,7 +132,7 @@ impl Connection {
 }
 
 pub(super) async fn dispatch(
-    state: &Arc<HttpState>,
+    state: &HttpState,
     client: &Client,
     connection: &mut Connection,
     request: RpcRequest,
@@ -154,7 +153,7 @@ pub(super) async fn dispatch(
 }
 
 async fn call(
-    state: &Arc<HttpState>,
+    state: &HttpState,
     client: &Client,
     connection: &mut Connection,
     request: RpcRequest,
@@ -180,24 +179,17 @@ async fn call(
             output(core.app_info(client.remote()))
         }
         "app.ping" => empty(),
-        "agents.list" => {
-            let agents = core.agents(false).await;
-            core.schedule_rate_limit_refreshes(Duration::from_secs(300));
-            output(AgentsResult { agents })
-        }
+        "agents.list" => output(AgentsResult {
+            agents: core.agents(false).await,
+        }),
         "agents.refresh" => {
             let agents = core.agents(true).await;
-            core.schedule_rate_limit_refreshes(Duration::ZERO);
             core.request_history_refresh();
             output(AgentsResult { agents })
         }
         "agents.authenticate" => {
             client.desktop()?;
-            let params: AuthenticateParams = parse(params)?;
-            let agent_id = params.agent_id.clone();
-            let result = core.authenticate(params).await?;
-            core.schedule_rate_limit_refresh(&agent_id, Duration::ZERO);
-            output(result)
+            output(core.authenticate(parse(params)?).await?)
         }
         "agents.codexUsageLimits" => {
             core.check_agent_enabled("codex")?;
@@ -690,7 +682,10 @@ async fn call(
         }
         "remote.set" => {
             client.desktop()?;
-            state.auth.set(state, parse(params)?).await?;
+            let params: RemoteSetParams = parse(params)?;
+            state.auth.set(state, params.clone()).await?;
+            let remembered = params.enabled.then_some(params);
+            core.home.change_state(|home| home.remote = remembered)?;
             let status = auth::status(state, Some(client));
             core.publish(ServerEvent::RemoteUpdated {
                 status: status.clone(),
