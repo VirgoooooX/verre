@@ -66,7 +66,7 @@ export const ko: Record<ExtMessageKey, string> = {
   "settings.agentUpdateChecking": "확인 중…",
   "settings.agentUpToDate": "최신 버전",
   "settings.agentUpdateAvailable": "업데이트 {version}",
-  "settings.agentUpdateAction": "업데이트",
+  "settings.agentUpdateAction": "{version} 업데이트",
   "settings.agentUpdating": "업데이트 중…",
   "settings.agentUpdateCheckFailed": "확인 실패",
   "settings.agentUpdateDesktopHint": "{app}에서 업데이트를 확인하세요",

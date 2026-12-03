@@ -66,7 +66,7 @@ export const ja: Record<ExtMessageKey, string> = {
   "settings.agentUpdateChecking": "確認中…",
   "settings.agentUpToDate": "最新です",
   "settings.agentUpdateAvailable": "更新可能 {version}",
-  "settings.agentUpdateAction": "更新",
+  "settings.agentUpdateAction": "{version} に更新",
   "settings.agentUpdating": "更新中…",
   "settings.agentUpdateCheckFailed": "確認に失敗",
   "settings.agentUpdateDesktopHint": "{app} 内で更新を確認してください",

@@ -66,7 +66,7 @@ export const fr: Record<ExtMessageKey, string> = {
   "settings.agentUpdateChecking": "Vérification…",
   "settings.agentUpToDate": "À jour",
   "settings.agentUpdateAvailable": "Mise à jour {version}",
-  "settings.agentUpdateAction": "Mettre à jour",
+  "settings.agentUpdateAction": "Mettre à jour ({version})",
   "settings.agentUpdating": "Mise à jour…",
   "settings.agentUpdateCheckFailed": "Échec de vérification",
   "settings.agentUpdateDesktopHint": "Vérifiez les mises à jour dans {app}",

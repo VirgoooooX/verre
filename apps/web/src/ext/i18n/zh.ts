@@ -66,7 +66,7 @@ export const zh: Record<ExtMessageKey, string> = {
   "settings.agentUpdateChecking": "检查中…",
   "settings.agentUpToDate": "已是最新",
   "settings.agentUpdateAvailable": "可更新 {version}",
-  "settings.agentUpdateAction": "更新",
+  "settings.agentUpdateAction": "更新至 {version}",
   "settings.agentUpdating": "更新中…",
   "settings.agentUpdateCheckFailed": "检查失败",
   "settings.agentUpdateDesktopHint": "请在 {app} 中检查更新",

@@ -64,7 +64,7 @@ export const en = {
   "settings.agentUpdateChecking": "Checking…",
   "settings.agentUpToDate": "Up to date",
   "settings.agentUpdateAvailable": "Update {version}",
-  "settings.agentUpdateAction": "Update",
+  "settings.agentUpdateAction": "Update to {version}",
   "settings.agentUpdating": "Updating…",
   "settings.agentUpdateCheckFailed": "Check failed",
   "settings.agentUpdateDesktopHint": "Check for updates in {app}",

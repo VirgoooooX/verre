@@ -19,7 +19,7 @@ import {
   SunIcon,
   Trash2Icon,
 } from "lucide-react";
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { client } from "~/api/client";
 import type {
   AgentInfo,
@@ -512,55 +512,67 @@ function AgentCard({
     });
   };
 
+  const installSourceLabel =
+    agent.installed && updateInfo?.installSource && updateInfo.installSource !== "unknown"
+      ? updateInfo.installSource === "npm"
+        ? "npm"
+        : updateInfo.installSource === "self_managed"
+          ? t("settings.agentSourceStandalone")
+          : t("settings.agentSourceDesktop")
+      : null;
+  const hasUpdate =
+    agent.installed && updateInfo?.state === "update_available" && Boolean(updateInfo.latestVersion);
+  const showAutoUpdateButton = Boolean(hasUpdate && updateInfo?.canAutoUpdate && !readOnly);
+  const metaParts: ReactNode[] = [];
+  if (agent.version) {
+    metaParts.push(
+      <span key="version" className="tabular-nums" title={agent.version}>
+        {shortVersion(agent.version)}
+      </span>,
+    );
+  }
+  if (installSourceLabel) {
+    metaParts.push(<span key="source">{installSourceLabel}</span>);
+  }
+  if (agent.installed && checkingUpdate && !updateInfo) {
+    metaParts.push(
+      <span key="checking" className="inline-flex items-center gap-1">
+        <Spinner className="size-3" />
+        {t("settings.agentUpdateChecking")}
+      </span>,
+    );
+  } else if (agent.installed && updateInfo?.state === "up_to_date") {
+    metaParts.push(<span key="up-to-date">{t("settings.agentUpToDate")}</span>);
+  } else if (agent.installed && updateInfo?.state === "check_failed") {
+    metaParts.push(
+      <span key="check-failed" title={updateInfo.error ?? undefined}>
+        {t("settings.agentUpdateCheckFailed")}
+      </span>,
+    );
+  }
+
   return (
     <Group>
       <div className="flex items-center gap-3 px-4 py-3">
-        <AgentIcon agentId={agent.id} className="size-6" />
+        <AgentIcon agentId={agent.id} className="size-6 shrink-0" />
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className="text-sm font-medium">{agent.name}</span>
-            {agent.version ? <span className="text-xs tabular-nums text-muted-foreground" title={agent.version}>{shortVersion(agent.version)}</span> : null}
-            {agent.installed && updateInfo?.installSource && updateInfo.installSource !== "unknown" ? (
-              <Badge variant="outline">
-                {updateInfo.installSource === "npm"
-                  ? "npm"
-                  : updateInfo.installSource === "self_managed"
-                    ? t("settings.agentSourceStandalone")
-                    : t("settings.agentSourceDesktop")}
-              </Badge>
+            {metaParts.length > 0 ? (
+              <span className="inline-flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
+                {metaParts.map((part, index) => (
+                  <Fragment key={index}>
+                    {index > 0 ? <span aria-hidden="true" className="text-muted-foreground/50">·</span> : null}
+                    {part}
+                  </Fragment>
+                ))}
+              </span>
             ) : null}
             {custom ? <Badge variant="outline">{t("settings.customAgent")}</Badge> : null}
             {!current.enabled ? <Badge variant="secondary">{t("settings.disabled")}</Badge> : null}
             {agent.installed ? authBadge : <Badge variant="error">{t("settings.notInstalled")}</Badge>}
-            {agent.installed && checkingUpdate && !updateInfo ? (
-              <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
-                <Spinner className="size-3" />
-                {t("settings.agentUpdateChecking")}
-              </span>
-            ) : null}
-            {agent.installed && updateInfo?.state === "up_to_date" ? (
-              <span className="text-xs text-muted-foreground">{t("settings.agentUpToDate")}</span>
-            ) : null}
-            {agent.installed && updateInfo?.state === "update_available" && updateInfo.latestVersion ? (
-              <>
-                <Badge variant="info">{t("settings.agentUpdateAvailable", { version: updateInfo.latestVersion })}</Badge>
-                {updateInfo.canAutoUpdate && !readOnly ? (
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    disabled={updating}
-                    onClick={() => void actions.updateAgent(agent.id)}
-                  >
-                    {updating ? <Spinner className="size-3" /> : null}
-                    {t(updating ? "settings.agentUpdating" : "settings.agentUpdateAction")}
-                  </Button>
-                ) : null}
-              </>
-            ) : null}
-            {agent.installed && updateInfo?.state === "check_failed" ? (
-              <span className="text-xs text-muted-foreground" title={updateInfo.error ?? undefined}>
-                {t("settings.agentUpdateCheckFailed")}
-              </span>
+            {hasUpdate && !showAutoUpdateButton && updateInfo?.latestVersion ? (
+              <Badge variant="info">{t("settings.agentUpdateAvailable", { version: updateInfo.latestVersion })}</Badge>
             ) : null}
           </div>
           {agent.installed && updateInfo?.state === "desktop_managed" ? (
@@ -588,7 +600,23 @@ function AgentCard({
           </div>
           {agent.error ? <div className="mt-0.5 text-xs text-destructive-foreground">{agent.error}</div> : null}
         </div>
-        <Switch checked={current.enabled} disabled={readOnly} aria-label={t("settings.enabled")} onCheckedChange={(enabled) => void onSave({ agents: { [agent.id]: { ...current, enabled } } })} />
+        <div className="flex shrink-0 items-center gap-2.5">
+          {showAutoUpdateButton && updateInfo?.latestVersion ? (
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={updating}
+              onClick={() => void actions.updateAgent(agent.id)}
+              className="tabular-nums"
+            >
+              {updating ? <Spinner className="size-3" /> : <DownloadIcon className="size-3" />}
+              {updating
+                ? t("settings.agentUpdating")
+                : t("settings.agentUpdateAction", { version: updateInfo.latestVersion })}
+            </Button>
+          ) : null}
+          <Switch checked={current.enabled} disabled={readOnly} aria-label={t("settings.enabled")} onCheckedChange={(enabled) => void onSave({ agents: { [agent.id]: { ...current, enabled } } })} />
+        </div>
       </div>
       {agent.installed && agent.rateLimits && agent.rateLimits.length > 0 ? <AgentRateLimits agent={agent} /> : null}
       {agent.installed && (agent.auth.state === "required" || (agent.auth.state !== "ok" && agent.auth.methods.length > 0)) ? (
