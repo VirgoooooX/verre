@@ -577,7 +577,7 @@ function ThreadComposer({ root, activeThread, group, onGroup, choice, setChoice 
   const [signIn, setSignIn] = useState(false);
   const running = (group?.members ?? [summary.id]).some((id) => {
     const status = summaries[id]?.status ?? open[id]?.summary.status;
-    return status === "running" || status === "awaiting_input";
+    return status === "running" || status === "awaiting_input" || open[id]?.compacting;
   });
   const activeRunning = active?.status === "running" || active?.status === "awaiting_input";
   const queued = (group?.members ?? [summary.id]).some((id) => !!open[id]?.queue.length);

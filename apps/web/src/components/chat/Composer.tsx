@@ -382,7 +382,6 @@ export function Composer(props: ComposerProps) {
         if (!props.nativeThreadId) throw new Error("Open an existing conversation before compacting");
         if (attachments.length || mentioned.length) throw new Error("Native commands do not accept attachments");
         await client().request("threads.compact", { threadId: props.nativeThreadId, instructions: (compact[1] ?? "").trim() });
-        setCommandResult("Context compaction requested.");
       } else if(match){
         const command=match[1]!, argument=(match[2]??"").trim();
         if(attachments.length || mentioned.length)throw new Error("Native commands do not accept attachments");

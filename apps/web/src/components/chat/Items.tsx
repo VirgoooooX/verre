@@ -578,6 +578,28 @@ export const NoticeRow = memo(function NoticeRow({ item }: { item: ItemOf<"notic
   );
 });
 
+export function CompactionProgressRow({ active }: { active: boolean }) {
+  const t = useT();
+  return (
+    <div role="status" className={active ? "mt-2" : "absolute"}>
+      {active ? <WorkLogRow icon={<Spinner className="size-3.5" />} label={t("item.compactionRunning")} /> : null}
+    </div>
+  );
+}
+
+export function CompactionRow({ item }: { item: ItemOf<"compaction"> }) {
+  const t = useT();
+  const failed = item.outcome === "failed";
+  const Icon = failed ? CircleAlertIcon : item.outcome === "completed" ? CircleCheckIcon : InfoIcon;
+  const label = failed ? "item.compactionFailed" : item.outcome === "completed" ? "item.compactionCompleted" : "item.compactionCancelled";
+  return (
+    <WorkLogRow
+      icon={<Icon className={cn("size-3.5", failed && "text-error")} />}
+      label={<span className={cn("whitespace-normal! [overflow-wrap:anywhere]", failed && "text-error-foreground")}>{t(label)}{item.error ? ` · ${item.error}` : ""}</span>}
+    />
+  );
+}
+
 function CopyAnswerButton({ answerText }: { answerText: string }) {
   const t = useT();
   const [copied, setCopied] = useState(false);

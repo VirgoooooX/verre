@@ -18,7 +18,7 @@ export function logicalRows(sessions: ReadonlyArray<{ summary: ThreadSummary; it
     let time = summary.createdAt ?? ordered.find((item) => item.ts !== null)?.ts ?? summary.updatedAt;
     for (const item of ordered) {
       if (item.ts !== null) time = Math.max(time, item.ts);
-      if (item.type === "user_message" || item.type === "agent_message" || isTimelineActivity(item) ||
+      if (item.type === "user_message" || item.type === "agent_message" || item.type === "compaction" || isTimelineActivity(item) ||
           (item.type === "notice" && item.level !== "info")) rows.push({ thread: summary, item, orderTime: time });
     }
   }

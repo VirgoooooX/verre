@@ -12,8 +12,8 @@ use tokio::sync::mpsc;
 use verre_agent_api::{process::SpawnSpec, Agent, SessionEvent, StartRequest};
 use verre_agent_codex::CodexAgent;
 use verre_proto::{
-    AuthState, ContentBlock, ItemKind, RateLimit, RequestBody, RequestResolution, StopReason,
-    ThreadSource, ThreadStatus, ToolContent, ToolKind, ToolStatus,
+    AuthState, CompactionOutcome, ContentBlock, ItemKind, RateLimit, RequestBody,
+    RequestResolution, StopReason, ThreadSource, ThreadStatus, ToolContent, ToolKind, ToolStatus,
 };
 
 fn main() {
@@ -39,6 +39,8 @@ fn app_server() {
     let mut limit_reads = 0;
     let mut initialized = false;
     let mut cwd = Value::Null;
+    let mut compacting = false;
+    let mut compaction_number = 0;
     for line in io::stdin().lock().lines() {
         let message: Value = serde_json::from_str(&line.unwrap()).unwrap();
         assert!(message.get("jsonrpc").is_none());
@@ -415,7 +417,40 @@ fn app_server() {
             }
             "thread/compact/start" => {
                 assert_eq!(params, &json!({"threadId": "saved"}));
+                assert!(!compacting);
+                compacting = true;
+                compaction_number += 1;
+                let turn = format!("compact-turn-{compaction_number}");
+                let item = format!("compact-item-{compaction_number}");
+                send(event(
+                    "turn/started",
+                    json!({"threadId":"saved","turn":{"id":turn,"status":"inProgress"}}),
+                ));
+                send(event(
+                    "item/started",
+                    json!({"threadId":"saved","turnId":turn,"item":{"type":"contextCompaction","id":item}}),
+                ));
                 json!({})
+            }
+            "thread/goal/get" if compacting => {
+                compacting = false;
+                let turn = format!("compact-turn-{compaction_number}");
+                if compaction_number == 1 {
+                    send(event(
+                        "item/completed",
+                        json!({"threadId":"saved","turnId":turn,"item":{"type":"contextCompaction","id":"compact-item-1"}}),
+                    ));
+                    send(event(
+                        "turn/completed",
+                        json!({"threadId":"saved","turn":{"id":turn,"status":"completed"}}),
+                    ));
+                } else {
+                    send(event(
+                        "turn/completed",
+                        json!({"threadId":"saved","turn":{"id":turn,"status":"failed","error":{"message":"Compaction failed"}}}),
+                    ));
+                }
+                json!({"goal": null})
             }
             "thread/goal/get" => json!({"goal": null}),
             "thread/unsubscribe" if params["threadId"] == "saved" => break,
@@ -704,6 +739,54 @@ async fn test_adapter() {
     while recv(&mut resumed_events).await != SessionEvent::Title("Renamed".into()) {}
     assert!(resumed.compact("keep the last edit").await.is_err());
     resumed.compact("").await.unwrap();
+    loop {
+        match recv(&mut resumed_events).await {
+            SessionEvent::CompactionProgress { id, active: true } if id == "compact-item-1" => {
+                break
+            }
+            SessionEvent::Item(item) if item.id == "compact-item-1" => {
+                panic!("compaction completed when it started")
+            }
+            _ => {}
+        }
+    }
+    assert!(!std::iter::from_fn(|| resumed_events.try_recv().ok())
+        .any(|event| { matches!(event, SessionEvent::Item(item) if item.id == "compact-item-1") }));
+    assert!(resumed.compact("").await.is_err());
+    resumed.ensure_switchable().await.unwrap();
+    loop {
+        if let SessionEvent::Item(item) = recv(&mut resumed_events).await {
+            if item.id == "compact-item-1" {
+                assert!(matches!(
+                    item.kind,
+                    ItemKind::Compaction {
+                        outcome: CompactionOutcome::Completed,
+                        ..
+                    }
+                ));
+                break;
+            }
+        }
+    }
+    while recv(&mut resumed_events).await != SessionEvent::Status(ThreadStatus::Idle) {}
+    resumed.compact("").await.unwrap();
+    resumed.ensure_switchable().await.unwrap();
+    let mut cleared = false;
+    loop {
+        match recv(&mut resumed_events).await {
+            SessionEvent::CompactionProgress { id, active: false } if id == "compact-item-2" => {
+                cleared = true
+            }
+            SessionEvent::Item(item) if item.id == "compact-item-2" => {
+                assert!(cleared);
+                assert!(matches!(item.kind, ItemKind::Compaction {
+                    outcome: CompactionOutcome::Failed, error: Some(error), ..
+                } if error == "Compaction failed"));
+                break;
+            }
+            _ => {}
+        }
+    }
     assert!(resumed
         .wire_log()
         .snapshot()

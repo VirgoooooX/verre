@@ -5,7 +5,7 @@ import { actions, useStore } from "~/state/store";
 import { AgentIcon } from "../AgentIcon";
 import { Button } from "../ui/button";
 import { OverlayScrollArea } from "../ui/OverlayScrollArea";
-import { AgentMessage, NoticeRow, UserMessage } from "./Items";
+import { AgentMessage, CompactionProgressRow, NoticeRow, UserMessage } from "./Items";
 import { foldedPreambleIds, Timeline, TimelineActivity } from "./Timeline";
 import { ThreadCwdContext, UnobservedCallsContext } from "./threadContext";
 import { foldHandoff, isTimelineActivity, logicalRows, type LogicalRow } from "./logicalRows";
@@ -176,6 +176,7 @@ export function LogicalTimeline({ threadId, group, isPrimary }: { threadId: stri
                 </ThreadCwdContext.Provider>
               );
             })}
+            <CompactionProgressRow active={sessions.some((session) => session.compacting)} />
           </div>
         </OverlayScrollArea>
       )}

@@ -98,7 +98,7 @@ use std::{collections::HashSet, sync::Arc};
 use verre_agent_api::AgentError;
 use verre_proto::{
     rpc::{ErrorCode, ThreadSetOptionParams, ThreadStartParams},
-    ContentBlock, Item, ItemKind, StopReason, ThreadStatus, ToolContent, ToolKind, ToolStatus,
+    ContentBlock, Item, ItemKind, StopReason, ToolContent, ToolKind, ToolStatus,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -498,13 +498,8 @@ pub(crate) async fn turn(core: &Arc<Core>, params: TurnParams, key: String) -> R
         .fold(0usize, usize::saturating_add);
     for id in &g.members {
         let thread = core.thread(id).await?;
-        let (summary, items, queue) = thread.handoff_snapshot();
-        if switching
-            && (matches!(
-                summary.status,
-                ThreadStatus::Running | ThreadStatus::AwaitingInput
-            ) || queue)
-        {
+        let (summary, items, busy_with_work) = thread.handoff_snapshot();
+        if switching && busy_with_work {
             return Err(busy());
         }
         if switching {
@@ -839,7 +834,7 @@ mod roundtrip_tests {
     };
     use verre_proto::{
         rpc::AuthenticateResult, AgentAuth, AgentCapabilities, AgentInfo, AgentKind, AuthState,
-        ConfigOption, RequestResolution, StopReason,
+        ConfigOption, RequestResolution, StopReason, ThreadStatus,
     };
 
     #[derive(Default)]

@@ -537,6 +537,15 @@ pub enum NoticeLevel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
+pub enum CompactionOutcome {
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
 pub enum StopReason {
     EndTurn,
     Cancelled,
@@ -589,10 +598,15 @@ pub enum ItemKind {
         entries: Vec<PlanEntry>,
     },
     Request(InteractionRequest),
-    /// Hook output, compaction, warnings and errors that the agent surfaced.
+    /// Hook output, warnings and errors that the agent surfaced.
     Notice {
         level: NoticeLevel,
         text: String,
+        detail: Option<Value>,
+    },
+    Compaction {
+        outcome: CompactionOutcome,
+        error: Option<String>,
         detail: Option<Value>,
     },
     TurnEnd {
@@ -687,6 +701,9 @@ pub enum ThreadEvent {
     },
     Queue {
         messages: Vec<QueuedMessage>,
+    },
+    CompactionProgress {
+        compacting: bool,
     },
 }
 

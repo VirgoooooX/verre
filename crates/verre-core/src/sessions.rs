@@ -41,6 +41,7 @@ struct Timeline {
     raw_saved_at: Option<Instant>,
     status: ThreadStatus,
     pending: HashMap<String, usize>,
+    compactions: HashSet<String>,
     queue: VecDeque<QueuedMessage>,
     queue_seq: u64,
     accepted_sends: VecDeque<(String, String)>,
@@ -669,12 +670,12 @@ impl Thread {
         (
             state.summary.clone(),
             state.items.clone(),
-            !state.queue.is_empty() || !state.pending.is_empty(),
+            state.active() || !state.queue.is_empty(),
         )
     }
 
     pub(crate) fn snapshot(&self, limit: Option<u32>) -> ThreadOpenResult {
-        let (summary, page, seq, options, commands, usage, queue) = {
+        let (summary, page, seq, options, commands, usage, queue, compacting) = {
             let mut state = self.state.lock().unwrap();
             state.last_access = Instant::now();
             let page = state.page(state.items.len(), limit);
@@ -686,6 +687,7 @@ impl Thread {
                 state.commands.clone(),
                 state.usage.clone(),
                 state.queue.iter().cloned().collect(),
+                !state.compactions.is_empty(),
             )
         };
         let core = self.core();
@@ -699,6 +701,7 @@ impl Thread {
             commands,
             usage,
             queue,
+            compacting,
         }
     }
 
@@ -860,6 +863,17 @@ impl Thread {
                 state.status = status;
                 None
             }
+            SessionEvent::CompactionProgress { id, active } => {
+                let was_compacting = !state.compactions.is_empty();
+                if active {
+                    state.compactions.insert(id);
+                } else {
+                    state.compactions.remove(&id);
+                }
+                let compacting = !state.compactions.is_empty();
+                (compacting != was_compacting)
+                    .then_some(ThreadEvent::CompactionProgress { compacting })
+            }
             SessionEvent::ToolOutcome {
                 call_id,
                 status,
@@ -914,6 +928,7 @@ impl Thread {
                     );
                 }
                 state.cancel_pending(&core, |_| true);
+                state.clear_compactions(&core);
                 if error.is_some() && was_active && !shutting_down {
                     state.status = ThreadStatus::Error;
                     error.map(|text| state.notice(text))
@@ -1156,6 +1171,7 @@ impl Thread {
             let awaiting_input = !state.pending.is_empty();
             let queue = state.session.as_ref().is_some_and(|session| {
                 !state.queue.is_empty()
+                    || !state.compactions.is_empty()
                     || ((state.active() || awaiting_input)
                         && !(steer && session.can_send_during_turn(&content, awaiting_input)))
             });
@@ -1327,10 +1343,7 @@ impl Thread {
         let core = self.core();
         let agent_id = {
             let state = self.state.lock().unwrap();
-            if matches!(
-                state.summary.status,
-                ThreadStatus::Running | ThreadStatus::AwaitingInput
-            ) {
+            if state.active() {
                 return Err(bad_request(
                     "Wait for the current turn to finish before compacting",
                 ));
@@ -1789,6 +1802,7 @@ impl Thread {
                 );
             }
             state.cancel_pending(&core, |_| true);
+            state.clear_compactions(&core);
             state.summary.live = false;
             state.status = ThreadStatus::Idle;
             state.update_status();
@@ -1956,6 +1970,7 @@ impl Timeline {
             pending: HashMap::new(),
             queue: VecDeque::new(),
             queue_seq: 0,
+            compactions: HashSet::new(),
             accepted_sends: VecDeque::new(),
             options: Vec::new(),
             commands: Vec::new(),
@@ -1998,6 +2013,14 @@ impl Timeline {
             self.status,
             ThreadStatus::Running | ThreadStatus::AwaitingInput
         ) || !self.pending.is_empty()
+            || !self.compactions.is_empty()
+    }
+
+    fn clear_compactions(&mut self, core: &Core) {
+        if !self.compactions.is_empty() {
+            self.compactions.clear();
+            self.emit(core, ThreadEvent::CompactionProgress { compacting: false });
+        }
     }
 
     fn editable_history(&self) -> Result<ThreadSummary> {

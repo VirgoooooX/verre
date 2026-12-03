@@ -59,6 +59,7 @@ fn kind_label(kind: &ItemKind) -> String {
         ItemKind::Plan { .. } => "plan".into(),
         ItemKind::Request(_) => "request".into(),
         ItemKind::Notice { level, .. } => format!("notice {level:?}"),
+        ItemKind::Compaction { outcome, .. } => format!("compaction {outcome:?}"),
         ItemKind::TurnEnd { .. } => "turn_end".into(),
     }
 }

@@ -3,8 +3,9 @@ use std::{collections::BTreeMap, path::PathBuf};
 use serde_json::{json, Value};
 use verre_agent_api::{codex_internal_source, ItemDraft, Result, SessionRecord, Transcript};
 use verre_proto::{
-    ContentBlock, ItemKind, NoticeLevel, PlanEntry, PlanStatus, RateLimit, StopReason,
-    ThreadSource, TokenUsage, ToolCall, ToolContent, ToolKind, ToolLocation, ToolStatus,
+    CompactionOutcome, ContentBlock, ItemKind, NoticeLevel, PlanEntry, PlanStatus, RateLimit,
+    StopReason, ThreadSource, TokenUsage, ToolCall, ToolContent, ToolKind, ToolLocation,
+    ToolStatus,
 };
 
 use crate::bad_request;
@@ -216,7 +217,12 @@ pub(crate) fn item(raw: &Value, turn_id: Option<&str>, streaming: bool) -> Optio
             entries: plan_text(raw["text"].as_str().unwrap_or_default()),
         },
         "hookPrompt" => notice(NoticeLevel::Info, "Codex hook prompt", raw),
-        "contextCompaction" => notice(NoticeLevel::Info, "Codex compacted the context", raw),
+        "contextCompaction" if streaming => return None,
+        "contextCompaction" => ItemKind::Compaction {
+            outcome: CompactionOutcome::Completed,
+            error: None,
+            detail: None,
+        },
         "enteredReviewMode" | "exitedReviewMode" => notice(NoticeLevel::Info, "Codex review", raw),
         item_type => match tool(item_type, id, raw, streaming) {
             Some(tool) => ItemKind::ToolCall(tool),

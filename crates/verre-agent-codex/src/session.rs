@@ -10,9 +10,11 @@ use verre_agent_api::{
     WireLog,
 };
 use verre_proto::{
-    rpc::ErrorCode, ConfigOption, ContentBlock, ItemKind, RateLimit, RequestResolution,
-    ThreadStatus, ThreadUsage, ToolContent,
+    rpc::ErrorCode, CompactionOutcome, ConfigOption, ContentBlock, ItemKind, RateLimit,
+    RequestResolution, ThreadStatus, ThreadUsage, ToolContent,
 };
+
+const MANUAL_COMPACTION: &str = "manual-compaction";
 
 use crate::{
     bad_request,
@@ -45,6 +47,8 @@ struct State {
     usage_turn: Option<String>,
     selected: BTreeMap<String, String>,
     items: HashMap<String, ItemDraft>,
+    compactions: HashMap<String, Option<String>>,
+    manual_compaction: bool,
     reasoning: HashMap<String, BTreeMap<(bool, u64), String>>,
     pending: HashMap<String, Pending>,
     pending_users: VecDeque<String>,
@@ -405,6 +409,31 @@ impl Live {
                 }
                 let confirmed = state.active.as_deref() == id;
                 state.last_completed = id.map(str::to_owned);
+                state.compactions.retain(|item_id, owner| {
+                    if owner.as_deref() != id {
+                        return true;
+                    }
+                    self.emit(SessionEvent::compaction_progress(item_id.as_str(), false));
+                    let outcome = match turn["status"].as_str() {
+                        Some("failed") => CompactionOutcome::Failed,
+                        Some("interrupted") => CompactionOutcome::Cancelled,
+                        _ => return false,
+                    };
+                    self.emit(SessionEvent::Item(draft(
+                        item_id,
+                        id,
+                        ItemKind::Compaction {
+                            outcome,
+                            error: string(&turn["error"], "message"),
+                            detail: None,
+                        },
+                    )));
+                    false
+                });
+                if confirmed && state.manual_compaction {
+                    state.manual_compaction = false;
+                    self.emit(SessionEvent::compaction_progress(MANUAL_COMPACTION, false));
+                }
                 let usage = (state.usage_turn.as_deref() == id)
                     .then(|| state.usage.last_turn.clone())
                     .flatten();
@@ -561,6 +590,23 @@ impl Live {
     }
 
     fn item_update(&self, state: &mut State, raw: &Value, turn: Option<&str>, started: bool) {
+        if raw["type"] == "contextCompaction" {
+            let Some(id) = raw["id"].as_str() else { return };
+            if turn.is_some() && turn == state.last_completed.as_deref() && started {
+                return;
+            }
+            if started {
+                state.compactions.insert(id.into(), turn.map(str::to_owned));
+                self.emit(SessionEvent::compaction_progress(id, true));
+                return;
+            }
+            state.compactions.remove(id);
+            self.emit(SessionEvent::compaction_progress(id, false));
+            if state.manual_compaction {
+                state.manual_compaction = false;
+                self.emit(SessionEvent::compaction_progress(MANUAL_COMPACTION, false));
+            }
+        }
         let Some(mut item) = mapping::item(raw, turn, started) else {
             if !started && raw["type"] == "agentMessage" {
                 if let Some(mut item) = raw["id"].as_str().and_then(|id| state.items.remove(id)) {
@@ -768,18 +814,30 @@ impl Session for Live {
             return Err(bad_request("Codex /compact does not accept instructions"));
         }
         {
-            let state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap();
             check_open(&state)?;
-            if state.active.is_some() || !state.pending.is_empty() {
+            if state.active.is_some()
+                || !state.pending.is_empty()
+                || state.manual_compaction
+                || !state.compactions.is_empty()
+            {
                 return Err(bad_request(
                     "Wait for the current turn to finish before compacting",
                 ));
             }
+            state.manual_compaction = true;
+            self.emit(SessionEvent::compaction_progress(MANUAL_COMPACTION, true));
         }
-        self.app
+        let result = self
+            .app
             .call("thread/compact/start", json!({"threadId":self.id}))
             .await
-            .map(|_| ())
+            .map(|_| ());
+        if result.is_err() {
+            self.state.lock().unwrap().manual_compaction = false;
+            self.emit(SessionEvent::compaction_progress(MANUAL_COMPACTION, false));
+        }
+        result
     }
 
     async fn codex_command(&self, command: &str, argument: &str) -> Result<Value> {

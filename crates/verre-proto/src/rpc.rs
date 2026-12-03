@@ -359,6 +359,8 @@ pub struct ThreadOpenResult {
     pub usage: ThreadUsage,
     #[serde(default)]
     pub queue: Vec<QueuedMessage>,
+    #[serde(default)]
+    pub compacting: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

@@ -201,7 +201,7 @@ fn fake(scenario: &str) {
                     params,
                     &json!({
                         "protocolVersion": 1,
-                        "clientCapabilities": { "fs": {"readTextFile":false,"writeTextFile":false}, "terminal":false, "elicitation":{"form":{}} },
+                        "clientCapabilities": { "fs": {"readTextFile":false,"writeTextFile":false}, "terminal":false, "session":{"compaction":{}}, "elicitation":{"form":{}} },
                         "clientInfo": {"name":"verre","version":env!("CARGO_PKG_VERSION")}
                     })
                 );

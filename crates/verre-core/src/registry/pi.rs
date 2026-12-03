@@ -23,13 +23,22 @@ use verre_agent_api::{
 };
 use verre_proto::{
     rpc::{AuthenticateResult, ErrorCode},
-    AgentAuth, AgentCapabilities, AgentInfo, AgentKind, AuthState, ConfigCategory, ConfigChoice,
-    ConfigOption, ContentBlock, InteractionRequest, ItemKind, NoticeLevel, PermissionOption,
-    PermissionOptionKind, Question, QuestionChoice, RequestBody, RequestResolution, SlashCommand,
-    StopReason, ThreadStatus, TokenUsage, ToolCall, ToolStatus,
+    AgentAuth, AgentCapabilities, AgentInfo, AgentKind, AuthState, CompactionOutcome,
+    ConfigCategory, ConfigChoice, ConfigOption, ContentBlock, InteractionRequest, ItemKind,
+    NoticeLevel, PermissionOption, PermissionOptionKind, Question, QuestionChoice, RequestBody,
+    RequestResolution, SlashCommand, StopReason, ThreadStatus, TokenUsage, ToolCall, ToolStatus,
 };
 
 const DEADLINE: Duration = Duration::from_secs(45);
+const COMPACTION_DEADLINE: Duration = Duration::from_secs(300);
+static NEXT_COMPACTION: AtomicU64 = AtomicU64::new(1);
+
+fn compaction_id() -> String {
+    format!(
+        "pi-compaction:{}",
+        NEXT_COMPACTION.fetch_add(1, Ordering::Relaxed)
+    )
+}
 
 fn protocol_error(error: impl std::fmt::Display) -> AgentError {
     AgentError::new(ErrorCode::Internal, error.to_string())
@@ -66,6 +75,8 @@ struct Live {
     thinking_started: bool,
     tools: HashMap<String, ToolCall>,
     dialogs: HashMap<String, PendingDialog>,
+    auto_compaction: Option<String>,
+    manual_compaction: Option<String>,
 }
 type Reply = oneshot::Sender<Result<Value>>;
 struct Rpc {
@@ -140,7 +151,11 @@ impl Rpc {
             .await
             .map_err(protocol_error)
     }
-    async fn request(&self, mut value: Value) -> Result<Value> {
+    async fn request(&self, value: Value) -> Result<Value> {
+        self.request_with_deadline(value, DEADLINE).await
+    }
+
+    async fn request_with_deadline(&self, mut value: Value, deadline: Duration) -> Result<Value> {
         let id = self.id();
         value["id"] = json!(id);
         let (tx, rx) = oneshot::channel();
@@ -149,7 +164,7 @@ impl Rpc {
             self.pending.lock().unwrap().remove(&id);
             return Err(error);
         }
-        let result = tokio::time::timeout(DEADLINE, rx).await;
+        let result = tokio::time::timeout(deadline, rx).await;
         self.pending.lock().unwrap().remove(&id);
         match result {
             Ok(Ok(reply)) => reply,
@@ -191,6 +206,37 @@ impl Rpc {
                 }
             }
             Some("extension_ui_request") => self.dialog(record).await,
+            Some("compaction_start" | "auto_compaction_start") if record["reason"] != "manual" => {
+                let mut live = self.live.lock().unwrap();
+                let id = live.auto_compaction.get_or_insert_with(compaction_id);
+                self.emit(SessionEvent::compaction_progress(id.as_str(), true));
+            }
+            Some("compaction_end" | "auto_compaction_end") => {
+                let mut live = self.live.lock().unwrap();
+                let manual = record["reason"] == "manual";
+                let error = str_at(&record, "errorMessage").map(str::to_owned);
+                let outcome = if record["aborted"] == true {
+                    Some(CompactionOutcome::Cancelled)
+                } else if error.is_some() {
+                    Some(CompactionOutcome::Failed)
+                } else if record["result"].is_object() {
+                    Some(CompactionOutcome::Completed)
+                } else {
+                    None
+                };
+                let id = if manual {
+                    if outcome.is_none() {
+                        return;
+                    }
+                    let Some(id) = live.manual_compaction.take() else {
+                        return;
+                    };
+                    id
+                } else {
+                    live.auto_compaction.take().unwrap_or_else(compaction_id)
+                };
+                self.finish_compaction(id, live.turn.as_deref(), outcome, error);
+            }
             Some("agent_start") => {
                 let mut live = self.live.lock().unwrap();
                 live.started.get_or_insert_with(Instant::now);
@@ -339,6 +385,28 @@ impl Rpc {
                 detail: None,
             },
         )));
+    }
+
+    fn finish_compaction(
+        &self,
+        id: String,
+        turn: Option<&str>,
+        outcome: Option<CompactionOutcome>,
+        error: Option<String>,
+    ) {
+        self.emit(SessionEvent::compaction_progress(id.as_str(), false));
+        if let Some(outcome) = outcome {
+            self.emit(SessionEvent::Item(item(
+                id,
+                turn,
+                Some(crate::now()),
+                ItemKind::Compaction {
+                    outcome,
+                    error,
+                    detail: None,
+                },
+            )));
+        }
     }
     fn settle(&self, aborted: bool, forced: Option<StopReason>) {
         let mut live = self.live.lock().unwrap();
@@ -913,7 +981,35 @@ impl Session for PiSession {
         if !instructions.is_empty() {
             command["customInstructions"] = json!(instructions);
         }
-        self.rpc.request(command).await.map(|_| ())
+        let id = compaction_id();
+        {
+            let mut live = self.rpc.live.lock().unwrap();
+            if live.manual_compaction.is_some()
+                || live.auto_compaction.is_some()
+                || live.started.is_some()
+            {
+                return Err(bad("Wait for the current turn to finish before compacting"));
+            }
+            live.manual_compaction = Some(id.clone());
+            self.rpc
+                .emit(SessionEvent::compaction_progress(id.as_str(), true));
+        }
+        let rpc = Arc::clone(&self.rpc);
+        tokio::spawn(async move {
+            let result = rpc
+                .request_with_deadline(command, COMPACTION_DEADLINE)
+                .await;
+            let mut live = rpc.live.lock().unwrap();
+            if live.manual_compaction.as_deref() == Some(&id) {
+                live.manual_compaction = None;
+                let (outcome, error) = match result {
+                    Ok(_) => (CompactionOutcome::Completed, None),
+                    Err(error) => (CompactionOutcome::Failed, Some(error.message)),
+                };
+                rpc.finish_compaction(id, None, Some(outcome), error);
+            }
+        });
+        Ok(())
     }
     async fn set_option(&self, id: &str, value: &str) -> Result<Vec<ConfigOption>> {
         self.rpc.option(id, value).await?;

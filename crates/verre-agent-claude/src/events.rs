@@ -6,8 +6,8 @@ use std::{
 use serde_json::{json, Map, Value};
 use verre_agent_api::{ItemDraft, SessionEvent};
 use verre_proto::{
-    ContentBlock, ItemKind, NoticeLevel, StopReason, ToolCall, ToolContent, ToolKind, ToolLocation,
-    ToolStatus,
+    CompactionOutcome, ContentBlock, ItemKind, NoticeLevel, StopReason, ToolCall, ToolContent,
+    ToolKind, ToolLocation, ToolStatus,
 };
 
 use crate::string;
@@ -15,6 +15,7 @@ use crate::string;
 #[derive(Default)]
 pub(crate) struct Timeline {
     pub turn: Option<String>,
+    compacting: bool,
     last_assistant_uuid: Option<String>,
     last_assistant_ts: Option<i64>,
     historical: bool,
@@ -510,6 +511,33 @@ impl Timeline {
             self.task_notification(row, parent, events);
             return;
         }
+        match subtype {
+            "status" if row["status"] == "compacting" => {
+                if !self.historical && parent.is_none() {
+                    self.begin_compaction(events);
+                }
+                return;
+            }
+            "compact_boundary" if parent.is_none() => {
+                self.finish_compaction(events);
+                events.push(SessionEvent::Item(
+                    self.draft(
+                        id.into(),
+                        timestamp(row),
+                        ItemKind::Compaction {
+                            outcome: CompactionOutcome::Completed,
+                            error: None,
+                            detail: row
+                                .get("compact_metadata")
+                                .or_else(|| row.get("compactMetadata"))
+                                .cloned(),
+                        },
+                    ),
+                ));
+                return;
+            }
+            _ => {}
+        }
         let (text, detail) = match subtype {
             "hook_started" | "hook_progress" | "hook_response" => {
                 let name = string(row, "hook_name").unwrap_or("Hook");
@@ -534,9 +562,6 @@ impl Timeline {
                     .or_else(|| row.get("compactMetadata"))
                     .cloned(),
             ),
-            "status" if row["status"] == "compacting" => {
-                ("Claude Code is compacting the conversation".into(), None)
-            }
             "local_command_output" | "informational" | "stop_hook_summary" | "api_error" => {
                 let Some(text) = string(row, "content").or_else(|| string(row, "output")) else {
                     return;
@@ -563,6 +588,22 @@ impl Timeline {
             parent,
             events,
         );
+    }
+
+    pub fn begin_compaction(&mut self, events: &mut Vec<SessionEvent>) {
+        if !self.compacting {
+            self.compacting = true;
+            events.push(SessionEvent::compaction_progress("claude-compaction", true));
+        }
+    }
+
+    pub fn finish_compaction(&mut self, events: &mut Vec<SessionEvent>) {
+        if std::mem::take(&mut self.compacting) {
+            events.push(SessionEvent::compaction_progress(
+                "claude-compaction",
+                false,
+            ));
+        }
     }
 
     fn emit(&mut self, draft: ItemDraft, parent: Option<&str>, events: &mut Vec<SessionEvent>) {
@@ -731,6 +772,42 @@ impl Timeline {
         let (draft, parent) = (call.draft.clone(), call.parent.clone());
         self.emit(draft, parent.as_deref(), events);
     }
+}
+
+#[test]
+fn compaction_completion_requires_a_native_boundary() {
+    let started = json!({"subtype": "status", "status": "compacting", "uuid": "start"});
+    let completed = json!({"subtype": "compact_boundary", "uuid": "boundary"});
+    let mut timeline = Timeline::default();
+    let mut events = Vec::new();
+    timeline.notice(&started, None, &mut events);
+    assert_eq!(
+        events,
+        [SessionEvent::compaction_progress("claude-compaction", true)]
+    );
+    events.clear();
+    timeline.finish_compaction(&mut events);
+    assert_eq!(
+        events,
+        [SessionEvent::compaction_progress(
+            "claude-compaction",
+            false
+        )]
+    );
+    events.clear();
+    timeline.notice(&started, None, &mut events);
+    timeline.notice(&completed, None, &mut events);
+    assert!(matches!(
+        &events[1],
+        SessionEvent::CompactionProgress { active: false, .. }
+    ));
+    assert!(
+        matches!(&events[2], SessionEvent::Item(ItemDraft { id, kind: ItemKind::Compaction { outcome: CompactionOutcome::Completed, .. }, .. }) if id == "boundary")
+    );
+    let mut history = Timeline::for_history();
+    events.clear();
+    history.notice(&started, None, &mut events);
+    assert!(events.is_empty());
 }
 
 pub(crate) fn synthetic_user(row: &Value) -> bool {

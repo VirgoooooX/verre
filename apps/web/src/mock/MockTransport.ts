@@ -135,6 +135,7 @@ export class MockTransport implements Transport {
   );
   private nextOrdinal = new Map<string, number>();
   private runs = new Map<string, Run>();
+  private compacting = new Set<string>();
   private counter = 0;
   private voiceInstalled = new Set<string>();
   private prepared = new Set<string>();
@@ -629,7 +630,21 @@ export class MockTransport implements Transport {
       return { message: null, url: null, code: null };
     },
     "agents.codexUsageLimits": () => this.agents.find(a=>a.id==="codex")?.rateLimits??[],
-    "threads.compact": () => ({}),
+    "threads.compact": ({ threadId }) => {
+      const thread = this.thread(threadId);
+      this.compacting.add(threadId);
+      this.threadEvent(threadId, { type: "compaction_progress", compacting: true });
+      setTimeout(() => {
+        this.compacting.delete(threadId);
+        this.threadEvent(threadId, { type: "compaction_progress", compacting: false });
+        const ordinal = this.ordinal(thread);
+        this.addItem(thread, {
+          type: "compaction", id: `compaction:${ordinal}`, ordinal,
+          ts: Date.now(), turnId: null, outcome: "completed", error: null, detail: null,
+        });
+      }, 1500);
+      return {};
+    },
     "threads.codexCommand": (params) => params.command==="feedback" ? {feedbackId:"mock-feedback"} : {goal:params.argument==="clear"?null:{objective:"Mock goal",status:"paused",tokensUsed:123}},
     "agents.options": (params) => {
       const options = agentOptions[params.agentId];
@@ -706,6 +721,7 @@ export class MockTransport implements Transport {
         commands: thread.commands,
         usage: thread.usage,
         queue: [],
+        compacting: this.compacting.has(params.threadId),
       };
     },
     "threads.close": (params) => {

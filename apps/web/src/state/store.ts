@@ -51,6 +51,7 @@ export interface OpenThread {
   commands: SlashCommand[];
   usage: ThreadUsage;
   queue: QueuedMessage[];
+  compacting: boolean;
   scrollSignal: number;
   loadingOlder: boolean;
 }
@@ -399,6 +400,9 @@ function applyThreadEvent(threadId: string, event: ThreadEvent) {
       break;
     case "queue":
       patchOpen(threadId, () => ({ queue: event.messages }));
+      break;
+    case "compaction_progress":
+      patchOpen(threadId, () => ({ compacting: event.compacting }));
       break;
   }
 }
@@ -823,6 +827,7 @@ function applySnapshot(threadId: string, result: ThreadOpenResult) {
         commands: result.commands,
         usage: result.usage,
         queue: result.queue ?? [],
+        compacting: result.compacting ?? false,
         scrollSignal: (previous?.scrollSignal ?? 0) + 1,
         loadingOlder: false,
       },
@@ -1076,6 +1081,7 @@ export const actions = {
               commands: result.commands,
               usage: result.usage,
               queue: result.queue ?? [],
+              compacting: result.compacting ?? false,
               scrollSignal: get().open[threadId]?.scrollSignal ?? 0,
               loadingOlder: false,
             },

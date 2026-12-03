@@ -49,7 +49,7 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `threads.fork` | `ThreadForkParams` | `ThreadResult` | Forks an idle native session and subscribes to the new one. The new session reports its own effective options. A checkpoint requires native support. |
 | `threads.send` | `ThreadSendParams` | `Empty` | Resumes the native session if needed. During a running turn: steers when the agent supports it, otherwise queues. |
 | `threads.interrupt` | `ThreadIdParams` | `Empty` | |
-| `threads.compact` | `{threadId, instructions?}` | `Empty` | Requests native compaction of the active, idle session when its agent reports `manualCompaction`. Pi accepts optional summary instructions. ACP commands use the normal prompt path. |
+| `threads.compact` | `{threadId, instructions?}` | `Empty` | Requests native compaction of the active, idle session when its agent reports `manualCompaction`. Pi accepts optional summary instructions. ACP commands use the normal prompt path. The response semantics follow the agent. Use the timeline's compaction outcome to confirm completion. |
 | `threads.setOption` | `ThreadSetOptionParams` | `OptionsResult` | Model, mode, thinking level, ... |
 | `threads.respond` | `ThreadRespondParams` | `Empty` | Answers a permission request or question. |
 | `projects.archiveThreads` | `ProjectAddParams` | `ProjectArchiveResult` | Archives inactive, unpinned root threads in the specified project in one Verre-local state update. |
@@ -86,7 +86,8 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 
 `ServerEvent` in `verre-proto`:
 
-- `thread.event`: for opened threads only; `seq` increases by one per thread. `ThreadEvent` is `item_added`, `item_updated`, `text_delta`, `summary`, `options`, `commands` or `usage`.
+- `thread.event`: for opened threads only; `seq` increases by one per thread. `ThreadEvent` is `item_added`, `item_updated`, `text_delta`, `summary`, `options`, `commands`, `usage`, `queue` or `compaction_progress`.
+- `compaction_progress` is a `ThreadEvent` carrying the same `compacting` flag as `threads.open`. Compaction outcomes are timeline items with `completed`, `failed`, or `cancelled` outcomes. ACP agents that report only an ordinary command response keep their native output in the timeline.
 - `thread.completed`: the native runtime confirmed a live turn ended with a normal stop reason. Emitted once per turn and never inferred from history, idle status, or startup events. Carries `{ thread: ThreadSummary }` and reaches all connections.
 - `threads.upserted` / `threads.removed`: the thread list changed (new session, title, status, link, history refresh). Sent to every connection.
 - `agents.changed`: a single agent with a newly observed official rate-limit snapshot. The core also broadcasts the updated agent list via `agents.updated`.

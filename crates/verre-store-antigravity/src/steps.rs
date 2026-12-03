@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use serde_json::{json, Map, Value};
 use verre_agent_api::ItemDraft;
 use verre_proto::{
-    ContentBlock, ItemKind, NoticeLevel, StopReason, ToolCall, ToolContent, ToolKind, ToolLocation,
-    ToolStatus,
+    CompactionOutcome, ContentBlock, ItemKind, NoticeLevel, StopReason, ToolCall, ToolContent,
+    ToolKind, ToolLocation, ToolStatus,
 };
 
 use crate::{
@@ -346,14 +346,29 @@ impl Builder {
                 );
             }
             STEP_COMPACTION => {
+                let outcome = match status {
+                    6 => CompactionOutcome::Cancelled,
+                    _ if error.is_some() => CompactionOutcome::Failed,
+                    3 | 5 => CompactionOutcome::Completed,
+                    7 => CompactionOutcome::Failed,
+                    _ => return,
+                };
                 let summary = p.msg(30).and_then(|m| m.text(5));
-                self.notice(
+                self.push(
                     format!("step-{idx}"),
                     ts,
-                    NoticeLevel::Info,
-                    "Context compacted".into(),
-                    summary.map(|s| json!({ "summary": s })),
+                    ItemKind::Compaction {
+                        outcome,
+                        error: error
+                            .and_then(|e| e.text(2).or(e.text(3)))
+                            .map(str::to_owned),
+                        detail: summary.map(|s| json!({ "summary": s })),
+                    },
                 );
+                if outcome == CompactionOutcome::Failed {
+                    self.turn_end = None;
+                }
+                return;
             }
             _ => self.unknown(idx, ts, step_type, status, p),
         }

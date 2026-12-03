@@ -11,7 +11,7 @@ import { Dialog, DialogDescription, DialogPopup, DialogTitle } from "../ui/overl
 import { OverlayScrollArea } from "../ui/OverlayScrollArea";
 import { Spinner } from "../ui/primitives";
 import { ThreadCwdContext, UnobservedCallsContext } from "./threadContext";
-import { AnswerFooter, AgentMessage, NoticeRow, PlanCard, Reasoning, RequestItem, ToolCallRow, TurnEnd, UserMessage } from "./Items";
+import { AnswerFooter, AgentMessage, CompactionProgressRow, CompactionRow, NoticeRow, PlanCard, Reasoning, RequestItem, ToolCallRow, TurnEnd, UserMessage } from "./Items";
 import { stripRefTagsToMarkdown } from "./math";
 import { diffStats } from "./ToolDetails";
 import {
@@ -67,6 +67,7 @@ function isLogRow(item: Item) {
     item.type === "reasoning" ||
     item.type === "tool_call" ||
     item.type === "notice" ||
+    item.type === "compaction" ||
     (item.type === "request" && item.resolution !== null)
   );
 }
@@ -316,6 +317,8 @@ function ItemView({
       return <RequestItem item={item} threadId={threadId} />;
     case "notice":
       return <NoticeRow item={item} />;
+    case "compaction":
+      return <CompactionRow item={item} />;
     case "turn_end":
       return <TurnEnd item={item} answerText={answerText} isLast={isLastTurn} onFork={onFork} forkLabel={forkLabel} />;
   }
@@ -507,11 +510,12 @@ function TimelineRows({ rows, model, items, threadId }: { rows: Segment[]; model
   const t = useT();
   const cwd = useStore((s) => s.open[threadId]?.summary.cwd ?? null);
   const threadStatus = useStore((s) => s.open[threadId]?.summary.status);
+  const compacting = useStore((s) => s.open[threadId]?.compacting ?? false);
   const running = threadStatus === "running" || threadStatus === "awaiting_input";
   const working = threadStatus === "running";
   const forkCaps = useStore((s) => {
     const summary = s.threads[threadId] ?? s.open[threadId]?.summary;
-    if (!summary?.resumable || summary.status === "running" || summary.status === "awaiting_input") return 0;
+    if (!summary?.resumable || summary.status === "running" || summary.status === "awaiting_input" || s.open[threadId]?.compacting) return 0;
     const fork = s.agents.find((agent) => agent.id === summary.agentId)?.capabilities.fork;
     return (fork?.atTurn ? 1 : 0) | (fork?.whole ? 2 : 0);
   });
@@ -519,7 +523,7 @@ function TimelineRows({ rows, model, items, threadId }: { rows: Segment[]; model
   const canForkWhole = (forkCaps & 2) !== 0;
   const historyCaps = useStore((s) => {
     const summary = s.threads[threadId] ?? s.open[threadId]?.summary;
-    if (!summary?.resumable || summary.status === "running" || summary.status === "awaiting_input") return 0;
+    if (!summary?.resumable || summary.status === "running" || summary.status === "awaiting_input" || s.open[threadId]?.compacting) return 0;
     const edit = s.agents.find((agent) => agent.id === summary.agentId)?.capabilities.historyEdit;
     return (edit?.rollbackConversation ? 1 : 0) | (edit?.rewindFiles ? 2 : 0) | (edit?.previewRewindFiles ? 4 : 0);
   });
@@ -564,7 +568,7 @@ function TimelineRows({ rows, model, items, threadId }: { rows: Segment[]; model
     };
   }, [items, loaded]);
 
-  const showWorkingRow = working && !hasVisibleLive;
+  const showWorkingRow = working && !hasVisibleLive && !compacting;
 
   return (
     <ThreadCwdContext value={cwd}>
@@ -1489,7 +1493,7 @@ function ScrollingTimeline({
               <Spinner className="text-muted-foreground" />
             </div>
           ) : rows.length === 0 ? (
-            thread.summary.status === "running" ? (
+            thread.compacting ? null : thread.summary.status === "running" ? (
               <WorkingRow key={`${threadId}:empty`} threadId={threadId} turnKey="empty" seedTs={null} />
             ) : (
               <div className="mx-auto max-w-md py-16 text-center text-sm text-muted-foreground">
@@ -1512,6 +1516,7 @@ function ScrollingTimeline({
               </FindRevealContext>
             </Fragment>
           )}
+          <CompactionProgressRow active={thread?.compacting ?? false} />
           {footer}
         </div>
       </OverlayScrollArea>

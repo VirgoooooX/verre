@@ -239,6 +239,10 @@ pub enum SessionEvent {
         delta: String,
     },
     Status(ThreadStatus),
+    CompactionProgress {
+        id: String,
+        active: bool,
+    },
     ToolOutcome {
         call_id: String,
         status: ToolStatus,
@@ -253,6 +257,15 @@ pub enum SessionEvent {
     Closed {
         error: Option<String>,
     },
+}
+
+impl SessionEvent {
+    pub fn compaction_progress(id: impl Into<String>, active: bool) -> Self {
+        Self::CompactionProgress {
+            id: id.into(),
+            active,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

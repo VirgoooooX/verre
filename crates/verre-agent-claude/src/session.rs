@@ -510,6 +510,7 @@ impl Session for ClaudeSession {
         let blocks = prompt_blocks(&content)?;
         let id = uuid()?;
         let _writes = self.writes.lock().await;
+        let compaction_command;
         {
             let mut state = self.state.lock().unwrap();
             if state.closed {
@@ -519,9 +520,19 @@ impl Session for ClaudeSession {
                 ));
             }
             let active = state.timeline.turn.clone();
+            compaction_command = state.prompts.is_empty()
+                && matches!(content.as_slice(), [ContentBlock::Text { text }]
+                    if text.split_whitespace().next() == Some("/compact"))
+                && state
+                    .commands
+                    .iter()
+                    .any(|command| command.name == "compact");
             state.prompts.push_back(id.clone());
             let mut events = Vec::new();
             state.timeline.user(&id, content, &mut events);
+            if compaction_command {
+                state.timeline.begin_compaction(&mut events);
+            }
             state.timeline.turn = state.prompts.front().cloned().or(active);
             for event in events {
                 self.emit(event);
@@ -537,6 +548,13 @@ impl Session for ClaudeSession {
             .await;
         if sent.is_err() {
             let mut state = self.state.lock().unwrap();
+            if compaction_command {
+                let mut events = Vec::new();
+                state.timeline.finish_compaction(&mut events);
+                for event in events {
+                    self.emit(event);
+                }
+            }
             state.prompts.retain(|prompt| *prompt != id);
             state.timeline.turn = state.prompts.front().cloned();
             self.emit(SessionEvent::Status(ThreadStatus::Error));
@@ -917,6 +935,7 @@ impl State {
 
     fn result(&mut self, row: &Value, events: &mut Vec<SessionEvent>) {
         let confirmed = !self.prompts.is_empty() && row["subtype"] == "success";
+        self.timeline.finish_compaction(events);
         self.timeline.finish_streams(events);
         self.cancel_permissions(events);
         let error = row["is_error"] == true

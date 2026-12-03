@@ -214,15 +214,20 @@ async fn call(
                 instructions: String,
             }
             let params: Params = parse(params)?;
-            let _guard = core.handoff_operations.lock().await;
-            let group = crate::handoff::group(core, &params.thread_id);
-            if group.active != params.thread_id {
-                return Err(bad_request("Select the active session first"));
-            }
-            core.thread(&params.thread_id)
-                .await?
-                .compact(params.instructions.trim())
-                .await?;
+            let core = Arc::clone(core);
+            tokio::spawn(async move {
+                let _guard = core.handoff_operations.lock().await;
+                let group = crate::handoff::group(&core, &params.thread_id);
+                if group.active != params.thread_id {
+                    return Err(bad_request("Select the active session first"));
+                }
+                core.thread(&params.thread_id)
+                    .await?
+                    .compact(params.instructions.trim())
+                    .await
+            })
+            .await
+            .map_err(internal)??;
             output(Empty {})
         }
         "threads.codexCommand" => {

@@ -82,7 +82,7 @@ Status: `3` done, `5` done and compacted (the app stripped arguments and raw res
 | 14 user input | 19 | 178 | `UserMessage`, starts a turn |
 | 15 planner response | 20 | 3995 | `Reasoning`, `AgentMessage`, and a placeholder `ToolCall` per call |
 | 17 ephemeral system message | 24 | 15 | `Notice` (info) |
-| 23 context compaction | 30 | 14 | `Notice` (info) "Context compacted", summary in `detail` |
+| 23 context compaction | 30 | 14 | `Compaction`, outcome from the step status, summary in `detail` |
 | 101 system / inter-agent message | 114 | 322 | `UserMessage` when it is the opening prompt of a sub-agent, otherwise `Notice` (info) |
 | 132 tool execution | 140 | 8239 | `ToolCall` (replaces the planner placeholder with the same call id, keeping its position) |
 | anything else | first non-envelope field | 0 | `ToolCall` kind `Other`, name `antigravity_step_<type>`, title from the first readable string |

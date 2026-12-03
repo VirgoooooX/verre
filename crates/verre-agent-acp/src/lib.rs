@@ -158,6 +158,7 @@ impl AcpAgent {
                     "clientCapabilities": {
                         "fs": { "readTextFile": false, "writeTextFile": false },
                         "terminal": false,
+                        "session": { "compaction": {} },
                         "elicitation": { "form": {} }
                     },
                     "clientInfo": { "name": "verre", "version": env!("CARGO_PKG_VERSION") }

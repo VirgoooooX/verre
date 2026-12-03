@@ -699,9 +699,14 @@ fn reads_every_step_kind() {
     assert!(
         matches!(&items[8].kind, ItemKind::Notice { level: NoticeLevel::Info, text, .. } if text == "please continue")
     );
-    assert!(
-        matches!(&items[9].kind, ItemKind::Notice { text, detail: Some(_), .. } if text == "Context compacted")
-    );
+    assert!(matches!(
+        &items[9].kind,
+        ItemKind::Compaction {
+            outcome: verre_proto::CompactionOutcome::Completed,
+            detail: Some(_),
+            ..
+        }
+    ));
     assert!(matches!(&items[10].kind, ItemKind::Notice { text, .. } if text == "Task finished"));
     let unknown = tool(11);
     assert_eq!(

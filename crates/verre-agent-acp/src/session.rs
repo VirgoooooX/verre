@@ -18,9 +18,10 @@ use verre_agent_api::{
     WireLog,
 };
 use verre_proto::{
-    rpc::ErrorCode, ConfigCategory, ConfigOption, ContentBlock, InteractionRequest, ItemKind,
-    NoticeLevel, PermissionOptionKind, PlanEntry, PlanStatus, RequestBody, RequestResolution,
-    SlashCommand, StopReason, ThreadStatus, ThreadUsage, TokenUsage, ToolStatus,
+    rpc::ErrorCode, CompactionOutcome, ConfigCategory, ConfigOption, ContentBlock,
+    InteractionRequest, ItemKind, NoticeLevel, PermissionOptionKind, PlanEntry, PlanStatus,
+    RequestBody, RequestResolution, SlashCommand, StopReason, ThreadStatus, ThreadUsage,
+    TokenUsage, ToolStatus,
 };
 
 use crate::{
@@ -87,6 +88,7 @@ struct State {
     open: Option<Message>,
     ended_messages: HashMap<String, ItemDraft>,
     tools: HashMap<String, ItemDraft>,
+    compactions: HashMap<String, Compaction>,
     interactions: HashMap<String, PendingInteraction>,
     turn: Option<Turn>,
     timings: SettleTimings,
@@ -105,6 +107,14 @@ struct Turn {
     user_item_id: Option<String>,
     usage: Option<TokenUsage>,
     steering: Steering,
+    compaction_command: bool,
+}
+
+#[derive(Default)]
+struct Compaction {
+    outcome: Option<CompactionOutcome>,
+    error: Option<String>,
+    summary: Vec<ContentBlock>,
 }
 
 #[derive(Default)]
@@ -437,6 +447,9 @@ impl AcpSession {
                     }
                 }
                 Some("usage_update") => state.update_usage(value),
+                Some("compaction_update" | "compaction_summary_chunk") => {
+                    state.update_compaction(value)
+                }
                 _ => verre_agent_api::drift::report(
                     &self.connection.agent_id,
                     "ACP sessionUpdate",
@@ -639,6 +652,9 @@ impl AcpSession {
         state.end_message();
         state.clear_steering();
         let turn = state.turn.as_ref().unwrap();
+        if turn.compaction_command {
+            state.emit(SessionEvent::compaction_progress(&turn.id, false));
+        }
         let end_item_id = format!("{}:end", turn.id);
         let draft = state.draft(
             end_item_id.clone(),
@@ -856,6 +872,12 @@ impl Session for AcpSession {
                     turn.user = Some(content);
                     turn.user_item_id = None;
                 } else {
+                    let compaction_command = matches!(content.as_slice(), [ContentBlock::Text { text }]
+                        if text.split_whitespace().next() == Some("/compact"))
+                        && state
+                            .commands
+                            .iter()
+                            .any(|command| command.name == "compact");
                     state.turn = Some(Turn {
                         id: state.id("turn"),
                         since: Instant::now(),
@@ -868,9 +890,13 @@ impl Session for AcpSession {
                         user_item_id: None,
                         usage: None,
                         steering: Steering::default(),
+                        compaction_command,
                     });
                 }
                 state.flush_user();
+                if let Some(turn) = state.turn.as_ref().filter(|turn| turn.compaction_command) {
+                    state.emit(SessionEvent::compaction_progress(&turn.id, true));
+                }
                 state.status_after_input(false);
                 (state.turn.as_ref().unwrap().id.clone(), None)
             }
@@ -1156,6 +1182,7 @@ impl State {
             user_item_id: None,
             usage: None,
             steering: Steering::default(),
+            compaction_command: false,
         });
         self.status_after_input(false);
     }
@@ -1342,6 +1369,60 @@ impl State {
     fn set_commands(&mut self, commands: &Value) {
         self.commands = array(commands).filter_map(mapping::command).collect();
         self.emit(SessionEvent::Commands(self.commands.clone()));
+    }
+
+    fn update_compaction(&mut self, update: &Value) {
+        let Some(native_id) = update["compactionId"].as_str() else {
+            return;
+        };
+        let id = format!("compaction:{native_id}");
+        let compaction = self.compactions.entry(id.clone()).or_default();
+        let mut progress = None;
+        if update["sessionUpdate"] == "compaction_summary_chunk" {
+            compaction
+                .summary
+                .extend(mapping::content(&update["content"]));
+        } else {
+            let was_active = compaction.outcome.is_none();
+            match update["status"].as_str() {
+                Some("in_progress") if was_active => progress = Some(true),
+                Some("completed") => compaction.outcome = Some(CompactionOutcome::Completed),
+                Some("failed") => compaction.outcome = Some(CompactionOutcome::Failed),
+                Some("cancelled") => compaction.outcome = Some(CompactionOutcome::Cancelled),
+                _ => {}
+            }
+            if was_active && compaction.outcome.is_some() {
+                progress = Some(false);
+            }
+            if let Some(summary) = update.get("summary") {
+                compaction.summary = array(summary).filter_map(mapping::content).collect();
+            }
+            if let Some(error) = update.get("error") {
+                compaction.error = error.as_str().map(str::to_owned);
+            }
+        }
+        let kind = compaction.outcome.map(|outcome| ItemKind::Compaction {
+            outcome,
+            error: compaction.error.clone(),
+            detail: (!compaction.summary.is_empty())
+                .then(|| json!({ "summary": compaction.summary })),
+        });
+        if self.replay.is_none() {
+            if let Some(active) = progress {
+                self.emit(SessionEvent::compaction_progress(id.as_str(), active));
+                if !active {
+                    if let Some(turn) = self.turn.as_mut().filter(|turn| turn.compaction_command) {
+                        let turn_id = turn.id.clone();
+                        turn.compaction_command = false;
+                        self.emit(SessionEvent::compaction_progress(turn_id, false));
+                    }
+                }
+            }
+        }
+        if let Some(kind) = kind {
+            let draft = self.draft(id, kind);
+            self.upsert(draft);
+        }
     }
 
     fn status_after_input(&self, error: bool) {
@@ -1615,6 +1696,45 @@ mod tests {
             ..State::default()
         };
         (state, events)
+    }
+
+    #[test]
+    fn compaction_progress_requires_a_native_terminal_status() {
+        let (mut state, mut events) = autonomous_state();
+        for (status, outcome) in [
+            ("completed", CompactionOutcome::Completed),
+            ("failed", CompactionOutcome::Failed),
+            ("cancelled", CompactionOutcome::Cancelled),
+        ] {
+            state.update_compaction(&json!({
+                "sessionUpdate": "compaction_update", "compactionId": status, "status": "in_progress"
+            }));
+            let id = format!("compaction:{status}");
+            assert_eq!(
+                events.try_recv().unwrap(),
+                SessionEvent::compaction_progress(&id, true)
+            );
+            state.update_compaction(&json!({
+                "sessionUpdate": "compaction_summary_chunk", "compactionId": status,
+                "content": {"type": "text", "text": "Retained context"}
+            }));
+            assert!(events.try_recv().is_err());
+            state.update_compaction(&json!({
+                "sessionUpdate": "compaction_update", "compactionId": status, "status": status
+            }));
+            assert_eq!(
+                events.try_recv().unwrap(),
+                SessionEvent::compaction_progress(&id, false)
+            );
+            let SessionEvent::Item(draft) = events.try_recv().unwrap() else {
+                panic!("missing outcome")
+            };
+            assert_eq!(draft.id, id);
+            assert!(
+                matches!(draft.kind, ItemKind::Compaction { outcome: actual, detail: Some(_), .. } if actual == outcome)
+            );
+            assert!(events.try_recv().is_err());
+        }
     }
 
     #[test]
