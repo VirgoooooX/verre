@@ -2,7 +2,7 @@ import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { CircleAlertIcon, CircleCheckIcon, InfoIcon, PanelLeftIcon, PanelLeftOpenIcon, WifiOffIcon, XIcon } from "lucide-react";
 import { type PointerEvent, useEffect, useRef, useState } from "react";
 import { useT } from "~/i18n";
-import { getDesktopChrome } from "~/lib/desktopChrome";
+import { getDesktopChrome, setPreviewWindowWidth } from "~/lib/desktopChrome";
 import { samePath } from "~/lib/format";
 import { cn, isMac } from "~/lib/utils";
 import { SIDEBAR_MIN, SIDEBAR_DEFAULT, SIDEBAR_MAX, clampSidebarWidth, setSidebarCollapsed, setSidebarWidth, setUiZoom, usePrefs } from "~/state/prefs";
@@ -248,8 +248,15 @@ function DesktopSidebar({ collapsed }: { collapsed: boolean }) {
 
 export function Shell() {
   const route = useStore((s) => s.route);
+  const filePreviewOpen = useStore((s) => s.route.view === "thread" && s.rightDrawer?.kind === "preview");
   const collapsed = useSidebarCollapsed();
   const shellRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!filePreviewOpen || !window.matchMedia("(min-width: 48rem)").matches) return;
+    setPreviewWindowWidth(usePrefs.getState().drawerWidth);
+    return () => setPreviewWindowWidth(0);
+  }, [filePreviewOpen]);
 
   useEffect(() => {
     const viewport = window.visualViewport;

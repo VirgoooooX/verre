@@ -79,6 +79,18 @@ export const minimizeWindow = () => invokeWindow("minimize");
 export const toggleMaximizeWindow = () => invokeWindow("toggle_maximize");
 export const closeWindow = () => invokeWindow("close");
 
+let previewResize = Promise.resolve();
+
+export function setPreviewWindowWidth(extra: number) {
+  if (state.chrome === "web") return;
+  const invoke = window.__TAURI_INTERNALS__?.invoke;
+  if (!invoke) return;
+  const physicalWidth = Math.round(extra * window.devicePixelRatio);
+  previewResize = previewResize
+    .then(async () => { await invoke("set_preview_window_width", { extra: physicalWidth }); })
+    .catch((error: unknown) => { console.warn("Could not resize the preview window", error); });
+}
+
 export async function setDesktopZoom(factor: number): Promise<boolean> {
   if (state.chrome === "web") return false;
   const invoke = window.__TAURI_INTERNALS__?.invoke;

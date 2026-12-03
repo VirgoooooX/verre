@@ -1,6 +1,7 @@
 mod autostart;
 mod core;
 mod fonts;
+mod preview_window;
 mod updater;
 
 use std::error::Error;
@@ -92,8 +93,10 @@ pub fn run() -> Result<()> {
         .invoke_handler(tauri::generate_handler![
             list_font_families,
             launch_at_login,
-            set_launch_at_login
+            set_launch_at_login,
+            preview_window::set_preview_window_width
         ])
+        .manage(preview_window::Expansion::default())
         .plugin(
             tauri_plugin_opener::Builder::new()
                 .open_js_links_on_click(false)

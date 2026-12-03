@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-set-preview-window-width"
+description = "Temporarily widen the local window for a file preview."
+commands.allow = ["set_preview_window_width"]
