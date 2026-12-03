@@ -401,6 +401,16 @@ async fn call(
             })??;
             output(serde_json::json!({ "members": members }))
         }
+        "threads.find" => {
+            let params: ThreadFindParams = parse(params)?;
+            if params.query.trim().is_empty() {
+                output(ThreadFindResult {
+                    matches: Vec::new(),
+                })
+            } else {
+                output(core.thread(&params.thread_id).await?.find(&params.query))
+            }
+        }
         "threads.start" => {
             let mut params: ThreadStartParams = parse(params)?;
             let recover_only = params.recover_only.unwrap_or_default();

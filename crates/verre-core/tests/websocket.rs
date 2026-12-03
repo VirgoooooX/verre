@@ -173,7 +173,7 @@ fn fake_tailscale(port: &str) {
     match args.as_slice() {
         ["status", "--json"] => println!(
             "{}",
-            json!({"BackendState": "Running", "Self": {"DNSName": "verre.example.test."}})
+            json!({"BackendState": "Running", "Self": {"DNSName": "verre.example.test."}, "CurrentTailnet": {"MagicDNSEnabled": true}, "CertDomains": ["verre.example.test"]})
         ),
         ["serve", "status", "--json"] => {
             let existing = json!({"TCP":{"443":{"HTTPS":true}}});
@@ -398,6 +398,7 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
     let before = first.call("remote.status", json!({})).await;
     assert_eq!(before["enabled"], false);
     assert_eq!(before["tailscale"]["running"], true);
+    assert_eq!(before["tailscale"]["httpsReady"], true);
     let settings = json!({"enabled": true, "tailscaleServe": true});
     let enabled = first.call("remote.set", settings.clone()).await;
     assert_eq!(enabled["tailscale"]["serveUrl"], REMOTE_ORIGIN);
@@ -925,6 +926,7 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
     }
     let dormant = second.call("threads.open", json!({"threadId": id})).await;
     assert_eq!(dormant["options"][0]["currentValue"], "updated");
+    assert_eq!(dormant["options"], reopened["options"]);
     assert!(fake.shutdowns.load(Ordering::Relaxed) > 0);
     first
         .call(
@@ -1110,6 +1112,23 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
         let snippet = hits["hits"][0]["snippet"].as_str().unwrap();
         assert!(snippet.contains(marked), "{snippet}");
         assert!(snippet.contains("&lt;unsafe&gt;"));
+        assert_eq!(hits["hits"][0]["itemId"], "external-0");
+    }
+    let hits = first
+        .call("search.threads", json!({"query": "extern writ"}))
+        .await;
+    assert_eq!(hits["hits"][0]["itemId"], "external-0", "{hits}");
+    for query in ["EXTERNAL writer", "全文"] {
+        let found = first
+            .call(
+                "threads.find",
+                json!({"threadId": "fake:history", "query": query}),
+            )
+            .await;
+        assert_eq!(
+            found["matches"],
+            json!([{"itemId": "external-0", "ordinal": 6, "count": 1}])
+        );
     }
     let rename = first
         .call(

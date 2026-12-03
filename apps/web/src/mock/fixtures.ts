@@ -50,10 +50,12 @@ export const agents: AgentInfo[] = [
     capabilities: { imageInput: true, midTurnInput: true, resume: true, listSessions: true, fork: { whole: true, atTurn: true }, historyEdit: { rollbackConversation: true, rewindFiles: false, previewRewindFiles: false }, sideQuestion: false, manualCompaction: true },
     error: null,
     rateLimits: [
-      { label: "5h", usedPercent: 84, resetsAt: now + 50 * MIN },
+      { label: "5h", usedPercent: 84, resetsAt: now + 50 * MIN, detail: "Plus 1: 12% · Plus 2: 20% left" },
       { label: "Weekly", usedPercent: 61, resetsAt: now + 3 * DAY },
     ],
     rateLimitsUpdatedAt: now - 12 * MIN,
+    rateLimitsSource: "Magpie · 2 accounts",
+    rateLimitsExternal: true,
   },
   {
     id: "antigravity",
@@ -73,6 +75,13 @@ export const agents: AgentInfo[] = [
     },
     capabilities: { imageInput: true, midTurnInput: false, resume: true, listSessions: true, fork: { whole: false, atTurn: false }, historyEdit: { rollbackConversation: false, rewindFiles: false, previewRewindFiles: false }, sideQuestion: false, manualCompaction: false },
     error: null,
+    rateLimits: [
+      { label: "Gemini Models (7d)", usedPercent: 27, resetsAt: now + 5 * DAY },
+      { label: "Gemini Models (5h)", usedPercent: 66, resetsAt: now + 2 * HOUR },
+      { label: "Claude and GPT models (7d)", usedPercent: 0, resetsAt: null },
+      { label: "Claude and GPT models (5h)", usedPercent: 0, resetsAt: null },
+    ],
+    rateLimitsUpdatedAt: now - 3 * MIN,
   },
   {
     id: "devin",
@@ -888,6 +897,65 @@ function questionThread(): MockThread {
   };
 }
 
+/** One long agentic turn: hundreds of tool calls fold into a few rows, like a real video-editing run. */
+function toolHeavyThread(): MockThread {
+  const start = now - 6 * HOUR;
+  const b = new Builder(start, "h");
+  const shots = Array.from({ length: 24 }, (_, index) => `- Shot ${index + 1}: frames match the voice-over, subtitles in sync.`).join("\n");
+  for (let turn = 1; turn <= 3; turn++) {
+    b.user(
+      turn === 2
+        ? `Round 2: render the promo clip again.\n${Array.from({ length: 14 }, (_, line) => `Note ${line + 1}: keep the cover frame unchanged.`).join("\n")}\nFinally, keep the zebra crossing shot.`
+        : `Round ${turn}: render the promo clip again and check every frame.`,
+    );
+    for (let shot = 1; shot <= 40; shot++) {
+      if (shot === 10) b.agent("Switching the encoder so the voice-over stays aligned.");
+      if (shot === 20) b.plan([{ content: "Record shots", status: "completed" }, { content: "Stitch and check", status: "in_progress" }]);
+      b.reasoning(`Shot ${shot}: compare the frame count against the voice-over timing.`)
+        .tool({ kind: "execute", name: "shell", title: `node record.mjs --shot ${shot}`, content: [{ type: "terminal", command: `node record.mjs --shot ${shot}`, cwd: VERRE, output: "ok", exitCode: 0 }] })
+        .tool({ kind: "read", name: "read", title: `Read shots/shot-${shot}.json` });
+    }
+    b.agent(`Round ${turn} finished. All shots match the voice-over (192.85 s, 11571 frames) and the timeline jitter check passed.\n\n${shots}`).end(600_000, usage(80_000, 2_400));
+  }
+  return {
+    summary: {
+      id: "devin:tool-heavy-render",
+      agentId: "devin",
+      nativeId: "tool-heavy-render",
+      title: "Re-record the promo video",
+      preview: "All shots match",
+      cwd: VERRE,
+      createdAt: start,
+      updatedAt: now - 6 * HOUR + 40 * MIN,
+      source: "verre",
+      origin: null,
+      status: "idle",
+      unseenFailureId: null,
+      live: false,
+      resumable: true,
+      parent: null,
+      childCount: 0,
+      model: "gemini-4-neon-high",
+      archived: false,
+      internal: false,
+      pinned: false,
+    },
+    items: b.items,
+    options: structuredClone(agentOptions.devin?.options ?? []),
+    commands: agentOptions.devin?.commands ?? [],
+    usage: { lastTurn: usage(80_000, 2_400), total: usage(240_000, 7_200), rateLimits: [] },
+    raw: [],
+  };
+}
+
+/** A wide CJK table: no column may collapse to one character per line. */
+const WIDE_TABLE = [
+  "| 方案 | 做法 | 起标题彻底隔离? | 正常对话还多跑一轮吗? | 代价 / 风险 |",
+  "|---|---|---|---|---|",
+  "| **方案 1（保守补丁）** | 保留 `~/.codex/AGENTS.md` 指针，加一句“后台起标题/摘要等元任务跳过” | **否**（靠提示词自觉，实测一直正常） | **要**（仍每次多跑一次读文件） | 最低：只改 1 个文件，不依赖 `/hooks` 信任 |",
+  "| **方案 2（钩子注入）** | 改用 `SessionStart` 钩子把 `STATUS.md` 直接注入上下文 | **是** | **不用** | 要在 `/hooks` 里信任一次 |",
+].join("\n");
+
 function longThread(): MockThread {
   const start = now - 3 * DAY;
   const b = new Builder(start, "l");
@@ -922,7 +990,11 @@ function longThread(): MockThread {
         title: "cargo test -p verre-core index",
         content: [{ type: "terminal", command: "cargo test -p verre-core index", cwd: VERRE, output: `running ${4 + (turn % 5)} tests\ntest result: ok. ${4 + (turn % 5)} passed; 0 failed`, exitCode: 0 }],
       })
-      .agent(`Replaced the \`unwrap()\` in \`${file}\` with \`?\`; the caller already maps the error into \`RpcError::internal\`. Tests pass.`)
+      .agent(
+        `Replaced the \`unwrap()\` in \`${file}\` with \`?\`; the caller already maps the error into \`RpcError::internal\`. Tests pass.${
+          turn === 90 ? ` See the [rusqlite release notes](https://github.com/rusqlite/rusqlite/releases) and the [index sources](crates/verre-core/src/index/).\n\n${WIDE_TABLE}` : ""
+        }`,
+      )
       .end(20_000 + turn * 300, usage(20_000 + turn * 900, 300 + turn));
   }
   return {
@@ -997,6 +1069,7 @@ export function buildThreads(): MockThread[] {
     parent,
     child,
     longThread(),
+    toolHeavyThread(),
     simpleThread(
       {
         id: "codex:019a-quick-regex",
@@ -1204,7 +1277,7 @@ export const remote: RemoteStatus = {
   port: 47600,
   externalUrl: null,
   pairingExpiresAt: null,
-  tailscale: { installed: true, running: true, dnsName: "verre.example.ts.net", serveUrl: "https://verre.example.ts.net:8443" },
+  tailscale: { installed: true, running: true, dnsName: "verre.example.ts.net", httpsReady: true, serveUrl: "https://verre.example.ts.net:8443" },
   devices: [
     { id: "dev-iphone", name: "Alex's iPhone", createdAt: now - 12 * DAY, lastSeenAt: now - 40 * MIN, current: false },
     { id: "dev-ipad", name: "iPad Air", createdAt: now - 30 * DAY, lastSeenAt: now - 4 * DAY, current: false },

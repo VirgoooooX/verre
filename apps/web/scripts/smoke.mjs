@@ -506,6 +506,13 @@ try {
   await waitFor(() => evaluate(`document.querySelector('[role="dialog"] mark')?.textContent === "Browser regression prompt"`), "full-text search result");
   await click('[role="dialog"] button:has(mark)');
   await waitFor(() => evaluate(`!document.querySelector('[role="dialog"]')`), "closed search dialog");
+  await waitFor(
+    () => evaluate(`document.querySelector('input[aria-label="Find in thread"]')?.value === "regression"
+      && /^[1-9][0-9]*\\/[1-9][0-9]*$/.test(document.querySelector('[role="search"] [aria-live]')?.textContent ?? "")`),
+    "global search opens and finds the matching thread message",
+  );
+  await click('button[aria-label="Close find"]');
+  await waitFor(() => evaluate(`!document.querySelector('input[aria-label="Find in thread"]')`), "closed thread find");
   await click('button[aria-label="Settings"]');
   await waitFor(() => evaluate(`location.pathname.startsWith("/settings")`), "settings view");
   await send("Page.navigate", { url: new URL("/t/fake%3Alive?lang=en", endpoint).href });

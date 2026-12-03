@@ -1514,6 +1514,7 @@ mod tests {
             label: "five_hour".into(),
             used_percent: 42.0,
             resets_at: Some(1_795_392_000_000),
+            detail: None,
         }];
         let agent = Arc::new(InventoryAgent {
             id: "claude",
@@ -1573,6 +1574,95 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn external_rate_limits_feed_overrides_reloads_and_falls_back() {
+        let root = tempfile::tempdir().unwrap();
+        let app_dir = root.path().join(".verre");
+        let home = Home::open(app_dir.clone(), root.path().into()).unwrap();
+        let codex = Arc::new(InventoryAgent {
+            id: "codex",
+            auth: Mutex::new(None),
+            listing: Mutex::new(Ok(SessionPage::default())),
+            initial_usage: None,
+        });
+        let core = Core::new(home, Registry::new([codex as Arc<dyn Agent>]).unwrap());
+        core.record_agent_rate_limits(
+            "codex",
+            vec![RateLimit {
+                label: "codex (5h)".into(),
+                used_percent: 40.0,
+                resets_at: None,
+                detail: None,
+            }],
+        );
+        let initial = core.agents(false).await;
+        assert_eq!(initial[0].rate_limits[0].used_percent, 40.0);
+        assert!(!initial[0].rate_limits_external);
+
+        let feed_path = app_dir.join("rate-limits.json");
+        std::fs::write(
+            &feed_path,
+            serde_json::json!({
+                "version": 1,
+                "updatedAt": 1_796_250_000_000i64,
+                "agents": {
+                    "codex": {
+                        "source": "Magpie · 2 accounts",
+                        "override": true,
+                        "limits": [
+                            {
+                                "label": "5h",
+                                "usedPercent": 8.5,
+                                "resetsAt": 1_796_255_000_000i64,
+                                "detail": "Plus 1: 94% · Plus 2: 89%"
+                            }
+                        ]
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let mut events = core.events.subscribe();
+        core.reload_external_rate_limits(crate::rate_limits::load(&app_dir).unwrap());
+        let broadcasted = match &*events.try_recv().unwrap() {
+            verre_proto::rpc::ServerEvent::AgentsUpdated { agents } => agents[0].clone(),
+            other => panic!("unexpected event: {other:?}"),
+        };
+        assert!(broadcasted.rate_limits_external);
+        assert_eq!(
+            broadcasted.rate_limits_source.as_deref(),
+            Some("Magpie · 2 accounts")
+        );
+        assert_eq!(broadcasted.rate_limits[0].used_percent, 8.5);
+        assert_eq!(
+            broadcasted.rate_limits[0].detail.as_deref(),
+            Some("Plus 1: 94% · Plus 2: 89%")
+        );
+
+        // Native updates keep persisting in state.json without clobbering the active override.
+        core.record_agent_rate_limits(
+            "codex",
+            vec![RateLimit {
+                label: "codex (5h)".into(),
+                used_percent: 75.0,
+                resets_at: None,
+                detail: None,
+            }],
+        );
+        let during_override = core.agents(false).await;
+        assert_eq!(during_override[0].rate_limits[0].used_percent, 8.5);
+
+        // Removing the external feed restores the persisted native snapshot cleanly.
+        std::fs::remove_file(&feed_path).unwrap();
+        core.reload_external_rate_limits(crate::rate_limits::load(&app_dir).unwrap());
+        let after_remove = core.agents(false).await;
+        assert!(!after_remove[0].rate_limits_external);
+        assert_eq!(after_remove[0].rate_limits_source, None);
+        assert_eq!(after_remove[0].rate_limits[0].used_percent, 75.0);
+    }
+
+    #[tokio::test]
     async fn empty_rate_limit_probe_keeps_the_persisted_snapshot() {
         let root = tempfile::tempdir().unwrap();
         let app_dir = root.path().join(".verre");
@@ -1593,6 +1683,7 @@ mod tests {
                 label: "codex (5h)".into(),
                 used_percent: 25.0,
                 resets_at: None,
+                detail: None,
             }],
         );
         let mut events = core.events.subscribe();
@@ -1643,6 +1734,8 @@ mod tests {
                     error: None,
                     rate_limits: Vec::new(),
                     rate_limits_updated_at: None,
+                    rate_limits_source: None,
+                    rate_limits_external: false,
                 }
             }
             async fn authenticate(&self, _: &str) -> Result<AuthenticateResult> {
@@ -1689,11 +1782,13 @@ mod tests {
                 label: "Gemini (5h)".into(),
                 used_percent: 3.0,
                 resets_at: Some(1_800_000_000_000),
+                detail: None,
             },
             RateLimit {
                 label: "Gemini (7d)".into(),
                 used_percent: 10.0,
                 resets_at: Some(1_800_500_000_000),
+                detail: None,
             },
         ];
         let agent = Arc::new(RefreshAgent {
@@ -1789,5 +1884,106 @@ mod tests {
         core.refresh_history().await;
         let open = core.open_thread("kiro:cached", None).await.unwrap();
         assert!(open.options[0].choices[0].danger);
+    }
+
+    #[tokio::test]
+    async fn idle_threads_show_their_own_or_closest_cached_options() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::open(root.path().join(".verre"), root.path().into()).unwrap();
+        let agent = Arc::new(InventoryAgent {
+            id: "kiro",
+            auth: Mutex::new(None),
+            initial_usage: None,
+            listing: Mutex::new(Ok(SessionPage {
+                sessions: vec![record("idle")],
+                ..Default::default()
+            })),
+        });
+        let registry = Registry::new([agent as Arc<dyn Agent>]).unwrap();
+        let core = Core::new(home, registry);
+        core.agents(false).await;
+        core.refresh_history().await;
+        let model = |current: &str| {
+            json!({
+                "id": "model", "name": "Model", "category": "model", "currentValue": current,
+                "choices": [{"name": "Auto", "value": "auto"}, {"name": "Opus", "value": "opus"}]
+            })
+        };
+        let effort = json!({
+            "id": "effortLevel", "name": "Effort", "category": "thought_level",
+            "currentValue": "medium", "choices": [{"name": "Medium", "value": "medium"}]
+        });
+        let entry = |options: serde_json::Value| {
+            serde_json::from_value::<verre_proto::rpc::AgentOptionsResult>(
+                json!({"options": options, "commands": [], "needsSession": false}),
+            )
+            .unwrap()
+        };
+        let ids = |core: &Arc<Core>| {
+            let core = core.clone();
+            async move {
+                let open = core.open_thread("kiro:idle", None).await.unwrap();
+                open.options
+                    .iter()
+                    .map(|option| format!("{}={}", option.id, option.current_value))
+                    .collect::<Vec<_>>()
+            }
+        };
+        core.home
+            .change_state(|state| {
+                state.options.insert(
+                    json!(["kiro", null, null, {}]).to_string(),
+                    entry(json!([model("auto")])),
+                );
+                state.options.insert(
+                    json!(["kiro", null, "/elsewhere", {"model": "opus"}]).to_string(),
+                    entry(json!([model("opus"), effort])),
+                );
+                state
+                    .threads
+                    .entry("kiro:idle".into())
+                    .or_default()
+                    .options
+                    .insert("model".into(), "opus".into());
+            })
+            .unwrap();
+        assert_eq!(ids(&core).await, ["model=opus", "effortLevel=medium"]);
+
+        core.home
+            .change_state(|state| {
+                state.options.clear();
+                state.options.insert(
+                    json!(["kiro", "an older build", null, {}]).to_string(),
+                    entry(json!([model("auto")])),
+                );
+            })
+            .unwrap();
+        assert_eq!(ids(&core).await, ["model=opus"]);
+
+        let own: Vec<verre_proto::ConfigOption> =
+            serde_json::from_value(json!([model("opus"), effort])).unwrap();
+        core.store.set_thread_options("kiro:idle", &own).unwrap();
+        assert_eq!(ids(&core).await, ["model=opus", "effortLevel=medium"]);
+
+        // The session's own report is shown as reported, even where a saved choice differs.
+        core.home
+            .change_state(|state| {
+                let overlay = state.threads.entry("kiro:idle".into()).or_default();
+                overlay.options.insert("effortLevel".into(), "high".into());
+            })
+            .unwrap();
+        assert_eq!(ids(&core).await, ["model=opus", "effortLevel=medium"]);
+
+        // An agent that reports no options keeps showing none.
+        core.store.set_thread_options("kiro:idle", &[]).unwrap();
+        assert!(ids(&core).await.is_empty());
+
+        // Remembered options outlive a restart, and go away with the thread.
+        drop(core);
+        let home = Home::open(root.path().join(".verre"), root.path().into()).unwrap();
+        let index = crate::storage::Index::open(home.root()).unwrap();
+        assert_eq!(index.thread_options("kiro:idle").unwrap(), Some(Vec::new()));
+        index.remove(vec!["kiro:idle".into()]).unwrap();
+        assert_eq!(index.thread_options("kiro:idle").unwrap(), None);
     }
 }

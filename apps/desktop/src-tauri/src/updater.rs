@@ -20,7 +20,7 @@ use verre_proto::rpc::{ErrorCode, ServerEvent, UpdateCheckResult, UpdateInstallR
 use crate::CoreShutdown;
 
 const UPDATER_ENDPOINT: &str =
-    "https://github.com/EveningStudy/verre/releases/latest/download/latest.json";
+    "https://github.com/VirgoooooX/verre/releases/latest/download/latest.json";
 const UPDATER_PUBKEY: Option<&str> = option_env!("VERRE_UPDATER_PUBKEY");
 
 pub struct DesktopUpdater {
@@ -73,12 +73,14 @@ impl UpdateDriver for DesktopUpdater {
                             match checked {
                                 Some(update) => {
                                     let version = update.version.clone();
-                                    let notes = update
+                                    let notes = match update
                                         .body
                                         .as_deref()
-                                        .map(str::trim)
-                                        .filter(|text| !text.is_empty())
-                                        .map(str::to_owned);
+                                        .and_then(verre_core::updater::release_highlights)
+                                    {
+                                        Some(notes) => Some(notes),
+                                        None => verre_core::updater::release_notes(&version).await,
+                                    };
                                     let published_at = update.date.map(|d| d.to_string());
                                     *self.pending.lock().await = Some(update);
                                     return Ok(UpdateCheckResult {
@@ -87,7 +89,7 @@ impl UpdateDriver for DesktopUpdater {
                                         available: true,
                                         can_auto_install: true,
                                         release_url: Some(format!(
-                                            "https://github.com/EveningStudy/verre/releases/tag/v{}",
+                                            "https://github.com/VirgoooooX/verre/releases/tag/v{}",
                                             version.trim_start_matches(['v', 'V'])
                                         )),
                                         notes,
@@ -102,7 +104,7 @@ impl UpdateDriver for DesktopUpdater {
                                         available: false,
                                         can_auto_install: false,
                                         release_url: Some(
-                                            "https://github.com/EveningStudy/verre/releases/latest"
+                                            "https://github.com/VirgoooooX/verre/releases/latest"
                                                 .to_owned(),
                                         ),
                                         notes: None,
@@ -276,7 +278,7 @@ impl UpdateDriver for DesktopUpdater {
             let check = self.fallback.check().await?;
             let url = check
                 .release_url
-                .unwrap_or_else(|| "https://github.com/EveningStudy/verre/releases/latest".into());
+                .unwrap_or_else(|| "https://github.com/VirgoooooX/verre/releases/latest".into());
             self.app
                 .opener()
                 .open_url(&url, None::<&str>)

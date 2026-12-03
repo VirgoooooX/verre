@@ -28,6 +28,8 @@ pub(crate) struct Thread {
     operations: AsyncMutex<()>,
     state: Mutex<Timeline>,
     core: Weak<Core>,
+    /// Orders writes of remembered options, so a slower writer never replaces a newer report.
+    options_write: Mutex<()>,
 }
 
 struct Timeline {
@@ -54,6 +56,10 @@ struct Timeline {
     native_user_ids: HashMap<String, String>,
     confirmed_turn_ends: HashSet<String>,
     index_dirty: bool,
+    /// `options` came from the agent's session rather than a cache.
+    options_live: bool,
+    /// The session's latest options are not yet remembered for this thread.
+    options_dirty: bool,
     history_reload_needed: bool,
     side_questions: usize,
 }
@@ -202,9 +208,9 @@ impl Core {
                     .log(&format!("Local history refresh for {id}: {error}")),
             }
         }
-        if !snapshot.thread.live {
-            let cached = self.cached_thread_options(&snapshot.thread);
-            if !cached.options.is_empty() {
+        if !snapshot.thread.live && !thread.options_reported() {
+            let (cached, own) = self.cached_thread_options(&snapshot.thread);
+            if own || !cached.options.is_empty() {
                 snapshot.options = cached.options;
             }
             if !cached.commands.is_empty() {
@@ -237,7 +243,7 @@ impl Core {
                 self.read_history_items(&agent, &summary)
             })
             .await?;
-        let cached = self.cached_thread_options(&summary);
+        let (cached, _) = self.cached_thread_options(&summary);
         let mut state = Timeline::new(summary);
         state.options = cached.options;
         state.commands = cached.commands;
@@ -338,9 +344,12 @@ impl Core {
                     .log(&format!("Could not cache new session options: {error}"));
             }
         }
-        let cached = self.cached_thread_options(&summary);
+        let (cached, _) = self.cached_thread_options(&summary);
         let mut state = Timeline::new(summary.clone());
-        state.set_options(&session.current_options().unwrap_or(cached.options));
+        match session.current_options() {
+            Some(options) => state.set_options(&options),
+            None => state.show_options(&cached.options),
+        }
         state.commands = cached.commands;
         state.session = Some(session.clone());
         let summary = state.summary.clone();
@@ -352,6 +361,7 @@ impl Core {
         }
         self.thread_changed(summary.clone());
         self.publish_projects();
+        thread.remember_options(self);
         thread.listen(0, events);
         Ok((self.overlay(summary), thread))
     }
@@ -417,9 +427,11 @@ impl Core {
             .map(|transcript| transcript.items)
             .unwrap_or_default();
         let mut state = Timeline::new(summary.clone());
-        let cached = self.cached_thread_options(&summary);
-        let initial_options = session.current_options().unwrap_or(cached.options);
-        state.set_options(&initial_options);
+        let (cached, _) = self.cached_thread_options(&summary);
+        match session.current_options() {
+            Some(options) => state.set_options(&options),
+            None => state.show_options(&cached.options),
+        }
         state.commands = if !source_commands.is_empty() {
             source_commands
         } else {
@@ -458,6 +470,7 @@ impl Core {
         }
         self.thread_changed(summary.clone());
         self.publish_projects();
+        thread.remember_options(self);
         thread.listen(0, events);
         Ok((self.overlay(summary), thread))
     }
@@ -486,6 +499,7 @@ impl Thread {
             operations: AsyncMutex::new(()),
             state: Mutex::new(state),
             core: Arc::downgrade(core),
+            options_write: Mutex::new(()),
         }
     }
 
@@ -497,6 +511,11 @@ impl Thread {
 
     pub(crate) fn is_live(&self) -> bool {
         self.state.lock().unwrap().session.is_some()
+    }
+
+    /// This thread's options came from its session during this run, so they beat any cache.
+    pub(crate) fn options_reported(&self) -> bool {
+        self.state.lock().unwrap().options_live
     }
 
     pub(crate) fn updated_at(&self) -> i64 {
@@ -530,10 +549,14 @@ impl Thread {
         }
         let projection = Projection::from_items(
             &state.summary,
-            state
-                .items
-                .iter()
-                .map(|item| (&item.kind, item.ts, item.turn_id.as_deref())),
+            state.items.iter().map(|item| {
+                (
+                    item.id.as_str(),
+                    &item.kind,
+                    item.ts,
+                    item.turn_id.as_deref(),
+                )
+            }),
             Some(&state.native_children),
         );
         Some((state.summary.clone(), projection))
@@ -688,6 +711,49 @@ impl Thread {
         )
     }
 
+    pub(crate) fn find(&self, query: &str) -> ThreadFindResult {
+        let needle = query.to_lowercase();
+        if needle.trim().is_empty() {
+            return ThreadFindResult {
+                matches: Vec::new(),
+            };
+        }
+        let messages: Vec<_> = {
+            let state = self.state.lock().unwrap();
+            state
+                .items
+                .iter()
+                .filter_map(|item| {
+                    let text = match &item.kind {
+                        ItemKind::UserMessage { content } => content
+                            .iter()
+                            .filter_map(|block| match block {
+                                ContentBlock::Text { text } => Some(text.as_str()),
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                        ItemKind::AgentMessage { text, .. } => text.clone(),
+                        _ => return None,
+                    };
+                    Some((item.id.clone(), item.ordinal, text))
+                })
+                .collect()
+        };
+        let matches = messages
+            .into_iter()
+            .filter_map(|(item_id, ordinal, text)| {
+                let count = text.to_lowercase().matches(&needle).count();
+                (count > 0).then_some(ThreadFindMatch {
+                    item_id,
+                    ordinal,
+                    count: count as u32,
+                })
+            })
+            .collect();
+        ThreadFindResult { matches }
+    }
+
     fn listen(
         self: &Arc<Self>,
         generation: u64,
@@ -809,11 +875,12 @@ impl Thread {
                 None
             }
             SessionEvent::Options(options) => {
-                if state.options == options {
+                if state.options_live && state.options == options {
                     return true;
                 }
+                let changed = state.options != options;
                 state.set_options(&options);
-                Some(ThreadEvent::Options { options })
+                changed.then_some(ThreadEvent::Options { options })
             }
             SessionEvent::Commands(commands) => {
                 state.commands.clone_from(&commands);
@@ -884,6 +951,7 @@ impl Thread {
         if wake_history {
             core.history_requested.notify_waiters();
         }
+        self.remember_options(&core);
         still_live
     }
 
@@ -1055,6 +1123,7 @@ impl Thread {
         if let Some(previous) = previous {
             previous.detach().await;
         }
+        self.remember_options(&core);
         Ok(session)
     }
 
@@ -1367,6 +1436,25 @@ impl Thread {
             .await?;
         let options = self.state.lock().unwrap().options.clone();
         Ok(OptionsResult { options })
+    }
+
+    /// Keeps the options a live session last reported, so this thread shows them again after the
+    /// agent is released or Verre restarts. Writers take `options_write` before reading the
+    /// state, so the last writer always stores the newest report.
+    fn remember_options(&self, core: &Core) {
+        let _write = self.options_write.lock().unwrap();
+        let changed = {
+            let mut state = self.state.lock().unwrap();
+            (state.options_live && std::mem::take(&mut state.options_dirty))
+                .then(|| (state.summary.id.clone(), state.options.clone()))
+        };
+        if let Some((id, options)) = changed {
+            if let Err(error) = core.store.set_thread_options(&id, &options) {
+                self.state.lock().unwrap().options_dirty = true;
+                core.home
+                    .log(&format!("Could not remember options of {id}: {error}"));
+            }
+        }
     }
 
     fn save_option(core: &Core, thread_id: &str, id: &str, value: &str) -> Result<()> {
@@ -1881,6 +1969,8 @@ impl Timeline {
             native_user_ids: HashMap::new(),
             confirmed_turn_ends: HashSet::new(),
             index_dirty: false,
+            options_live: false,
+            options_dirty: false,
             history_reload_needed: false,
             side_questions: 0,
         }
@@ -2232,7 +2322,15 @@ impl Timeline {
         })
     }
 
+    /// Options the agent's session reported; they are remembered for the thread.
     fn set_options(&mut self, options: &[ConfigOption]) {
+        self.show_options(options);
+        self.options_live = true;
+        self.options_dirty = true;
+    }
+
+    /// Options shown until the session reports its own.
+    fn show_options(&mut self, options: &[ConfigOption]) {
         self.options = options.to_vec();
         if let Some(model) = options
             .iter()
@@ -2410,11 +2508,7 @@ impl Sessions {
         let mut summary = new_summary("codex", id, id.into(), None);
         summary.status = status;
         let state = Timeline::new(summary);
-        self.insert(Arc::new(Thread {
-            operations: AsyncMutex::new(()),
-            state: Mutex::new(state),
-            core: Arc::downgrade(core),
-        }));
+        self.insert(Arc::new(Thread::new(core, state)));
     }
 }
 

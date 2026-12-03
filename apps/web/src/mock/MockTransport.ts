@@ -92,6 +92,8 @@ function textOf(item: Item): string {
 }
 
 const remoteClient = new URLSearchParams(location.search).has("remote");
+/** `?setup` starts with remote access off, on a tailnet without HTTPS certificates. */
+const tailscaleSetup = new URLSearchParams(location.search).has("setup");
 /** Agents that report options only from a live session, like ACP agents without a cache. */
 const SESSION_OPTIONS = new Set(["devin"]);
 
@@ -126,7 +128,11 @@ export class MockTransport implements Transport {
   private agents: AgentInfo[] = structuredClone(agentFixtures);
   private projects: Project[] = structuredClone(projectFixtures);
   private settings = structuredClone(settingsFixture);
-  private remote = structuredClone(remoteFixture);
+  private remote = structuredClone(
+    tailscaleSetup
+      ? { ...remoteFixture, enabled: false, tailscale: { ...remoteFixture.tailscale, httpsReady: false, serveUrl: null } }
+      : remoteFixture,
+  );
   private nextOrdinal = new Map<string, number>();
   private runs = new Map<string, Run>();
   private counter = 0;
@@ -331,6 +337,27 @@ export class MockTransport implements Transport {
     if (run.cancelled) return finish("cancelled");
     this.updateSummary(thread, { status: "running" });
 
+    if (optionId !== "reject") {
+      const build = { type: "terminal" as const, command: "pnpm --dir apps/web build", cwd: thread.summary.cwd };
+      const buildCall = this.addItem(thread, {
+        ...this.base(thread, turnId),
+        type: "tool_call",
+        callId: `call-build-${this.counter}`,
+        kind: "execute",
+        name: "shell",
+        title: "pnpm --dir apps/web build",
+        status: "in_progress",
+        input: { command: ["pnpm", "--dir", "apps/web", "build"] },
+        output: null,
+        content: [{ ...build, output: "", exitCode: null }],
+        locations: [],
+        childThreadIds: [],
+      } satisfies ItemOf<"tool_call">);
+      await sleep(1200);
+      if (run.cancelled) return finish("cancelled");
+      this.updateItem(thread, { ...buildCall, status: "completed", content: [{ ...build, output: "✓ built in 1.84s", exitCode: 0 }] });
+    }
+
     const reply = this.addItem(thread, { ...this.base(thread, turnId), type: "agent_message", text: "", streaming: true });
     await this.stream(
       thread,
@@ -468,12 +495,16 @@ export class MockTransport implements Transport {
     for (const thread of this.threads.values()) {
       if(params.projectPath&&thread.summary.cwd!==params.projectPath)continue;
       if (!params.includeHidden && thread.summary.cwd && hidden.has(thread.summary.cwd)) continue;
-      for (const source of [thread.summary.title, ...thread.items.map(textOf)]) {
+      const sources = [
+        { text: thread.summary.title, itemId: undefined as string | undefined },
+        ...thread.items.filter((item) => item.type === "user_message" || item.type === "agent_message").map((item) => ({ text: textOf(item), itemId: item.id })),
+      ];
+      for (const { text: source, itemId } of sources) {
         const index = source.toLowerCase().indexOf(query);
         if (index < 0) continue;
         const from = Math.max(0, index - 40);
         const snippet = `${from > 0 ? "…" : ""}${escapeHtml(source.slice(from, index))}<mark>${escapeHtml(source.slice(index, index + query.length))}</mark>${escapeHtml(source.slice(index + query.length, index + query.length + 60))}`;
-        hits.push({ thread: thread.summary, snippet });
+        hits.push({ thread: thread.summary, snippet, ...(itemId ? { itemId } : {}) });
         break;
       }
     }
@@ -686,6 +717,16 @@ export class MockTransport implements Transport {
       const items = older.slice(-(params.limit ?? 200));
       return { items, hasMore: older.length > items.length };
     },
+    "threads.find": (params) => {
+      const query = params.query.toLowerCase();
+      if (!query.trim()) return { matches: [] };
+      const matches = this.thread(params.threadId).items.flatMap((item) => {
+        if (item.type !== "user_message" && item.type !== "agent_message") return [];
+        const count = textOf(item).toLowerCase().split(query).length - 1;
+        return count > 0 ? [{ itemId: item.id, ordinal: item.ordinal, count }] : [];
+      });
+      return { matches };
+    },
     "threads.start": (params) => this.startThread(params),
     "threads.send": (params) => {
       const thread = this.thread(params.threadId);
@@ -815,22 +856,35 @@ export class MockTransport implements Transport {
         ],
       };
     },
-    "workspace.openExternal": () => {
+    "workspace.openExternal": (params) => {
       this.desktopOnly();
+      console.info("[mock] workspace.openExternal", JSON.stringify(params));
       return {};
     },
     "app.ping": () => ({}),
     "app.notify": () => ({}),
     "app.setBadge": () => ({}),
-    "app.checkUpdate": () => ({
-      currentVersion: "0.4.3",
-      latestVersion: "0.4.3",
-      available: false,
-      canAutoInstall: false,
-      releaseUrl: "https://github.com/EveningStudy/verre/releases/latest",
-      notes: null,
-      publishedAt: null,
-    }),
+    "app.checkUpdate": () =>
+      new URLSearchParams(location.search).has("update")
+        ? {
+            currentVersion: "0.4.3",
+            latestVersion: "0.4.4",
+            available: true,
+            canAutoInstall: true,
+            releaseUrl: "https://github.com/EveningStudy/verre/releases/tag/v0.4.4",
+            notes:
+              "- **Find in thread:** Ctrl+F opens a find bar that counts matches across the whole thread, including history not loaded yet, and opens folded tool groups to show them.\n- **Search:** Ctrl+K matches every word as you type it and jumps to the matching message.\n- **Links and files:** links open in your browser on click; file paths open a preview, Ctrl+click opens them in your editor.\n- Fixed the scroll bar jumping at the bottom of long agent runs.\n- The search index in `~/.verre/index.db` rebuilds in the background after this update.",
+            publishedAt: new Date(Date.now() - 2 * 86_400_000).toISOString(),
+          }
+        : {
+            currentVersion: "0.4.3",
+            latestVersion: "0.4.3",
+            available: false,
+            canAutoInstall: false,
+            releaseUrl: "https://github.com/EveningStudy/verre/releases/latest",
+            notes: null,
+            publishedAt: null,
+          },
     "app.installUpdate": () => ({ restarting: false, openedExternal: true }),
     "settings.get": () => this.settings,
     "settings.update": (params) => {

@@ -43,7 +43,7 @@
 
 ## What Verre Handoff adds
 
-This inventory starts at the merged [upstream Verre v0.5.1](https://github.com/EveningStudy/verre/tree/223dd7d47eeedfbf2df0ffa397ccededce1f8177) and describes cumulative changes in the fork's current source. It also checks the later [upstream main](https://github.com/EveningStudy/verre/tree/7f240bc1f996bfe38eeebe3a069ff6bf87af2942) for overlapping features. [Full code comparison](https://github.com/VirgoooooX/verre/compare/223dd7d47eeedfbf2df0ffa397ccededce1f8177...main)
+This inventory starts at the merged [upstream Verre v0.5.1](https://github.com/EveningStudy/verre/tree/223dd7d47eeedfbf2df0ffa397ccededce1f8177) and describes cumulative changes in the fork's current source. The upstream changes through [upstream main](https://github.com/EveningStudy/verre/tree/7f240bc1f996bfe38eeebe3a069ff6bf87af2942) have also been merged. [Full code comparison](https://github.com/VirgoooooX/verre/compare/223dd7d47eeedfbf2df0ffa397ccededce1f8177...main)
 
 | Area | Changes covered |
 | --- | --- |
@@ -109,7 +109,7 @@ This inventory starts at the merged [upstream Verre v0.5.1](https://github.com/E
 - **Compact mobile label.** The centered model name truncates when necessary. Reasoning and permission settings are inside the picker, and relaxed permissions retain their warning icon.
 - **Account quota and session context.** Quota follows the selected agent and model. Context usage belongs to the active native session. The display can use remaining or used percentages. The popover shows capacity, quota pools, snapshot age, and reset times when reported.
 - **Five-hour and weekly windows.** The compact indicator prioritizes these windows and stacks them at very narrow widths. If neither window is available, it shows the highest-usage window of the selected pool.
-- **Antigravity refresh.** The fork queries native `/usage`, combines duplicate refreshes, applies a cooldown, and keeps the latest successful snapshot. Details distinguish the Gemini and Claude/GPT pools. The inline display matches recognized model families to the relevant pool.
+- **Antigravity refresh.** Verre queries `agy usage --json` on Antigravity CLI 1.5.22 and later, uses native `/usage` on older installs, and keeps the latest successful snapshot. Details distinguish the Gemini and Claude/GPT pools. The inline display matches recognized model families to the relevant pool.
 - **Codex account lookup.** The native account endpoint can refresh the percentages and reset times Codex reports.
 
 ### Defaults and permissions
@@ -173,16 +173,6 @@ This inventory starts at the merged [upstream Verre v0.5.1](https://github.com/E
 - **Behavior tests.** Added handoff tests for first transfer, switching back, deduplication, truncation, and recovery, plus large-file line diff tests. Native protocol and WebSocket fixtures exercise quota, approvals, session operations, child links, and LAN pairing.
 - **Browser and localization coverage.** Desktop and phone scenarios cover composer position, model and permission controls, combined activity, project scopes and icons, and sidebar sizing. Interface translations, supporting docs, and README screenshots were updated.
 - **CI difference.** The fork omits the upstream scheduled ACP registry drift workflow and its script. The repository's build and other checks remain configured.
-
-#### Overlap with newer upstream code
-
-| Area | This fork | Later upstream checked above |
-| --- | --- | --- |
-| Cross-agent conversations | In-place handoff with locally persisted session groups and delivery receipts | Independent native conversations |
-| Pi | Direct native RPC and branch-aware history | `pi-acp` preset |
-| Antigravity quota | Native `/usage` with model-pool summary in the composer | Also displays quota, using `agy usage --json` and offering an optional external feed |
-| Model settings | Agent defaults, per-model reasoning, and project permission overrides | Also improves native option memory and restores options for idle sessions |
-| Interface and remote access | Combined timeline, focused project sidebar, direct LAN pairing, and Android wrapper | Adds in-thread find, prefix search, start at sign-in, and first-time Tailscale guidance |
 
 ## Screenshots
 

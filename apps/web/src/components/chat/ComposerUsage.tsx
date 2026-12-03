@@ -6,7 +6,7 @@ import { usePrefs } from "~/state/prefs";
 import { useNow } from "../hooks";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/overlay";
 import { composerControlClass } from "./OptionPicker";
-import { rateLimitSource, limitLevel, resetLabel, shownPercent, snapshotAge, remainingPercent, usedPercent, shortLimitLabel, detailLimitLabel, selectModelPoolLimits, UsageHairline, usageValueClass } from "./RateLimits";
+import { rateLimitSource, limitLevel, resetLabel, shownPercent, snapshotAge, remainingPercent, usedPercent, limitWindowLabel, detailLimitLabel, selectModelPoolLimits, UsageHairline, usageValueClass } from "./RateLimits";
 
 /** Account quota follows the selected harness; context belongs to a real active session. */
 export function ComposerUsage({ agent, usage, modelId }: { agent?: AgentInfo | null; usage?: ThreadUsage | null; modelId?: string | null }) {
@@ -21,8 +21,8 @@ export function ComposerUsage({ agent, usage, modelId }: { agent?: AgentInfo | n
   const source=rateLimitSource(usage,agent);
   const limits=showLimits?source.limits:[];
   const inlineLimits=selectModelPoolLimits(limits, modelId);
-  const shortWindow = inlineLimits.find((limit) => shortLimitLabel(limit.label) === "5h");
-  const weeklyWindow = inlineLimits.find((limit) => ["7d", "1w"].includes(shortLimitLabel(limit.label)));
+  const shortWindow = inlineLimits.find((limit) => limitWindowLabel(limit.label) === "5h");
+  const weeklyWindow = inlineLimits.find((limit) => ["7d", "1w"].includes(limitWindowLabel(limit.label)));
   const shown = shortWindow || weeklyWindow
     ? [shortWindow, weeklyWindow].filter((limit) => limit !== undefined)
     : [...inlineLimits].sort((a, b) => b.usedPercent - a.usedPercent).slice(0, 1);
@@ -36,7 +36,7 @@ export function ComposerUsage({ agent, usage, modelId }: { agent?: AgentInfo | n
     <PopoverTrigger data-composer-usage aria-label={[
       agent?.name,
       ratio !== null ? t("composer.contextUsed", { n: percent }) : null,
-      ...shown.map((limit) => `${shortLimitLabel(limit.label)} ${t(primaryKey, { n: shownPercent(limit, display) })}`),
+      ...shown.map((limit) => `${limitWindowLabel(limit.label)} ${t(primaryKey, { n: shownPercent(limit, display) })}`),
     ].filter(Boolean).join(" · ")}
       className={`${composerControlClass} px-1.5 font-normal tabular-nums max-sm:px-1 max-sm:text-xs`}>
       {ratio!==null?<span className={`inline-flex items-center gap-1 ${shown.length ? "max-sm:hidden" : ""}`}>
@@ -49,7 +49,7 @@ export function ComposerUsage({ agent, usage, modelId }: { agent?: AgentInfo | n
       {shown.length ? <span className="inline-flex items-center gap-1.5 max-[380px]:grid max-[380px]:gap-0 max-[380px]:leading-[13px]">
         <GaugeIcon className="size-3.5 shrink-0 max-sm:hidden" aria-hidden/>
         {shown.map((limit) => <span key={limit.label} className={`inline-flex items-baseline justify-between gap-1 ${usageValueClass(limitLevel(limit))}`}>
-          <span className="max-sm:max-w-[4ch] max-sm:truncate">{shortLimitLabel(limit.label)}</span>
+          <span className="max-sm:max-w-[4ch] max-sm:truncate">{limitWindowLabel(limit.label)}</span>
           <span>{shownPercent(limit, display)}%</span>
         </span>)}
       </span> : null}

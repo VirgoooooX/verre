@@ -9,6 +9,7 @@ mod history;
 pub mod home;
 mod links;
 mod project_icons;
+mod rate_limits;
 pub mod registry;
 pub mod server;
 pub mod service;

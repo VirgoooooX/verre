@@ -2,7 +2,9 @@ import {
   BellIcon,
   BotIcon,
   ChevronDownIcon,
+  CircleCheckIcon,
   DownloadIcon,
+  ExternalLinkIcon,
   GlobeIcon,
   InfoIcon,
   KeyRoundIcon,
@@ -31,8 +33,9 @@ import type {
   Settings,
 } from "~/api/types";
 import type { RemoteSetParams } from "~/api/bindings/RemoteSetParams";
+import type { TailscaleStatus } from "~/api/bindings/TailscaleStatus";
 import { htmlLangTag, LOCALE_LABELS, LOCALES, useT } from "~/i18n";
-import { useDesktopChrome } from "~/lib/desktopChrome";
+import { getLaunchAtLogin, setLaunchAtLogin, useDesktopChrome } from "~/lib/desktopChrome";
 import { relativeTime, shortVersion } from "~/lib/format";
 import {
   hasPopup,
@@ -77,7 +80,8 @@ import { AgentIcon } from "../AgentIcon";
 import { BUILTIN_AGENT_IDS, CustomAgents } from "./CustomAgents";
 import { SignInMethods } from "../SignIn";
 import { voiceModelDescription, voiceModelLabel } from "../chat/VoiceButton";
-import { detailLimitLabel, limitBarTone, limitTone, resetLabel, shownPercent, snapshotAge } from "../chat/RateLimits";
+import { Markdown } from "../chat/Markdown";
+import { detailLimitLabel, limitBarTone, limitTone, rateLimitSource, resetLabel, shownPercent, snapshotAge } from "../chat/RateLimits";
 import { QrCodeSvg } from "../QrCode";
 import { MobileSidebarButton } from "../Shell";
 import { useHeaderChromeClass, useWindowDragProps } from "../WindowChrome";
@@ -557,32 +561,34 @@ function AgentRateLimits({ agent }: { agent: AgentInfo }) {
   const t = useT();
   const display = usePrefs((s) => s.usageDisplay);
   const now = useNow(30_000);
-  const limits = agent.rateLimits ?? [];
-  const age = snapshotAge(agent.rateLimitsUpdatedAt ?? null, now, t);
-  const provider = agent.auth.provider;
+  const { limits, updatedAt, provider, source } = rateLimitSource(null, agent);
+  const age = snapshotAge(updatedAt, now, t);
   return (
     <div className="flex flex-col gap-1.5 px-4 py-2.5">
       {limits.map((limit) => {
         const percent = shownPercent(limit, display);
         const reset = resetLabel(limit, now, t);
         return (
-          <div key={limit.label} className="flex items-center gap-3 text-xs tabular-nums">
-            <span className="w-28 shrink-0 truncate text-muted-foreground" title={limit.label}>
-              {detailLimitLabel(limit, limits)}
-            </span>
-            <div className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-muted">
-              <div className={cn("h-full rounded-full", limitBarTone(limit))} style={{ width: `${percent}%` }} />
+          <div key={limit.label} className="flex flex-col gap-0.5">
+            <div className="flex items-center gap-3 text-xs tabular-nums">
+              <span className="w-28 shrink-0 truncate text-muted-foreground" title={limit.label}>
+                {detailLimitLabel(limit, limits)}
+              </span>
+              <div className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-muted">
+                <div className={cn("h-full rounded-full", limitBarTone(limit))} style={{ width: `${percent}%` }} />
+              </div>
+              <span className={cn("w-20 shrink-0 text-right", limitTone(limit))}>
+                {t(display === "used" ? "usage.used" : "usage.remaining", { n: percent })}
+              </span>
+              <span className="w-28 shrink-0 truncate text-right text-muted-foreground/80">{reset ?? ""}</span>
             </div>
-            <span className={cn("w-20 shrink-0 text-right", limitTone(limit))}>
-              {t(display === "used" ? "usage.used" : "usage.remaining", { n: percent })}
-            </span>
-            <span className="w-28 shrink-0 truncate text-right text-muted-foreground/80">{reset ?? ""}</span>
+            {limit.detail ? <div className="text-[11px] text-muted-foreground/75">{limit.detail}</div> : null}
           </div>
         );
       })}
-      {age || provider ? (
+      {age || source || provider ? (
         <div className="text-[11px] text-muted-foreground/80">
-          {[age, provider ? t("usage.viaLocal", { provider }) : null].filter(Boolean).join(" · ")}
+          {[source, age, provider ? t("usage.viaLocal", { provider }) : null].filter(Boolean).join(" · ")}
         </div>
       ) : null}
     </div>
@@ -799,9 +805,36 @@ function CloseToTraySetting() {
   );
 }
 
+/** The system's login items are the only record; Verre keeps no copy of this choice. */
+function LaunchAtLoginSetting() {
+  const t = useT();
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    void getLaunchAtLogin().then(setEnabled);
+  }, []);
+  if (enabled === null) return null;
+  const label = t("settings.launchAtLogin");
+  return (
+    <Row label={label} hint={t("settings.launchAtLoginHint")}>
+      <Switch
+        aria-label={label}
+        checked={enabled}
+        disabled={saving}
+        onCheckedChange={(next) => {
+          setSaving(true);
+          setLaunchAtLogin(next)
+            .then(setEnabled)
+            .catch((error) => toast.error(errorMessage(error)))
+            .finally(() => setSaving(false));
+        }}
+      />
+    </Row>
+  );
+}
+
 function RemoteSection() {
   const t = useT();
-  const { embeddedCore } = useDesktopChrome();
   const remote = useStore((s) => s.remote);
   const remoteClient = useStore((s) => s.app?.remoteClient ?? false);
   const [pairing, setPairing] = useState<Pairing | null>(null);
@@ -851,6 +884,18 @@ function RemoteSection() {
   };
 
   const address = remote?.externalUrl ?? remote?.tailscale.serveUrl;
+  const tailscaleSetup = !!remote && !remoteClient && !address && !tailscaleReady(remote.tailscale);
+  useEffect(() => {
+    if (!tailscaleSetup) return;
+    const recheck = () => {
+      void client()
+        .request("remote.status", {})
+        .then((status) => useStore.setState({ remote: status }))
+        .catch(() => undefined);
+    };
+    window.addEventListener("focus", recheck);
+    return () => window.removeEventListener("focus", recheck);
+  }, [tailscaleSetup]);
   useEffect(() => {
     if (address && !remoteClient && !requestedPairing.current && new URLSearchParams(location.search).get("pairing") === "1") {
       requestedPairing.current = true;
@@ -873,7 +918,6 @@ function RemoteSection() {
         <SectionTitle title={t("settings.remote")} />
         {error ? <p role="alert" className="mb-3 rounded-lg border border-destructive/30 bg-error-surface px-3 py-2 text-sm text-destructive-foreground">{error}</p> : null}
         <Group>
-          {embeddedCore ? <CloseToTraySetting /> : null}
           <Row
             label={t("settings.remoteLan")}
             hint={lanActive ? <span className="break-all font-mono">{address}</span> : t("settings.remoteLanHint")}
@@ -906,6 +950,7 @@ function RemoteSection() {
               {t("settings.remoteRefresh")}
             </Button>}
           </Row> : null}
+          {tailscaleSetup ? <TailscaleSetup tailscale={tailscale} /> : null}
           {!address ? <form className="grid gap-3 px-4 py-3" onSubmit={(event) => {
             event.preventDefault();
             if (!busy && externalUrl.trim()) set({ enabled: true, tailscaleServe: false, externalUrl: externalUrl.trim() });
@@ -1000,6 +1045,61 @@ function RemoteSection() {
         </Group>
       </div>
     </section>
+  );
+}
+
+function tailscaleReady(tailscale: TailscaleStatus) {
+  return tailscale.installed && tailscale.running && tailscale.httpsReady;
+}
+
+/** First-run checklist; Verre can see whether the first two steps are done. */
+function TailscaleSetup({ tailscale }: { tailscale: TailscaleStatus }) {
+  const t = useT();
+  const steps = [
+    {
+      done: tailscale.installed && tailscale.running,
+      text: t("settings.tailscaleStepInstall"),
+      link: { href: "https://tailscale.com/download", label: t("settings.tailscaleDownload") },
+    },
+    {
+      done: tailscale.httpsReady,
+      text: t("settings.tailscaleStepHttps"),
+      link: { href: "https://login.tailscale.com/admin/dns", label: t("settings.tailscaleDnsSettings") },
+    },
+    {
+      done: false,
+      text: t("settings.tailscaleStepServe", { serve: t("settings.tailscaleServe"), pair: t("settings.pairDevice") }),
+    },
+  ];
+  return (
+    <ol className="grid gap-2 px-4 py-3 text-xs text-muted-foreground">
+      {steps.map((step, index) => (
+        <li key={index} className="flex items-start gap-2">
+          {step.done ? (
+            <CircleCheckIcon role="img" aria-label={t("settings.tailscaleStepDone")} className="mt-px size-3.5 shrink-0 text-success" />
+          ) : (
+            <span aria-hidden className="mt-px flex size-3.5 shrink-0 items-center justify-center rounded-full border border-border text-[0.5625rem] font-medium tabular-nums">
+              {index + 1}
+            </span>
+          )}
+          <span className="min-w-0 text-pretty">
+            {step.text}
+            {step.link ? <>
+              {" "}
+              <a
+                href={step.link.href}
+                target="_blank"
+                rel="noreferrer noopener"
+                className="inline-flex items-center gap-1 whitespace-nowrap text-foreground underline-offset-2 hover:underline"
+              >
+                {step.link.label}
+                <ExternalLinkIcon aria-hidden className="size-3" />
+              </a>
+            </> : null}
+          </span>
+        </li>
+      ))}
+    </ol>
   );
 }
 
@@ -1114,6 +1214,7 @@ function GeneralSection() {
   const language = usePrefs((s) => s.language);
   const { settings, update } = useSettings();
   const remoteClient = useStore((s) => s.app?.remoteClient ?? false);
+  const { embeddedCore } = useDesktopChrome();
   const [idle, setIdle] = useState<string>("");
   useEffect(() => {
     if (settings) setIdle(String(settings.idleReleaseMinutes));
@@ -1148,6 +1249,15 @@ function GeneralSection() {
           />
         </Row>
       </Group>
+      {embeddedCore && !remoteClient ? (
+        <>
+          <SubTitle>{t("settings.background")}</SubTitle>
+          <Group>
+            <LaunchAtLoginSetting />
+            <CloseToTraySetting />
+          </Group>
+        </>
+      ) : null}
     </section>
   );
 }
@@ -1614,11 +1724,29 @@ function AboutSection() {
             </div>
           </div>
         ) : null}
-        {updateCheck?.available && updateCheck.notes ? (
+        {updateCheck?.available && (updateCheck.notes || updateCheck.releaseUrl) ? (
           <div className="px-4 py-3">
-            <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap font-sans text-xs leading-relaxed text-muted-foreground">
-              {updateCheck.notes}
-            </pre>
+            <div className="flex items-baseline justify-between gap-3">
+              <div className="text-sm font-medium text-foreground">
+                {t("update.whatsNew", { version: `v${updateCheck.latestVersion ?? ""}` })}
+              </div>
+              {updateCheck.releaseUrl ? (
+                <a
+                  href={updateCheck.releaseUrl}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                >
+                  {t("update.viewRelease")}
+                  <ExternalLinkIcon aria-hidden className="size-3" />
+                </a>
+              ) : null}
+            </div>
+            {updateCheck.notes ? (
+              <div className="mt-2 max-h-72 overflow-y-auto pe-1">
+                <Markdown text={updateCheck.notes} fileRefs={false} className="text-sm leading-relaxed text-foreground/90" />
+              </div>
+            ) : null}
           </div>
         ) : null}
         <Row label={t("settings.dataDir")}>

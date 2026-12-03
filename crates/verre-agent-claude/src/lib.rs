@@ -210,6 +210,8 @@ impl Agent for ClaudeAgent {
             error: (!installed).then(|| "Claude Code executable not found".into()),
             rate_limits: Vec::new(),
             rate_limits_updated_at: None,
+            rate_limits_source: None,
+            rate_limits_external: false,
         })
     }
 
@@ -270,6 +272,8 @@ impl Agent for ClaudeAgent {
                 .map(|error| error.message.clone()),
             rate_limits: Vec::new(),
             rate_limits_updated_at: None,
+            rate_limits_source: None,
+            rate_limits_external: false,
         }
     }
 

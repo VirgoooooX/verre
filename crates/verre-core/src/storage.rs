@@ -9,7 +9,7 @@ use verre_proto::{rpc::SearchHit, ThreadParent, ThreadSource, ThreadStatus, Thre
 use crate::{
     history::Mark,
     internal,
-    links::{self, Call, Projection},
+    links::{self, Call, IndexedMessage, Projection},
 };
 
 const SCHEMA: &str = "
@@ -42,6 +42,9 @@ CREATE INDEX IF NOT EXISTS links_parent ON links(parent);
 CREATE VIRTUAL TABLE IF NOT EXISTS messages USING fts5(thread UNINDEXED, title, body);
 CREATE TABLE IF NOT EXISTS documents (thread TEXT NOT NULL, row_id INTEGER NOT NULL,
     PRIMARY KEY(thread, row_id));
+CREATE TABLE IF NOT EXISTS message_items (row_id INTEGER PRIMARY KEY, thread TEXT NOT NULL, item TEXT NOT NULL, mark TEXT);
+CREATE INDEX IF NOT EXISTS message_items_thread ON message_items(thread);
+CREATE TABLE IF NOT EXISTS thread_options (thread TEXT PRIMARY KEY, options TEXT NOT NULL);
 ";
 
 const SUMMARY: &str = "coalesce((SELECT json_set(summary,'$.archived',json(iif(t.archived,'true','false'))) FROM attached WHERE id=t.id),t.summary), l.data,
@@ -170,6 +173,40 @@ impl Index {
 
     pub fn get(&self, id: &str) -> Result<Option<ThreadSummary>> {
         get(&self.0.lock().unwrap(), id)
+    }
+
+    /// The options a thread's live session last reported, shown while no agent runs for it.
+    pub fn thread_options(&self, id: &str) -> Result<Option<Vec<verre_proto::ConfigOption>>> {
+        let conn = self.0.lock().unwrap();
+        let data: Option<String> = conn
+            .query_row(
+                "SELECT options FROM thread_options WHERE thread=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(internal)?;
+        Ok(data.and_then(|data| serde_json::from_str(&data).ok()))
+    }
+
+    /// Records the options a thread's session reported. An empty list is kept: the agent said it
+    /// has no options, which must not fall back to an older cached set.
+    pub fn set_thread_options(
+        &self,
+        id: &str,
+        options: &[verre_proto::ConfigOption],
+    ) -> Result<()> {
+        self.0
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO thread_options(thread,options) VALUES (?1,?2)
+                 ON CONFLICT(thread) DO UPDATE SET options=excluded.options
+                 WHERE options<>excluded.options",
+                params![id, json(&options)?],
+            )
+            .map_err(internal)?;
+        Ok(())
     }
 
     pub fn projects(&self, overlays: &str) -> Result<Vec<ProjectActivity>> {
@@ -338,7 +375,19 @@ impl Index {
                 summary
             });
         let chosen = deepseek.as_ref().unwrap_or(chosen);
-        if projection.is_some()
+        let new_calls = projection
+            .filter(|(mark, _)| mark.is_none() || !chosen.live)
+            .map(|(_, projection)| call_rows(&projection.calls))
+            .transpose()?;
+        // Re-projecting an unchanged transcript leaves every link as it was; skipping the relink
+        // keeps bulk reindexing from rescanning all possible children of each parent. A workspace
+        // file a call fed to a child is read again when that child relinks itself; rereading it
+        // for every parent reindex made the rebuild as slow as before.
+        let calls_changed = match &new_calls {
+            Some(rows) => *rows != stored_call_rows(&tx, &thread.id)?,
+            None => false,
+        };
+        if calls_changed
             || old
                 .as_ref()
                 .is_none_or(|old| old.created_at != chosen.created_at)
@@ -375,43 +424,41 @@ impl Index {
                     params![thread.id, projection.prompt, mark],
                 )
                 .map_err(internal)?;
-                replace_documents(&tx, &thread.id, &projection.messages)?;
-                tx.execute("DELETE FROM calls WHERE parent=?1", [&thread.id])
-                    .map_err(internal)?;
-                tx.execute("DELETE FROM call_sessions WHERE parent=?1", [&thread.id])
-                    .map_err(internal)?;
-                for call in &projection.calls {
-                    let evidence = json(call)?;
-                    let targets = call.targets.iter().map(|target| Some(target.as_str()));
-                    for target in call
-                        .targets
-                        .is_empty()
-                        .then_some(None)
-                        .into_iter()
-                        .chain(targets)
-                    {
-                        let prefix = target.unwrap_or_default();
-                        let key = format!("{prefix}:{}", call.id);
+                replace_documents(&tx, &thread.id, mark, &projection.messages)?;
+                if let Some(rows) = new_calls.as_ref().filter(|_| calls_changed) {
+                    tx.execute("DELETE FROM calls WHERE parent=?1", [&thread.id])
+                        .map_err(internal)?;
+                    tx.execute("DELETE FROM call_sessions WHERE parent=?1", [&thread.id])
+                        .map_err(internal)?;
+                    for (key, target, evidence) in &rows.calls {
                         tx.execute(
                             "INSERT INTO calls VALUES (?1,?2,?3,?4)",
                             params![thread.id, key, target, evidence],
                         )
                         .map_err(internal)?;
-                        for child in &call.ids {
-                            tx.execute(
-                                "INSERT OR IGNORE INTO call_sessions VALUES (?1,?2,?3)",
-                                params![format!("{prefix}:{child}"), thread.id, key],
-                            )
-                            .map_err(internal)?;
-                        }
                     }
+                    for (child, key) in &rows.sessions {
+                        tx.execute(
+                            "INSERT OR IGNORE INTO call_sessions VALUES (?1,?2,?3)",
+                            params![child, thread.id, key],
+                        )
+                        .map_err(internal)?;
+                    }
+                    affected.extend(dependents(&tx, &thread.id)?);
                 }
-                affected.extend(dependents(&tx, &thread.id)?);
             }
         }
         set_title(&tx, &thread.id, title)?;
+        let own_link = parent(&tx, &thread.id).map_err(internal)?;
         for id in affected {
             relink(&tx, &id, &mut published, self.1).map_err(internal)?;
+        }
+        // A child rejected because linking it would close a cycle through this thread may be
+        // acceptable once this thread's own parent changes.
+        if !calls_changed && parent(&tx, &thread.id).map_err(internal)? != own_link {
+            for id in dependents(&tx, &thread.id)? {
+                relink(&tx, &id, &mut published, self.1).map_err(internal)?;
+            }
         }
         let mut upserted = Vec::new();
         for id in published {
@@ -453,6 +500,8 @@ impl Index {
                 "DELETE FROM links WHERE child=?1 OR parent=?1",
                 "DELETE FROM messages WHERE rowid IN (SELECT row_id FROM documents WHERE thread=?1)",
                 "DELETE FROM documents WHERE thread=?1",
+                "DELETE FROM message_items WHERE thread=?1",
+                "DELETE FROM thread_options WHERE thread=?1",
             ] {
                 tx.execute(sql, [&id]).map_err(internal)?;
             }
@@ -505,28 +554,39 @@ impl Index {
         parent: Option<&str>,
         visible: impl Fn(&ThreadSummary) -> bool,
     ) -> Result<Vec<SearchHit>> {
-        if !query.chars().any(char::is_alphanumeric) {
+        let Some(expression) = match_expression(query) else {
             return Ok(Vec::new());
-        }
-        let query = format!("\"{}\"", tokenize(query).replace('"', "\"\""));
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_millis() as i64);
         let conn = self.0.lock().unwrap();
+        // Title rows weigh three times a message; a fresh thread weighs up to twice an old one,
+        // halfway there after RECENCY_MS.
         let mut stmt = conn
             .prepare_cached(&format!(
                 "WITH hits AS MATERIALIZED (
-                SELECT thread, rank, snippet(messages,-1,char(2),char(3),' … ',24) AS snippet
-                FROM messages WHERE messages MATCH ?1
-             ), best AS (SELECT thread, min(rank) AS score, snippet FROM hits GROUP BY thread)
-             SELECT {SUMMARY}, best.snippet FROM best JOIN threads t ON t.id=best.thread
+                SELECT messages.thread, bm25(messages, 0.0, 3.0, 1.0) AS score,
+                    snippet(messages,-1,char(2),char(3),' … ',24) AS snippet, i.item
+                FROM messages LEFT JOIN message_items i
+                    ON i.row_id=messages.rowid AND i.thread=messages.thread
+                    AND i.mark IS (SELECT indexed FROM threads WHERE id=messages.thread)
+                WHERE messages MATCH ?1
+             ), best AS (SELECT thread, min(score) AS score, snippet FROM hits GROUP BY thread),
+             targets AS (SELECT thread, item, min(score) FROM hits WHERE item IS NOT NULL GROUP BY thread)
+             SELECT {SUMMARY}, best.snippet, targets.item FROM best JOIN threads t ON t.id=best.thread
+             LEFT JOIN targets ON targets.thread=best.thread
              LEFT JOIN links l ON l.child=t.id
              LEFT JOIN json_each(?2) o ON o.key=t.id
              WHERE NOT ({EFFECTIVE_ARCHIVED})
              AND (?3 IS NULL OR t.agent=?3) AND (?4 IS NULL OR l.parent=?4)
              AND {VISIBLE_HISTORY}
-             ORDER BY best.score, t.updated DESC, t.id"
+             ORDER BY best.score * (1.0 + {RECENCY_MS}.0 / ({RECENCY_MS}.0 + max(0, ?5 - t.updated))),
+                 t.updated DESC, t.id"
             ))
             .map_err(internal)?;
         let mut rows = stmt
-            .query(params![query, overlays, agent, parent])
+            .query(params![expression, overlays, agent, parent, now])
             .map_err(internal)?;
         let mut hits = Vec::new();
         while hits.len() < limit {
@@ -536,11 +596,11 @@ impl Index {
             let thread = row_summary(row).map_err(internal)?;
             if visible(&thread) {
                 let snippet: String = row.get(4).map_err(internal)?;
+                let item_id: Option<String> = row.get(5).map_err(internal)?;
                 hits.push(SearchHit {
                     thread,
-                    snippet: snippet
-                        .replace('\u{1}', "")
-                        .replace(END_START, "")
+                    item_id,
+                    snippet: merge_adjacent_marks(&snippet.replace('\u{1}', ""))
                         .replace('&', "&amp;")
                         .replace('<', "&lt;")
                         .replace('>', "&gt;")
@@ -560,6 +620,17 @@ fn migrate_internal(conn: &mut Connection) -> rusqlite::Result<()> {
         [],
         |row| row.get(0),
     )?;
+    let legacy_items: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('documents') WHERE name='item')",
+        [],
+        |row| row.get(0),
+    )?;
+    if legacy_items {
+        // Pre-release builds kept message IDs in `documents`, which older versions cannot write.
+        tx.execute_batch(
+            "ALTER TABLE documents DROP COLUMN item; UPDATE threads SET indexed=NULL;",
+        )?;
+    }
     if !exists {
         tx.execute_batch("ALTER TABLE threads ADD COLUMN internal INTEGER NOT NULL DEFAULT 0")?;
         let mut read = tx.prepare("SELECT id, summary FROM threads")?;
@@ -632,6 +703,20 @@ fn migrate_internal(conn: &mut Connection) -> rusqlite::Result<()> {
         }
         tx.pragma_update(None, "user_version", 4)?;
     }
+    if version < 5 {
+        tx.execute_batch("UPDATE threads SET indexed=NULL; PRAGMA user_version=5;")?;
+    }
+    // An older version may have rewritten a thread's documents without touching message_items,
+    // or removed threads without their remembered options.
+    tx.execute_batch(
+        "DELETE FROM message_items WHERE NOT EXISTS(SELECT 1 FROM documents d
+             WHERE d.thread=message_items.thread AND d.row_id=message_items.row_id);
+         DELETE FROM thread_options WHERE thread NOT IN (SELECT id FROM threads);
+         UPDATE threads SET indexed=NULL WHERE indexed IS NOT NULL AND EXISTS(
+             SELECT 1 FROM documents d WHERE d.thread=threads.id AND d.row_id>0
+             AND NOT EXISTS(SELECT 1 FROM message_items i WHERE i.row_id=d.row_id
+                 AND i.thread=d.thread AND i.mark IS threads.indexed));",
+    )?;
     tx.commit()
 }
 
@@ -672,6 +757,63 @@ fn parent(conn: &Connection, id: &str) -> rusqlite::Result<Option<ThreadParent>>
         decode(row, 0)
     })
     .optional()
+}
+
+/// The `calls` and `call_sessions` rows one parent's projection stores, in a stable order.
+#[derive(PartialEq, Eq)]
+struct CallRows {
+    calls: Vec<(String, Option<String>, String)>,
+    sessions: Vec<(String, String)>,
+}
+
+fn call_rows(calls: &[Call]) -> Result<CallRows> {
+    let mut rows = CallRows {
+        calls: Vec::new(),
+        sessions: Vec::new(),
+    };
+    for call in calls {
+        let evidence = json(call)?;
+        let targets = call.targets.iter().map(|target| Some(target.as_str()));
+        for target in call
+            .targets
+            .is_empty()
+            .then_some(None)
+            .into_iter()
+            .chain(targets)
+        {
+            let prefix = target.unwrap_or_default();
+            let key = format!("{prefix}:{}", call.id);
+            rows.sessions.extend(
+                call.ids
+                    .iter()
+                    .map(|child| (format!("{prefix}:{child}"), key.clone())),
+            );
+            rows.calls
+                .push((key, target.map(str::to_owned), evidence.clone()));
+        }
+    }
+    rows.calls.sort();
+    rows.sessions.sort();
+    rows.sessions.dedup();
+    Ok(rows)
+}
+
+fn stored_call_rows(conn: &Connection, parent: &str) -> Result<CallRows> {
+    let mut calls = conn
+        .prepare_cached("SELECT call, target, evidence FROM calls WHERE parent=?1")
+        .map_err(internal)?;
+    let mut calls = collect(&mut calls, [parent], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    })?;
+    let mut sessions = conn
+        .prepare_cached("SELECT child, call FROM call_sessions WHERE parent=?1")
+        .map_err(internal)?;
+    let mut sessions = collect(&mut sessions, [parent], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?;
+    calls.sort();
+    sessions.sort();
+    Ok(CallRows { calls, sessions })
 }
 
 fn dependents(conn: &Connection, id: &str) -> Result<Vec<String>> {
@@ -786,9 +928,16 @@ fn relink(
     Ok(())
 }
 
-fn replace_documents(conn: &Connection, id: &str, messages: &[String]) -> Result<()> {
+fn replace_documents(
+    conn: &Connection,
+    id: &str,
+    mark: Option<&str>,
+    messages: &[IndexedMessage],
+) -> Result<()> {
     conn.execute("DELETE FROM messages WHERE rowid IN (SELECT row_id FROM documents WHERE thread=?1 AND row_id>0)", [id]).map_err(internal)?;
     conn.execute("DELETE FROM documents WHERE thread=?1 AND row_id>0", [id])
+        .map_err(internal)?;
+    conn.execute("DELETE FROM message_items WHERE thread=?1", [id])
         .map_err(internal)?;
     let mut row_id: i64 = conn
         .query_row(
@@ -797,15 +946,23 @@ fn replace_documents(conn: &Connection, id: &str, messages: &[String]) -> Result
             |row| row.get(0),
         )
         .map_err(internal)?;
-    for text in messages {
+    for message in messages {
         row_id += 1;
         conn.execute(
             "INSERT INTO messages(rowid,thread,body) VALUES (?1,?2,?3)",
-            params![row_id, id, tokenize(text)],
+            params![row_id, id, tokenize(&message.text)],
         )
         .map_err(internal)?;
-        conn.execute("INSERT INTO documents VALUES (?1,?2)", params![id, row_id])
-            .map_err(internal)?;
+        conn.execute(
+            "INSERT INTO documents(thread,row_id) VALUES (?1,?2)",
+            params![id, row_id],
+        )
+        .map_err(internal)?;
+        conn.execute(
+            "INSERT OR REPLACE INTO message_items(row_id,thread,item,mark) VALUES (?1,?2,?3,?4)",
+            params![row_id, id, message.item_id, mark],
+        )
+        .map_err(internal)?;
     }
     Ok(())
 }
@@ -830,7 +987,7 @@ fn set_title(conn: &Connection, id: &str, title: &str) -> Result<()> {
         )
         .map_err(internal)?;
         conn.execute(
-            "INSERT OR IGNORE INTO documents VALUES (?1,?2)",
+            "INSERT OR IGNORE INTO documents(thread,row_id) VALUES (?1,?2)",
             params![id, row],
         )
         .map_err(internal)?;
@@ -838,10 +995,60 @@ fn set_title(conn: &Connection, id: &str, title: &str) -> Result<()> {
     Ok(())
 }
 
+const RECENCY_MS: i64 = 14 * 24 * 60 * 60 * 1000;
+
+/// Every term must match, each from the start of a word, so results follow typing. Quoted text
+/// is one exact phrase. CJK text is indexed per character and needs no prefix.
+fn match_expression(query: &str) -> Option<String> {
+    let mut terms: Vec<(String, bool)> = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    for character in query.chars() {
+        if character == '"' || (character.is_whitespace() && !quoted) {
+            if !current.is_empty() {
+                terms.push((std::mem::take(&mut current), quoted));
+            }
+            if character == '"' {
+                quoted = !quoted;
+            }
+        } else {
+            current.push(character);
+        }
+    }
+    let open_phrase = quoted && !current.is_empty();
+    if !current.is_empty() {
+        terms.push((current, quoted));
+    }
+    terms.retain(|(text, _)| text.chars().any(char::is_alphanumeric));
+    let last = terms.len().checked_sub(1)?;
+    let parts: Vec<String> = terms
+        .iter()
+        .enumerate()
+        .map(|(index, (text, quoted))| {
+            let phrase = format!("\"{}\"", tokenize(text).replace('"', "\"\""));
+            let typing = !quoted || (index == last && open_phrase);
+            let word_end = text
+                .chars()
+                .last()
+                .is_some_and(|character| character.is_alphanumeric() && !is_cjk(character));
+            if typing && word_end {
+                format!("{phrase}*")
+            } else {
+                phrase
+            }
+        })
+        .collect();
+    Some(parts.join(" AND "))
+}
+
+fn is_cjk(character: char) -> bool {
+    matches!(character as u32, 0x3040..=0x30ff | 0x3400..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x323af)
+}
+
 fn tokenize(text: &str) -> String {
     let mut result = String::with_capacity(text.len());
     for character in text.chars() {
-        let cjk = matches!(character as u32, 0x3040..=0x30ff | 0x3400..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x323af);
+        let cjk = is_cjk(character);
         if cjk {
             result.push('\u{1}');
         }
@@ -857,7 +1064,26 @@ fn tokenize(text: &str) -> String {
     result
 }
 
-const END_START: &str = "\u{3}\u{2}";
+/// FTS marks each matched token on its own, so a phrase typed as several words comes back as
+/// separate marks with only spaces or CJK joiners between them. Joins those runs into one mark.
+fn merge_adjacent_marks(snippet: &str) -> String {
+    let mut merged = String::with_capacity(snippet.len());
+    let mut rest = snippet;
+    while let Some(end) = rest.find('\u{3}') {
+        merged.push_str(&rest[..end]);
+        let after = &rest[end + '\u{3}'.len_utf8()..];
+        let gap = after.len() - after.trim_start_matches([' ', '\u{1}']).len();
+        if after[gap..].starts_with('\u{2}') {
+            merged.push_str(&after[..gap]);
+            rest = &after[gap + '\u{2}'.len_utf8()..];
+        } else {
+            merged.push('\u{3}');
+            rest = after;
+        }
+    }
+    merged.push_str(rest);
+    merged
+}
 
 fn get(conn: &Connection, id: &str) -> Result<Option<ThreadSummary>> {
     conn.query_row(
@@ -953,6 +1179,7 @@ mod tests {
             .unwrap()
             .execute_batch(
                 "ALTER TABLE threads DROP COLUMN internal;
+             DROP TABLE message_items;
              UPDATE threads SET summary=json_remove(summary,'$.internal');",
             )
             .unwrap();
@@ -974,6 +1201,11 @@ mod tests {
             .unwrap();
         assert_eq!(hits.len(), 1);
         assert!(hits[0].thread.internal);
+        assert!(migrated
+            .marks("codex")
+            .unwrap()
+            .iter()
+            .all(|(_, _, indexed)| indexed.is_none()));
     }
 
     #[test]
@@ -1218,7 +1450,7 @@ mod tests {
                 .unwrap()
                 .pragma_query_value(None, "user_version", |row| row.get(0))
                 .unwrap();
-            assert_eq!(version, 4);
+            assert_eq!(version, 5);
         }
         assert!(parent(&snapshot, "claude:desktop").unwrap().is_some());
         snapshot.commit().unwrap();
@@ -1266,5 +1498,330 @@ mod tests {
         assert!(!migrated.internal);
         assert_eq!(migrated.source, verre_proto::ThreadSource::Unknown);
         assert_eq!(index.marks("kiro").unwrap(), [(thread.id, None, None)]);
+    }
+
+    #[test]
+    fn builds_match_expressions_for_typing() {
+        let cjk = |text: &str| format!("\"{}\"", tokenize(text));
+        assert_eq!(match_expression("timel").as_deref(), Some("\"timel\"*"));
+        assert_eq!(
+            match_expression("scroll  jitter").as_deref(),
+            Some("\"scroll\"* AND \"jitter\"*")
+        );
+        assert_eq!(
+            match_expression("\"exact phrase\" next").as_deref(),
+            Some("\"exact phrase\" AND \"next\"*")
+        );
+        assert_eq!(
+            match_expression("\"open phras").as_deref(),
+            Some("\"open phras\"*")
+        );
+        assert_eq!(
+            match_expression("滚动").as_deref(),
+            Some(cjk("滚动").as_str())
+        );
+        assert_eq!(
+            match_expression("滚动 bar").as_deref(),
+            Some(format!("{} AND \"bar\"*", cjk("滚动")).as_str())
+        );
+        assert_eq!(
+            match_expression("say \"hi\"").as_deref(),
+            Some("\"say\"* AND \"hi\"")
+        );
+        assert_eq!(match_expression("  -- ").as_deref(), None);
+    }
+
+    #[test]
+    fn search_matches_prefixes_all_terms_and_returns_the_message() {
+        let index = Index::temporary();
+        let make = |native: &str, title: &str, updated: i64| {
+            crate::service::summary(
+                "codex",
+                verre_agent_api::SessionRecord {
+                    native_id: native.into(),
+                    title: title.into(),
+                    preview: None,
+                    cwd: None,
+                    created_at: None,
+                    updated_at: updated,
+                    source: ThreadSource::Cli,
+                    origin: None,
+                    model: None,
+                    resumable: true,
+                    parent_native_id: None,
+                    internal: false,
+                },
+            )
+        };
+        let message = |item: &str, text: &str| IndexedMessage {
+            item_id: item.into(),
+            text: text.into(),
+        };
+        let first = make("first", "Unrelated title", 10);
+        index
+            .index(
+                &first,
+                Some("m"),
+                &Projection {
+                    messages: vec![
+                        message("first:a", "The timeline jitters at the bottom"),
+                        message("first:b", "滚动条在抖动"),
+                    ],
+                    ..Projection::default()
+                },
+                &first.title,
+            )
+            .unwrap();
+        let second = make("second", "Timeline notes", 20);
+        index
+            .index(
+                &second,
+                Some("m"),
+                &Projection {
+                    messages: vec![message("second:a", "Nothing about scrolling timelines")],
+                    ..Projection::default()
+                },
+                &second.title,
+            )
+            .unwrap();
+        let search = |query: &str| {
+            index
+                .search(query, 10, "{}", None, None, |_| true)
+                .unwrap()
+                .into_iter()
+                .map(|hit| (hit.thread.id, hit.item_id))
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            search("timel"),
+            [
+                ("codex:second".to_string(), Some("second:a".to_string())),
+                ("codex:first".to_string(), Some("first:a".to_string())),
+            ]
+        );
+        assert_eq!(
+            search("bott jitt"),
+            [("codex:first".to_string(), Some("first:a".to_string()))]
+        );
+        assert!(search("bottom scrolling").is_empty());
+        assert_eq!(
+            search("抖动"),
+            [("codex:first".to_string(), Some("first:b".to_string()))]
+        );
+        assert!(search("\"bottom timeline\"").is_empty());
+    }
+
+    #[test]
+    fn reindexing_unchanged_calls_keeps_links_without_relinking_children() {
+        let index = Index::temporary();
+        let make = |native: &str, source: ThreadSource, created: i64| {
+            crate::service::summary(
+                "codex",
+                verre_agent_api::SessionRecord {
+                    native_id: native.into(),
+                    title: native.into(),
+                    preview: None,
+                    cwd: None,
+                    created_at: Some(created),
+                    updated_at: created,
+                    source,
+                    origin: None,
+                    model: None,
+                    resumable: true,
+                    parent_native_id: None,
+                    internal: false,
+                },
+            )
+        };
+        let parent = make("parent", ThreadSource::Cli, 10);
+        let child = make("child", ThreadSource::Exec, 20);
+        index.mark(&child, None, "child-mark", "child").unwrap();
+        let call: Call = serde_json::from_value(serde_json::json!({
+            "id": "spawn", "targets": ["codex"], "ids": ["child"],
+            "command": "codex exec", "cwd": null, "start": 15, "end": null
+        }))
+        .unwrap();
+        let projection = |calls: Vec<Call>| Projection {
+            calls,
+            ..Projection::default()
+        };
+        index
+            .index(
+                &parent,
+                Some("p1"),
+                &projection(vec![call.clone()]),
+                "parent",
+            )
+            .unwrap();
+        let linked = || {
+            index
+                .links()
+                .unwrap()
+                .into_iter()
+                .map(|(child, link)| (child, link.thread_id))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(linked(), [("codex:child".into(), "codex:parent".into())]);
+
+        let changes = index
+            .index(
+                &parent,
+                Some("p2"),
+                &projection(vec![call.clone()]),
+                "parent",
+            )
+            .unwrap();
+        assert!(changes
+            .upserted
+            .iter()
+            .all(|thread| thread.id != "codex:child"));
+        assert_eq!(linked(), [("codex:child".into(), "codex:parent".into())]);
+        // Proof that unchanged calls skip the children: a link removed behind the index's back
+        // stays removed, where relinking would have restored it.
+        index
+            .0
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM links", [])
+            .unwrap();
+        index
+            .index(&parent, Some("p3"), &projection(vec![call]), "parent")
+            .unwrap();
+        assert!(linked().is_empty());
+        index.mark(&child, None, "child-mark-2", "child").unwrap();
+        assert_eq!(linked(), [("codex:child".into(), "codex:parent".into())]);
+
+        let changes = index
+            .index(&parent, Some("p4"), &projection(Vec::new()), "parent")
+            .unwrap();
+        assert!(changes
+            .upserted
+            .iter()
+            .any(|thread| thread.id == "codex:child"));
+        assert!(linked().is_empty());
+    }
+
+    #[test]
+    fn adjacent_marks_join_into_one() {
+        let marked = |text: &str| text.replace('[', "\u{2}").replace(']', "\u{3}");
+        assert_eq!(
+            merge_adjacent_marks(&marked("a [Browser] [regression]  [prompt] b")),
+            marked("a [Browser regression  prompt] b")
+        );
+        assert_eq!(
+            merge_adjacent_marks(&marked("[fast]-[path] and [x]")),
+            marked("[fast]-[path] and [x]")
+        );
+        assert_eq!(merge_adjacent_marks(&marked("[滚][动]")), marked("[滚动]"));
+        assert_eq!(merge_adjacent_marks("plain"), "plain");
+    }
+
+    #[test]
+    fn message_ids_live_outside_tables_older_versions_write() {
+        let root = tempfile::tempdir().unwrap();
+        let index = Index::open(root.path()).unwrap();
+        let thread = crate::service::summary(
+            "codex",
+            verre_agent_api::SessionRecord {
+                native_id: "layout".into(),
+                title: "Layout".into(),
+                preview: None,
+                cwd: None,
+                created_at: None,
+                updated_at: 10,
+                source: ThreadSource::Cli,
+                origin: None,
+                model: None,
+                resumable: true,
+                parent_native_id: None,
+                internal: false,
+            },
+        );
+        let projection = |text: &str| Projection {
+            messages: vec![IndexedMessage {
+                item_id: "layout:a".into(),
+                text: text.into(),
+            }],
+            ..Projection::default()
+        };
+        index
+            .index(&thread, Some("m"), &projection("first wording"), "Layout")
+            .unwrap();
+        {
+            let conn = index.0.lock().unwrap();
+            conn.execute_batch(
+                "INSERT INTO messages(rowid,thread,body) VALUES (900,'codex:layout','older build');
+                 INSERT INTO documents VALUES ('codex:layout',900);
+                 ALTER TABLE documents ADD COLUMN item TEXT;",
+            )
+            .unwrap();
+        }
+        drop(index);
+
+        let migrated = Index::open(root.path()).unwrap();
+        {
+            let conn = migrated.0.lock().unwrap();
+            let columns: i64 = conn
+                .query_row(
+                    "SELECT count(*) FROM pragma_table_info('documents')",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(columns, 2);
+        }
+        assert!(migrated
+            .marks("codex")
+            .unwrap()
+            .iter()
+            .all(|(_, _, indexed)| indexed.is_none()));
+        let hits = migrated
+            .search("older", 10, "{}", None, None, |_| true)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].item_id, None);
+        migrated
+            .index(&thread, Some("m"), &projection("second wording"), "Layout")
+            .unwrap();
+        let hits = migrated
+            .search("second", 10, "{}", None, None, |_| true)
+            .unwrap();
+        assert_eq!(hits[0].item_id.as_deref(), Some("layout:a"));
+        assert!(migrated
+            .search("first", 10, "{}", None, None, |_| true)
+            .unwrap()
+            .is_empty());
+        let indexed = |index: &Index| {
+            index
+                .marks("codex")
+                .unwrap()
+                .into_iter()
+                .find(|(id, _, _)| id == "codex:layout")
+                .and_then(|(_, _, indexed)| indexed)
+        };
+        assert_eq!(indexed(&migrated).as_deref(), Some("m"));
+        {
+            // What the previous release does when it reindexes: reuse the freed rowid and leave
+            // message_items alone.
+            let conn = migrated.0.lock().unwrap();
+            conn.execute_batch(
+                "CREATE TEMP TABLE freed AS SELECT row_id FROM documents WHERE thread='codex:layout' AND row_id>0;
+                 DELETE FROM messages WHERE rowid IN (SELECT row_id FROM freed);
+                 DELETE FROM documents WHERE thread='codex:layout' AND row_id>0;
+                 INSERT INTO messages(rowid,thread,body) SELECT row_id,'codex:layout','rewritten text' FROM freed;
+                 INSERT INTO documents SELECT 'codex:layout', row_id FROM freed;
+                 UPDATE threads SET indexed='m2' WHERE id='codex:layout';",
+            )
+            .unwrap();
+        }
+        let hits = migrated
+            .search("rewritten", 10, "{}", None, None, |_| true)
+            .unwrap();
+        assert_eq!(hits[0].item_id, None);
+        drop(migrated);
+
+        let upgraded = Index::open(root.path()).unwrap();
+        assert_eq!(indexed(&upgraded), None);
     }
 }

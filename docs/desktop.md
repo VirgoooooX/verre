@@ -16,9 +16,15 @@ development server, set `VERRE_DESKTOP_URL`:
 VERRE_DESKTOP_URL=http://127.0.0.1:8080 cargo run -p verre-desktop
 ```
 
-With the embedded core, turn on **Keep running when the window closes** in
-**Settings → Remote access**. The setting takes effect immediately and is saved
-as `closeToTray` in the Verre data directory's `config.json`.
+With the embedded core, turn on **Keep running when the window closes** under
+**Settings → General → Running in the background**. The setting takes effect immediately and is saved
+as `closeToTray` in the Verre data directory's `config.json`. **Start at sign-in**
+next to it registers a login entry for the current user that launches the binary
+with `--autostart` (Windows `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`,
+macOS `~/Library/LaunchAgents/Verre.plist`, Linux `~/.config/autostart/Verre.desktop`;
+the entry is named `Verre`, which the Windows uninstaller also removes). Such a launch
+creates the window hidden, so Verre waits in the tray. The switch reads the system's
+entry each time, so removing it in Task Manager or System Settings shows up as off.
 The tray's **Open Verre** action restores the window, and **Quit** stops the core
 and exits the application. On macOS, opening Verre again from the Dock also
 restores its window while the core continues running. The window closes
@@ -86,6 +92,8 @@ After pushing a version tag, start the release workflow from `main` with
 for verification and packaging. The platform jobs reuse dependency caches
 across releases. The workflow attaches the installers only after verification
 and every package job pass, then leaves the release as a draft for publication.
+Before publishing, fill in the draft's **What's changed** section: Settings →
+About shows it, without the download table, when the update is offered.
 
 ## Icons
 

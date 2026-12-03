@@ -42,6 +42,13 @@ const THEME_WORDS = [
 ];
 const PAPER_WORDS = ["paper", "warm", "parchment", "sepia", "yellow", "纸", "暖", "黄", "护眼", "书", "紙", "和紙", "종이", "papel", "papier"];
 
+/** What to find inside a thread opened from a search: a quoted phrase, else the longest word. */
+function findTerm(query: string) {
+  const phrase = /"([^"]+)"?/.exec(query)?.[1]?.trim();
+  if (phrase) return phrase;
+  return query.split(/\s+/).reduce((best, word) => (word.length > best.length ? word : best), "");
+}
+
 function normalizeQuery(text: string) {
   return text.trim().toLowerCase();
 }
@@ -96,6 +103,7 @@ export function CommandPalette() {
   const [searching, setSearching] = useState(false);
   const [active, setActive] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
+  const hitsQueryRef = useRef("");
 
   const close = () => useStore.setState({ paletteOpen: false });
 
@@ -115,24 +123,38 @@ export function CommandPalette() {
     if (!q) {
       setSearching(false);
       setHits(null);
+      setSearching(false);
       return;
     }
     setHits(null);
     setSearching(true);
-    let valid=true;
+    let valid = true;
     const handle = setTimeout(() => {
       client()
-        .request("search.threads", { query: q, limit: 30, includeHidden: showHidden,...(projectPath?{projectPath}:{}) })
-        .then((result) => {if(valid)setHits(result.hits.filter((hit) => !isExcludedCodexThread(hit.thread)));})
-        .catch(() => {if(valid)setHits([]);})
-        .finally(() => {if(valid)setSearching(false);});
+        .request("search.threads", { query: q, limit: 30, includeHidden: showHidden, ...(projectPath ? { projectPath } : {}) })
+        .then((result) => {
+          if (!valid) return;
+          hitsQueryRef.current = q;
+          setHits(result.hits.filter((hit) => !isExcludedCodexThread(hit.thread)));
+        })
+        .catch(() => {
+          if (valid) setHits([]);
+        })
+        .finally(() => {
+          if (valid) setSearching(false);
+        });
     }, 120);
-    return () => {valid=false;clearTimeout(handle);};
+    return () => {
+      valid = false;
+      clearTimeout(handle);
+    };
   }, [query, showHidden,projectPath]);
 
-  const openThread = (thread: ThreadSummary) => {
+  const openThread = (thread: ThreadSummary, itemId?: string) => {
     close();
     actions.navigate({ view: "thread", threadId: thread.id });
+    const term = itemId ? findTerm(hitsQueryRef.current) : "";
+    if (itemId && term) actions.openFind(thread.id, term, itemId);
   };
 
   const sections = useMemo(() => {
@@ -143,14 +165,14 @@ export function CommandPalette() {
       const project = matched?.name ?? thread.cwd?.split(/[\\/]/).filter(Boolean).at(-1);
       return project ? `${agent} · ${project}` : agent;
     };
-    const threadEntry = (thread: ThreadSummary, detail?: ReactNode): Entry => ({
+    const threadEntry = (thread: ThreadSummary, detail?: ReactNode, itemId?: string): Entry => ({
       key: thread.id,
       icon: <AgentIcon agentId={thread.agentId} />,
       title: thread.title,
       detail,
       context: where(thread),
       meta: relativeTime(thread.updatedAt, t),
-      run: () => openThread(thread),
+      run: () => openThread(thread, itemId),
     });
     const activeTheme = resolveTheme(themeId, customThemes).theme.id;
     const themeEntry = (theme: BuiltInTheme | CustomTheme): Entry => ({
@@ -167,7 +189,7 @@ export function CommandPalette() {
     if (hits !== null || themeMatches.length > 0) {
       return [
         { label: t("palette.themes"), entries: themeMatches },
-        { label: t("palette.results"), entries: (hits ?? []).map((hit) => threadEntry(hit.thread, <Snippet html={hit.snippet} />)) },
+        { label: t("palette.results"), entries: (hits ?? []).map((hit) => threadEntry(hit.thread, <Snippet html={hit.snippet} />, hit.itemId)) },
       ];
     }
     const recent = Object.values(threads)

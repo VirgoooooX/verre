@@ -26,6 +26,10 @@ const READONLY = id("antigravity:conv-3f9e-landing");
 
 const desktop = { width: 1440, height: 900, scale: 1, mobile: false };
 const phone = { width: 390, height: 844, scale: 2, mobile: true };
+/** The desktop app's window, with its embedded core and a stand-in for the Tauri commands. */
+const app = { ...desktop, app: true };
+const APP_SHIM = `window.__VERRE_DESKTOP__ = { platform: "windows", chrome: "custom", embeddedCore: true };
+window.__TAURI_INTERNALS__ = { invoke: async (command) => (command === "launch_at_login" ? true : command === "list_font_families" ? [] : null) };`;
 
 const send = (text, waitMs) => [
   { type: "focus", selector: "textarea" },
@@ -39,6 +43,7 @@ const shots = [
   ["thread-light", `/t/${MAIN}?theme=light`, desktop],
   ["streaming", `/t/${MAIN}?theme=dark`, desktop, send("Check the working tree, then build the web app.", 1100)],
   ["streaming-permission", `/t/${MAIN}?theme=light`, desktop, send("Check the working tree, then build the web app.", 9000)],
+  ["stream-narration", `/t/${MAIN}?theme=dark`, desktop, [...send("Check the working tree, then build the web app.", 9000), { type: "click", text: "Allow once" }, { type: "wait", ms: 500 }]],
   ["stream-complete", `/t/${MAIN}?theme=dark`, desktop, [...send("Check the working tree, then build the web app.", 9000), { type: "click", text: "Allow once" }, { type: "wait", ms: 2500 }]],
   ["new-thread-started", `/new?theme=light`, desktop, send("Reply with one word.", 1500)],
   ["new-thread-dark", `/new?theme=dark`, desktop],
@@ -192,6 +197,8 @@ const shots = [
   ]],
   ["mention-popup", `/new?theme=dark`, desktop, [{ type: "focus", selector: "textarea" }, { type: "text", text: "Explain @comp" }, { type: "wait", ms: 600 }]],
   ["settings-agents", `/settings/agents?theme=dark`, desktop],
+  ["settings-agents-narrow", `/settings/agents?theme=light`, { width: 320, height: 900, scale: 2, mobile: true }],
+  ["usage-overview", `/t/${MAIN}?theme=dark`, desktop, [{ type: "click", selector: 'button[aria-label="Rate limits"]' }, { type: "wait", ms: 400 }]],
   ["settings-custom-agent", `/settings/agents?theme=light`, desktop, [{ type: "click", text: "Add agent" }, { type: "wait", ms: 400 }, { type: "focus", selector: "#custom-name" }, { type: "text", text: "Echo ACP" }, { type: "wait", ms: 300 }]],
   ["signin-device-code", `/new?theme=dark&agent=antigravity`, desktop, [{ type: "click", text: "Sign in with a code" }, { type: "wait", ms: 1500 }]],
   ["remote-client-settings", `/settings/remote?theme=dark&remote=1`, desktop],
@@ -199,6 +206,8 @@ const shots = [
   ["new-thread-options-loaded", `/new?theme=light&agent=devin`, desktop, [{ type: "click", text: "Load options from Devin" }, { type: "wait", ms: 800 }]],
   ["remote-client-new-thread", `/new?theme=dark&remote=1&agent=antigravity`, desktop],
   ["settings-remote", `/settings/remote?theme=light&pairing=1`, desktop],
+  ["settings-remote-setup-zh", `/settings/remote?theme=dark&setup=1&lang=zh`, desktop],
+  ["settings-general-app-zh", `/settings/general?theme=light&lang=zh`, app],
   ["settings-about-zh", `/settings/about?theme=dark&lang=zh`, desktop],
   ["permission-request", `/t/${PENDING}?theme=dark`, desktop],
   ["question-request", `/t/${QUESTION}?theme=light`, desktop],
@@ -207,6 +216,7 @@ const shots = [
   ["changes-panel", `/t/${PARENT}?theme=light&panel=changes`, desktop, [{ type: "wait", ms: 300 }, { type: "focus", selector: "[data-right-drawer] [role=button]" }, { type: "key", key: "Enter" }, { type: "wait", ms: 500 }]],
   ["sidebar-verre-scope", `/t/${MAIN}?theme=dark`, desktop, [{ type: "click", text: "Verre" }, { type: "wait", ms: 300 }]],
   ["long-thread", `/t/${LONG}?theme=dark`, desktop],
+  ["long-thread-narrow", `/t/${LONG}?theme=light&lang=zh`, { width: 420, height: 900, scale: 2, mobile: true }],
   ["read-only", `/t/${READONLY}?theme=light`, desktop],
   ["palette", `/t/${MAIN}?theme=dark&palette=1`, desktop, [{ type: "text", text: "raw" }, { type: "wait", ms: 600 }]],
   ["empty", `/?theme=light`, desktop],
@@ -218,6 +228,7 @@ const shots = [
   ["phone-new-thread", `/new?theme=light`, phone],
   ["phone-raw-log", `/t/${MAIN}?theme=dark&panel=raw`, phone],
   ["phone-settings", `/settings/remote?theme=dark&pairing=1`, phone],
+  ["phone-remote-setup", `/settings/remote?theme=light&setup=1`, phone],
   ["theme-appearance-paper", `/settings/appearance?theme=light&palette=paper&chrome=windows`, desktop],
   ["theme-appearance-zh-dark", `/settings/appearance?theme=dark&palette=parchment&chrome=windows&lang=zh`, desktop],
   ["theme-thread-parchment", `/t/${MAIN}?theme=light&palette=parchment&chrome=windows`, desktop],
@@ -340,6 +351,7 @@ async function capture(name, path, view, actions = []) {
     await cdp("Emulation.setDeviceMetricsOverride", { width: view.width, height: view.height, deviceScaleFactor: view.scale, mobile: view.mobile }, sessionId);
     if (view.mobile) await cdp("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 }, sessionId);
     const loaded = once("Page.loadEventFired", sessionId);
+    if (view.app) await cdp("Page.addScriptToEvaluateOnNewDocument", { source: APP_SHIM }, sessionId);
     await cdp("Page.navigate", { url }, sessionId);
     await loaded;
     await sleep(1200);
@@ -385,7 +397,8 @@ async function capture(name, path, view, actions = []) {
       }
       if (action.type === "focus")
         await cdp("Runtime.evaluate", { expression: `document.querySelector(${JSON.stringify(action.selector)})?.focus()` }, sessionId);
-      if (action.type === "click")
+      if (action.type === "click" && action.selector) await cdp("Runtime.evaluate", { expression: `document.querySelector(${JSON.stringify(action.selector)})?.click()` }, sessionId);
+      else if (action.type === "click")
         await cdp("Runtime.evaluate", { expression: `[...document.querySelectorAll("button")].find((b) => [...b.childNodes].filter((n) => n.nodeName !== "KBD").map((n) => n.textContent).join("").trim() === ${JSON.stringify(action.text)})?.click()` }, sessionId);
       if (action.type === "text") await cdp("Input.insertText", { text: action.text }, sessionId);
       if (action.type === "key") {

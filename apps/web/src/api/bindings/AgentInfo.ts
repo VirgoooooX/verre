@@ -24,4 +24,12 @@ rateLimits?: Array<RateLimit>,
 /**
  * Unix timestamp (ms) when `rate_limits` were last observed.
  */
-rateLimitsUpdatedAt?: number | null, };
+rateLimitsUpdatedAt?: number | null, 
+/**
+ * Optional label for where `rate_limits` came from when they came from the external feed.
+ */
+rateLimitsSource?: string, 
+/**
+ * True when the core chose the external rate-limit feed over the agent's own reading.
+ */
+rateLimitsExternal?: boolean, };

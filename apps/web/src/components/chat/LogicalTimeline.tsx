@@ -25,6 +25,10 @@ export function LogicalTimeline({ threadId, group, isPrimary }: { threadId: stri
   const agents = useStore((s) => s.agents);
   const open = useStore((s) => s.open);
   const summaries = useStore((s) => s.threads);
+  const findThread = useStore((s) => {
+    const target = s.find?.threadId;
+    return isPrimary && target && members.includes(target) ? target : null;
+  });
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const following = useRef(true);
@@ -55,7 +59,7 @@ export function LogicalTimeline({ threadId, group, isPrimary }: { threadId: stri
     summary.live || summary.status === "running" || summary.status === "awaiting_input"
       ? -1 : items.findLast((item) => item.type === "turn_end")?.ordinal ?? -1,
   ])), [sessions]);
-  const showCombined = combined && members.length > 1;
+  const showCombined = combined && members.length > 1 && !findThread;
   useLayoutEffect(() => {
     const el = scroller.current;
     const inner = content.current;
@@ -98,11 +102,14 @@ export function LogicalTimeline({ threadId, group, isPrimary }: { threadId: stri
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-wrap items-center gap-1.5 px-3 py-1.5 text-xs">
-        <Button size="xs" variant={combined ? "outline" : "ghost-muted"} onClick={() => setCombined(true)}>All harnesses</Button>
-        <Button size="xs" variant={combined ? "ghost-muted" : "outline"} onClick={() => setCombined(false)}>Native session</Button>
+        <Button size="xs" variant={showCombined ? "outline" : "ghost-muted"} onClick={() => {
+          if (findThread) actions.closeFind();
+          setCombined(true);
+        }}>All harnesses</Button>
+        <Button size="xs" variant={showCombined ? "ghost-muted" : "outline"} onClick={() => setCombined(false)}>Native session</Button>
         <span className="text-muted-foreground">{members.length} linked · active {name(group.active)}</span>
       </div>
-      {!combined ? <Timeline threadId={group.active} dockRequests isPrimary={isPrimary} /> : (
+      {!showCombined ? <Timeline threadId={findThread ?? group.active} dockRequests isPrimary={isPrimary} /> : (
         <OverlayScrollArea ref={scroller} data-logical-timeline
           className="overscroll-contain px-(--workspace-gutter) outline-none"
           onWheel={(event) => {

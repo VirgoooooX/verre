@@ -19,12 +19,14 @@ use verre_proto::{
 };
 
 pub use mapping::ensure_antigravity_turbo_option;
+pub use quota::QuotaCommand;
 pub use verre_agent_api::process::SpawnSpec;
 
 mod devin_history;
 mod interaction;
 mod kiro_history;
 mod mapping;
+mod quota;
 mod session;
 mod wire;
 
@@ -42,6 +44,7 @@ pub struct AcpAgent {
     directories: Mutex<HashMap<String, PathBuf>>,
     connection: Mutex<Weak<Connection>>,
     previous_method: Option<Arc<Mutex<Option<String>>>>,
+    quota: Option<Arc<quota::QuotaReader>>,
 }
 
 struct Runtime {
@@ -53,6 +56,8 @@ struct Runtime {
 }
 
 const PREPARED_TTL: Duration = Duration::from_secs(60);
+/// Quota changes with each turn; reading it at most this often keeps the agent's command cheap.
+pub(crate) const QUOTA_MAX_AGE: Duration = Duration::from_secs(30);
 const KIRO_PERMISSIONS: &str = "permissionPreset";
 const KIRO_DEFAULT_PERMISSIONS: &str = "native-default";
 const KIRO_ALLOW_ALL: &str = "allow-all";
@@ -70,6 +75,7 @@ pub(crate) struct Capabilities {
     close: bool,
     delete: bool,
     fork: bool,
+    quota: Option<(Arc<quota::QuotaReader>, SpawnSpec)>,
 }
 
 impl AcpAgent {
@@ -85,11 +91,13 @@ impl AcpAgent {
             runtime: AsyncMutex::new(None),
             directories: Mutex::new(HashMap::new()),
             connection: Mutex::new(Weak::new()),
+            quota: None,
         }
     }
 
     pub fn antigravity() -> Self {
         Self::new("antigravity", "Antigravity", standard_spec("agy"))
+            .with_quota(QuotaCommand::ANTIGRAVITY)
     }
 
     pub fn devin() -> Self {
@@ -102,6 +110,22 @@ impl AcpAgent {
     pub fn with_mid_turn_input(mut self, enabled: bool) -> Self {
         self.steering = enabled;
         self
+    }
+
+    /// The agent reports account quota through its own command; ACP has no quota message.
+    pub fn with_quota(mut self, command: QuotaCommand) -> Self {
+        self.quota = Some(quota::QuotaReader::new(command));
+        self
+    }
+
+    async fn quota_spec(&self) -> Option<(Arc<quota::QuotaReader>, SpawnSpec)> {
+        let reader = self.quota.as_ref()?;
+        let spec = self.resolved_spec().ok()?;
+        let version = self.version.get_or_init(|| version(spec.clone())).await;
+        Some((
+            Arc::clone(reader),
+            reader.command_spec(spec, version.as_deref()),
+        ))
     }
 
     pub async fn wire_log(&self) -> Option<Arc<WireLog>> {
@@ -178,6 +202,7 @@ impl AcpAgent {
                 close: supports("close"),
                 delete: supports("delete"),
                 fork: supports("fork"),
+                quota: self.quota_spec().await,
             },
             methods: array(&initial["authMethods"])
                 .filter_map(|method| {
@@ -504,6 +529,8 @@ impl Agent for AcpAgent {
                 .then(|| format!("ACP binary not found: {}", self.spec.program.display())),
             rate_limits: Vec::new(),
             rate_limits_updated_at: None,
+            rate_limits_source: None,
+            rate_limits_external: false,
         })
     }
 
@@ -526,7 +553,13 @@ impl Agent for AcpAgent {
             Ok(spec) if self.id == "devin" => devin_auth_status(spec).await,
             _ => (AuthState::Unknown, None),
         };
-        let runtime = self.runtime(None).await;
+        let quota = async {
+            let (reader, spec) = self.quota_spec().await?;
+            reader.read(&spec, QUOTA_MAX_AGE).await
+        };
+        let (runtime, quota) = tokio::join!(self.runtime(None), quota);
+        let (rate_limits, rate_limits_updated_at) =
+            quota.map_or((Vec::new(), None), |(limits, at)| (limits, Some(at)));
         let mut info = AgentInfo {
             id: self.id.clone(),
             name: self.name.clone(),
@@ -543,8 +576,10 @@ impl Agent for AcpAgent {
             },
             capabilities: AgentCapabilities::default(),
             error: None,
-            rate_limits: Vec::new(),
-            rate_limits_updated_at: None,
+            rate_limits,
+            rate_limits_updated_at,
+            rate_limits_source: None,
+            rate_limits_external: false,
         };
         match runtime {
             Ok(runtime) => {
@@ -941,15 +976,15 @@ impl Agent for AcpAgent {
     }
 
     fn supports_rate_limit_refresh(&self) -> bool {
-        self.id == "antigravity"
+        self.quota.is_some()
     }
 
     async fn refresh_rate_limits(&self) -> Option<Vec<RateLimit>> {
-        if self.id != "antigravity" {
-            return None;
-        }
-        let spec = self.resolved_spec().ok()?;
-        antigravity_rate_limits(spec).await
+        let (reader, spec) = self.quota_spec().await?;
+        reader
+            .read(&spec, QUOTA_MAX_AGE)
+            .await
+            .map(|(limits, _)| limits)
     }
 
     async fn shutdown(&self) {
@@ -1095,35 +1130,6 @@ async fn version(mut spec: SpawnSpec) -> Option<String> {
     result
 }
 
-async fn antigravity_rate_limits(mut spec: SpawnSpec) -> Option<Vec<RateLimit>> {
-    spec.args = vec![
-        "--print".into(),
-        "/usage".into(),
-        "--output-format".into(),
-        "json".into(),
-    ];
-    let (process, mut stdout) = Process::spawn(spec, Arc::new(WireLog::new(0))).ok()?;
-    let result = tokio::time::timeout(Duration::from_secs(15), async {
-        let mut lines = Vec::new();
-        while let Some(Ok(line)) = stdout.recv().await {
-            lines.push(line);
-        }
-        process
-            .wait()
-            .await
-            .ok()
-            .filter(|status| status.success())?;
-        parse_antigravity_usage(&lines.join("\n"))
-    })
-    .await
-    .ok()
-    .flatten();
-    if result.is_none() {
-        let _ = process.kill().await;
-    }
-    result
-}
-
 fn parse_antigravity_usage(output: &str) -> Option<Vec<RateLimit>> {
     let trimmed = output.trim();
     if trimmed.is_empty() {
@@ -1179,6 +1185,7 @@ fn parse_antigravity_usage(output: &str) -> Option<Vec<RateLimit>> {
                         label,
                         used_percent,
                         resets_at,
+                        detail: None,
                     },
                 ))
             })

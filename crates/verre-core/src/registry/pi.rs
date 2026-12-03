@@ -744,6 +744,8 @@ impl Agent for PiAgent {
             },
             rate_limits: vec![],
             rate_limits_updated_at: None,
+            rate_limits_source: None,
+            rate_limits_external: false,
         })
     }
     async fn info(&self) -> AgentInfo {

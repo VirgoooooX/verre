@@ -6,6 +6,8 @@ Verre starts the unmodified Antigravity CLI that is installed on the machine as 
 
 This is the integration Google documents for ACP clients ("Any ACP client can launch Antigravity CLI", <https://antigravity.google/docs/ide/extensions/acp/>) and the same path Zed, JetBrains IDEs and T3 Code use.
 
+Verre reads account quota with the official `agy usage --json` command in Antigravity CLI 1.5.22 and later. Older installations use the native `/usage` slash command. The composer shows the five-hour and weekly windows for the selected model pool.
+
 ## Policy background (updated 2026-12-02)
 
 Google's statements, newest first. Public replies are from Google / Antigravity leadership and staff describing how published policy applies; they are not legal advice, and Google can change the policy.
