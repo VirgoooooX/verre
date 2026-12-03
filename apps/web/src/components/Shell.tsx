@@ -2,7 +2,7 @@ import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { CircleAlertIcon, CircleCheckIcon, InfoIcon, PanelLeftIcon, PanelLeftOpenIcon, WifiOffIcon, XIcon } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { DesktopSidebar } from "~/ext/ui/DesktopSidebar";
-import { useDrawerExpansion } from "~/ext/ui/useDrawerExpansion";
+import { SHELL_CLOSING_SPACE_VAR, useDrawerExpansion } from "~/ext/ui/useDrawerExpansion";
 import { useT } from "~/i18n";
 import { getDesktopChrome } from "~/lib/desktopChrome";
 import { samePath } from "~/lib/format";
@@ -148,11 +148,10 @@ function overlayOpen() {
 
 export function Shell() {
   const route = useStore((s) => s.route);
-  const rightDrawerOpen = useStore((s) => s.route.view === "thread" && s.rightDrawer !== null);
   const collapsed = useSidebarCollapsed();
   const shellRef = useRef<HTMLDivElement>(null);
 
-  useDrawerExpansion(shellRef, rightDrawerOpen);
+  useDrawerExpansion();
 
   useEffect(() => {
     const viewport = window.visualViewport;
@@ -284,7 +283,10 @@ export function Shell() {
     >
       <DesktopSidebar collapsed={collapsed} />
       <MobileSidebar />
-      <main className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+      <main
+        className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background"
+        style={{ paddingInlineEnd: `var(${SHELL_CLOSING_SPACE_VAR}, 0px)` }}
+      >
         {route.view === "thread" ? (
           <ThreadView key={route.threadId} threadId={route.threadId} />
         ) : route.view === "new" ? (

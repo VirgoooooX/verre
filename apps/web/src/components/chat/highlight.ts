@@ -14,6 +14,12 @@ function load() {
   return loading;
 }
 
+export function preloadHighlighter(): Promise<void> {
+  return load().catch(() => {
+    loading = null;
+  });
+}
+
 function subscribe(listener: () => void) {
   listeners.add(listener);
   void load();

@@ -7,7 +7,7 @@ import { basename, formatBytes } from "~/lib/format";
 import { cn, copyText } from "~/lib/utils";
 import { actions, useIsLocalDesktop } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
-import { useHighlighter } from "../chat/highlight";
+import { preloadHighlighter, useHighlighter } from "../chat/highlight";
 import { Markdown } from "../chat/Markdown";
 import { Button } from "../ui/button";
 import { Tip } from "../ui/overlay";
@@ -105,14 +105,15 @@ export function PreviewPanel({ cwd, path, line }: { cwd: string; path: string; l
   const local = useIsLocalDesktop();
   const [state, setState] = useState<LoadState>({ loading: true });
   const [attempt, setAttempt] = useState(0);
-  const [mode, setMode] = useState<"preview" | "source">("preview");
+  const [mode, setMode] = useState<"preview" | "source">(() => (line ? "source" : "preview"));
 
   useEffect(() => {
     let cancelled = false;
     setState({ loading: true });
-    client()
-      .request("workspace.readFile", { cwd, path })
-      .then((result) => !cancelled && setState({ loading: false, result, error: null }))
+    const read = client().request("workspace.readFile", { cwd, path });
+    const ready = preloadHighlighter();
+    Promise.all([read, ready])
+      .then(([result]) => !cancelled && setState({ loading: false, result, error: null }))
       .catch((error: unknown) => !cancelled && setState({ loading: false, result: null, error: errorMessage(error) }));
     return () => {
       cancelled = true;

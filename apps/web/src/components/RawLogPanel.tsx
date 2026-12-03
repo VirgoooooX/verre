@@ -1,5 +1,5 @@
 import { CopyIcon, RefreshCwIcon, XIcon } from "lucide-react";
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { client } from "~/api/client";
 import type { RawEntry } from "~/api/types";
 import { htmlLangTag, useLang, useT } from "~/i18n";
@@ -56,16 +56,21 @@ export function RawLogPanel({ threadId }: { threadId: string }) {
   const [loading, setLoading] = useState(false);
   const version = useStore((s) => `${s.open[threadId]?.items.length ?? 0}:${s.open[threadId]?.summary.status ?? ""}`);
   const listRef = useRef<HTMLDivElement>(null);
+  const reqSeqRef = useRef(0);
+  const loadedThreadRef = useRef<string | null>(null);
 
   const load = useCallback(async () => {
+    const seq = ++reqSeqRef.current;
     setLoading(true);
     try {
       const result = await client().request("threads.raw", { threadId, limit: 2000 });
+      if (reqSeqRef.current !== seq) return;
+      loadedThreadRef.current = threadId;
       setEntries(result.entries);
     } catch (error) {
-      toast.error(errorMessage(error));
+      if (reqSeqRef.current === seq) toast.error(errorMessage(error));
     } finally {
-      setLoading(false);
+      if (reqSeqRef.current === seq) setLoading(false);
     }
   }, [threadId]);
 
@@ -74,11 +79,15 @@ export function RawLogPanel({ threadId }: { threadId: string }) {
   }, [threadId]);
 
   useEffect(() => {
+    if (loadedThreadRef.current !== threadId) {
+      void load();
+      return;
+    }
     const handle = setTimeout(() => void load(), 150);
     return () => clearTimeout(handle);
-  }, [load, version]);
+  }, [load, threadId, version]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const list = listRef.current;
     if (list) list.scrollTop = list.scrollHeight;
   }, [entries]);

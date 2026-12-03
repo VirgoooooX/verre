@@ -1,5 +1,5 @@
 import { ArrowUpIcon, CircleAlertIcon, Trash2Icon, XIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useT } from "~/i18n";
 import { actions, type SideQuestion, useStore } from "~/state/store";
 import { Markdown } from "../chat/Markdown";
@@ -28,7 +28,7 @@ export function SidePanel({ threadId }: { threadId: string }) {
     if (matchMedia("(pointer: fine)").matches) inputRef.current?.focus();
   }, [threadId]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const list = listRef.current;
     if (list) list.scrollTop = list.scrollHeight;
   }, [entries]);

@@ -1,5 +1,6 @@
 import { ArrowLeftIcon, CornerDownRightIcon, ExternalLinkIcon, XIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { DRAWER_SPACE_VAR, useClosingDrawer } from "~/ext/ui/useDrawerExpansion";
 import { useT } from "~/i18n";
 import { relativeTime } from "~/lib/format";
 import { cn } from "~/lib/utils";
@@ -27,17 +28,21 @@ function maxWidth() {
 /** The single right-side inspector slot. Each drawer kind renders its own header and body. */
 export function RightDrawer({ threadId }: { threadId: string }) {
   const drawer = useStore((s) => s.rightDrawer);
+  const routeThreadId = useStore((s) => (s.route.view === "thread" ? s.route.threadId : null));
+  const closing = useClosingDrawer(routeThreadId);
   const saved = usePrefs((s) => s.drawerWidth);
   const desktop = useMediaQuery("(min-width: 48rem)");
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   const drag = useRef<{ x: number; width: number } | null>(null);
   const t = useT();
-  if (!drawer) return null;
+  const active = drawer ?? closing?.drawer ?? null;
+  if (!active) return null;
 
-  const preferredWidth = dragWidth ?? saved;
+  const isClosing = !drawer && closing !== null;
+  const preferredWidth = isClosing ? closing.width : (dragWidth ?? saved);
   const widthLimit = `max(${DRAWER_MIN}px, ${MAX_VIEWPORT_SHARE * 100}vw)`;
   const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
+    if (isClosing || event.button !== 0) return;
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
     const startWidth = Math.min(preferredWidth, maxWidth());
@@ -59,18 +64,21 @@ export function RightDrawer({ threadId }: { threadId: string }) {
 
   return (
     <>
-      <div className="fixed inset-0 z-40 bg-black/40 md:hidden" aria-hidden onClick={actions.closeDrawer} />
+      {!isClosing ? <div className="fixed inset-0 z-40 bg-black/40 md:hidden" aria-hidden onClick={actions.closeDrawer} /> : null}
       <aside
-        data-right-drawer={drawer.kind}
+        data-right-drawer={active.kind}
+        data-closing={isClosing || undefined}
+        inert={isClosing || undefined}
         style={desktop ? {
           width: preferredWidth,
           maxWidth: widthLimit,
-          marginRight: `min(0px, calc(var(--verre-drawer-opening-space, 100vw) - min(${preferredWidth}px, ${widthLimit})))`,
+          marginRight: `min(0px, calc(var(${DRAWER_SPACE_VAR}, 100vw) - min(${preferredWidth}px, ${widthLimit})))`,
         } : undefined}
         className={cn(
-          "fixed inset-y-0 right-0 z-40 flex min-h-0 w-[min(100vw,32rem)] animate-drawer-in flex-col border-l bg-background pt-[env(safe-area-inset-top)] shadow-xl md:relative md:inset-auto md:z-auto md:shrink-0 md:pt-0 md:shadow-none",
-          dragWidth === null && "md:transition-[width] md:duration-200 md:ease-(--ease-drawer)",
-          dragWidth !== null && "select-none",
+          "fixed inset-y-0 right-0 z-40 flex min-h-0 w-[min(100vw,32rem)] max-md:animate-drawer-in flex-col border-l bg-background pt-[env(safe-area-inset-top)] shadow-xl md:relative md:inset-auto md:z-auto md:shrink-0 md:pt-0 md:shadow-none",
+          !isClosing && dragWidth === null && "md:transition-[width] md:duration-200 md:ease-(--ease-drawer)",
+          (dragWidth !== null || isClosing) && "select-none",
+          isClosing && "pointer-events-none",
         )}
       >
         <div
@@ -87,18 +95,18 @@ export function RightDrawer({ threadId }: { threadId: string }) {
             dragWidth !== null && "bg-ring/50",
           )}
         />
-        {drawer.kind === "raw" ? (
+        {active.kind === "raw" ? (
           <RawLogPanel threadId={threadId} />
-        ) : drawer.kind === "changes" ? (
+        ) : active.kind === "changes" ? (
           <ChangesPanel threadId={threadId} />
-        ) : drawer.kind === "children" ? (
-          <ChildSessionsList key={drawer.parentId} parentId={drawer.parentId} />
-        ) : drawer.kind === "preview" ? (
-          <PreviewPanel key={`${drawer.cwd}\n${drawer.path}`} cwd={drawer.cwd} path={drawer.path} line={drawer.line} />
-        ) : drawer.kind === "side" ? (
+        ) : active.kind === "children" ? (
+          <ChildSessionsList key={active.parentId} parentId={active.parentId} />
+        ) : active.kind === "preview" ? (
+          <PreviewPanel key={`${active.cwd}\n${active.path}`} cwd={active.cwd} path={active.path} line={active.line} />
+        ) : active.kind === "side" ? (
           <SidePanel key={threadId} threadId={threadId} />
         ) : (
-          <ChildSessionPeek key={drawer.threadId} threadId={drawer.threadId} fromParentId={drawer.fromParentId} />
+          <ChildSessionPeek key={active.threadId} threadId={active.threadId} fromParentId={active.fromParentId} />
         )}
       </aside>
     </>

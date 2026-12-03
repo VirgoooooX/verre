@@ -1,4 +1,5 @@
 import type * as React from "react";
+import { useDrawerOccupyingSpace } from "~/ext/ui/useDrawerExpansion";
 import { useT } from "~/i18n";
 import { closeWindow, minimizeWindow, startWindowDragging, toggleMaximizeWindow, useDesktopChrome } from "~/lib/desktopChrome";
 import { cn } from "~/lib/utils";
@@ -86,13 +87,19 @@ export function useWindowDragProps(): DragProps {
 
 const TRAFFIC_LIGHTS = "ps-[78px]";
 const CAPTION_BUTTONS = "pe-[152px]";
+const CAPTION_BUTTONS_WITH_DRAWER =
+  "pe-[max(var(--workspace-gutter),calc(152px_-_var(--verre-drawer-space,152px)))]";
+const CAPTION_BUTTONS_SHELL_CLOSING =
+  "pe-[max(var(--workspace-gutter),calc(152px_-_var(--verre-shell-closing-space,0px)))]";
 
 /** Padding that keeps a top bar's own controls clear of the traffic lights or caption buttons.
  * `main` is the thread header beside an optional right drawer; `main-full` spans to the window edge. */
 export function useHeaderChromeClass(slot: "sidebar" | "main" | "main-full" | "drawer"): string {
   const { chrome } = useDesktopChrome();
   const collapsed = usePrefs((s) => s.sidebarCollapsed);
+  const routeThreadId = useStore((s) => (s.route.view === "thread" ? s.route.threadId : null));
   const drawerOpen = useStore((s) => Boolean(s.rightDrawer));
+  const drawerClosing = useDrawerOccupyingSpace(routeThreadId);
   const desktop = useMediaQuery("(min-width: 48rem)");
   if (chrome === "overlay") {
     if (slot === "sidebar") return TRAFFIC_LIGHTS;
@@ -100,7 +107,8 @@ export function useHeaderChromeClass(slot: "sidebar" | "main" | "main-full" | "d
     return "";
   }
   if (chrome !== "custom" || slot === "sidebar") return "";
-  if (slot === "main" && drawerOpen && desktop) return "";
+  if (slot === "main" && desktop && (drawerOpen || drawerClosing)) return CAPTION_BUTTONS_WITH_DRAWER;
+  if ((slot === "main" || slot === "main-full") && desktop) return CAPTION_BUTTONS_SHELL_CLOSING;
   return CAPTION_BUTTONS;
 }
 

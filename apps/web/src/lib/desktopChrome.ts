@@ -79,23 +79,46 @@ export const minimizeWindow = () => invokeWindow("minimize");
 export const toggleMaximizeWindow = () => invokeWindow("toggle_maximize");
 export const closeWindow = () => invokeWindow("close");
 
-let previewResize: Promise<number | undefined> = Promise.resolve(undefined);
+let previewResizeInFlight = false;
+let previewResizePending: {
+  physicalWidth: number;
+  resolve: (width: number | undefined) => void;
+} | null = null;
 
-export function setPreviewWindowWidth(extra: number) {
-  if (state.chrome === "web") return;
+export function setPreviewWindowWidth(extra: number): Promise<number | undefined> | undefined {
+  if (state.chrome === "web") return undefined;
   const invoke = window.__TAURI_INTERNALS__?.invoke;
-  if (!invoke) return;
-  const physicalWidth = Math.round(extra * window.devicePixelRatio);
-  previewResize = previewResize
-    .then(async () => {
-      const width = await invoke("set_preview_window_width", { extra: physicalWidth });
-      return typeof width === "number" ? width : undefined;
-    })
-    .catch((error: unknown) => {
-      console.warn("Could not resize the preview window", error);
-      return undefined;
-    });
-  return previewResize;
+  if (!invoke) return undefined;
+  const physicalWidth = extra > 0 ? Math.ceil(extra * window.devicePixelRatio) : 0;
+  return new Promise((resolve) => {
+    if (previewResizePending) {
+      previewResizePending.resolve(undefined);
+      previewResizePending = null;
+    }
+    const run = async (nextWidth: number, done: (width: number | undefined) => void) => {
+      previewResizeInFlight = true;
+      let width: number | undefined;
+      try {
+        const result = await invoke("set_preview_window_width", { extra: nextWidth });
+        width = typeof result === "number" ? result : undefined;
+      } catch (error: unknown) {
+        console.warn("Could not resize the preview window", error);
+      }
+      done(width);
+      const queued = previewResizePending;
+      if (queued) {
+        previewResizePending = null;
+        void run(queued.physicalWidth, queued.resolve);
+      } else {
+        previewResizeInFlight = false;
+      }
+    };
+    if (previewResizeInFlight) {
+      previewResizePending = { physicalWidth, resolve };
+    } else {
+      void run(physicalWidth, resolve);
+    }
+  });
 }
 
 export async function setDesktopZoom(factor: number): Promise<boolean> {
