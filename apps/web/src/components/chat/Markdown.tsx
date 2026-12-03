@@ -151,6 +151,21 @@ function resolveHome(path: string, home: string | undefined) {
   return home.replace(/[\\/]+$/, "") + path.slice(1).replace(/[\\/]/g, separator);
 }
 
+/** Converts an in-workspace path to a workspace-relative path for remote file previews. */
+function relativeToWorkspace(targetPath: string, cwd: string, home: string | undefined): string | null {
+  if (!isAbsolutePath(targetPath)) return /[\\/]$/.test(targetPath) ? null : targetPath;
+  const norm = (value: string) => value.replace(/^\\\\\?\\/, "").replace(/\\/g, "/");
+  const root = norm(cwd).replace(/\/+$/, "");
+  const full = norm(resolveHome(targetPath, home));
+  if (!root || full.endsWith("/")) return null;
+  const prefix = `${root}/`;
+  const windows = WINDOWS_ABSOLUTE.test(root) || WINDOWS_ABSOLUTE.test(full);
+  const matched = windows ? full.toLowerCase().startsWith(prefix.toLowerCase()) : full.startsWith(prefix);
+  if (!matched) return null;
+  const relative = full.slice(prefix.length);
+  return relative && !relative.split("/").includes("..") ? relative : null;
+}
+
 /** Off for text that does not come from the user's own threads, such as release notes. */
 const FileRefsContext = createContext(true);
 
@@ -173,13 +188,13 @@ function ActiveFileRef({ target, variant, children }: { target: FileTarget; vari
   const copy = () => void copyText(target.path).then(() => toast.success(t("common.copied")));
   const previewable = !NO_PREVIEW.test(target.path);
   if (!local) {
-    const preview = !!cwd && previewable && !isAbsolutePath(target.path);
+    const relativePath = cwd && previewable ? relativeToWorkspace(target.path, cwd, home) : null;
     return (
       <button
         type="button"
         title={label}
         className={className}
-        onClick={preview && cwd ? () => actions.openPreviewDrawer(cwd, target.path, target.line) : copy}
+        onClick={relativePath && cwd ? () => actions.openPreviewDrawer(cwd, relativePath, target.line) : copy}
       >
         {children}
       </button>
