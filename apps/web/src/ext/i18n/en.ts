@@ -1,4 +1,6 @@
 export const en = {
+  "handoff.viewNative": "View native session",
+  "handoff.viewCombined": "View combined conversation",
   "sidebar.resize": "Resize sidebar (double-click to reset)",
   "project.icon": "Project icon",
   "project.iconAuto": "Automatic",

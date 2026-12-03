@@ -1,6 +1,8 @@
 import type { ExtMessageKey } from "./en";
 
 export const de: Record<ExtMessageKey, string> = {
+  "handoff.viewNative": "Native Sitzung anzeigen",
+  "handoff.viewCombined": "Zusammengeführten Chat anzeigen",
   "sidebar.resize": "Seitenleiste anpassen (Doppelklick zum Zurücksetzen)",
   "project.icon": "Projektsymbol",
   "project.iconAuto": "Automatisch",

@@ -9,10 +9,11 @@ The application keeps a stable conversation route and draft key (the group's anc
 3. Enter a normal instruction and press Send. The server creates or resumes the target native session, constructs the necessary context, and records delivery metadata.
 4. Switch back in the same window to reuse the earlier native session. For a read-only source, a new writable native continuation is linked while preserving the original historical member.
 5. Type / at the start of the input to select a native skill or command. If the catalog is not loaded, the composer requests it. Codex skills use native typed skill input; Pi and ACP use the commands advertised by their native protocol.
-6. The combined timeline folds server-created handoff wrappers, shows a transfer separator, and displays expandable tool activity and reasoning from the linked sessions. The native session view exposes original messages. Linked sessions are grouped in the sidebar when their anchor is loaded.
+6. The combined timeline folds server-created handoff wrappers, shows a transfer separator, and displays expandable tool activity and reasoning from the linked sessions. Use **View native session** in the conversation menu to inspect original messages, then **View combined conversation** to return. Linked sessions are grouped in the sidebar when their anchor is loaded.
 
 ## Implementation
 
+- Regular sends forward the composed message as entered. Context transfer applies when the user sends a request after an explicit agent switch or from a branch or edit initiated at a prior turn. The branch composer shows the source conversation's title and lets the user remove its context before sending.
 - `handoff.turn`: server-directed dispatch from an explicitly submitted user request.
 - `handoff.group` / `handoff.groups`: persistent anchor, members, active native session and transfer markers.
 - Durable pending and accepted delivery receipts in Verre's state; retries with the same request ID do not automatically send again. Ambiguous errors are reported, not retried automatically.

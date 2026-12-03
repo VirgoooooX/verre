@@ -1,6 +1,8 @@
 import type { ExtMessageKey } from "./en";
 
 export const zhHant: Record<ExtMessageKey, string> = {
+  "handoff.viewNative": "檢視原生工作階段",
+  "handoff.viewCombined": "檢視合併對話",
   "sidebar.resize": "拖曳調整側邊欄寬度，按兩下恢復預設",
   "project.icon": "專案圖示",
   "project.iconAuto": "自動探索",

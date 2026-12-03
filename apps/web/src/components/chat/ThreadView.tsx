@@ -12,6 +12,7 @@ import {
   GitBranchIcon,
   GitForkIcon,
   LockIcon,
+  MessagesSquareIcon,
   MoreHorizontalIcon,
   PencilIcon,
   PinIcon,
@@ -59,6 +60,7 @@ export function ThreadView({ threadId }: { threadId: string }) {
   const summary = useStore((s) => s.threads[threadId] ?? s.open[threadId]?.summary);
   const [failure, setFailure] = useState<unknown>(null);
   const [attempt, setAttempt] = useState(0);
+  const [nativeView, setNativeView] = useState(false);
   const [group, setGroup] = useState<HandoffGroup | null>(null);
   const [groupError, setGroupError] = useState("");
   const [choice,setChoice]=useState<string|null>(null);
@@ -107,7 +109,15 @@ export function ThreadView({ threadId }: { threadId: string }) {
   return (
     <div className="flex min-h-0 min-w-0 flex-1">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {summary ? <ThreadHeader thread={activeThread ?? thread} threadId={threadId} activeId={activeId} /> : <BareHeader />}
+        {summary ? <ThreadHeader thread={activeThread ?? thread} threadId={threadId} activeId={activeId}
+          timelineToggle={group && group.members.length > 1 ? {
+            native: nativeView,
+            toggle: () => {
+              const findThread = useStore.getState().find?.threadId;
+              if (findThread && group.members.includes(findThread)) actions.closeFind();
+              setNativeView((native) => !native);
+            },
+          } : undefined} /> : <BareHeader />}
         {failure && !thread ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 px-(--workspace-gutter) text-sm text-muted-foreground">
             {needsAuth(failure) && agent ? (
@@ -124,7 +134,7 @@ export function ThreadView({ threadId }: { threadId: string }) {
           </div>
         ) : (
           <>
-            <LogicalTimeline key={threadId} threadId={threadId} group={group ?? { anchor: threadId, active: threadId, members: [threadId], markers: [] }} isPrimary />
+            <LogicalTimeline key={threadId} threadId={threadId} group={group ?? { anchor: threadId, active: threadId, members: [threadId], markers: [] }} nativeView={nativeView} isPrimary />
             <div className="shrink-0 px-(--workspace-gutter) pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
               {thread ? (
                 <>
@@ -345,7 +355,12 @@ function OpenMenu({ cwd }: { cwd: string }) {
   );
 }
 
-function ThreadHeader({ thread, threadId, activeId }: { thread: OpenThread | undefined; threadId: string; activeId: string }) {
+function ThreadHeader({ thread, threadId, activeId, timelineToggle }: {
+  thread: OpenThread | undefined;
+  threadId: string;
+  activeId: string;
+  timelineToggle?: { native: boolean; toggle: () => void };
+}) {
   const t = useT();
   const summary = useStore((s) => s.threads[threadId] ?? s.open[threadId]?.summary)!;
   const active=useStore(s=>s.threads[activeId]??s.open[activeId]?.summary)??summary;
@@ -496,6 +511,12 @@ function ThreadHeader({ thread, threadId, activeId }: { thread: OpenThread | und
               <MenuItem disabled={!idle} onClick={() => void actions.forkThread(activeId)}>
                 <GitForkIcon />
                 {t("thread.fork")}
+              </MenuItem>
+            ) : null}
+            {timelineToggle ? (
+              <MenuItem onClick={timelineToggle.toggle}>
+                <MessagesSquareIcon />
+                {t(timelineToggle.native ? "handoff.viewCombined" : "handoff.viewNative")}
               </MenuItem>
             ) : null}
             <MenuItem onClick={actions.openRawDrawer}>

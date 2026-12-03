@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef } from "react";
 import type { HandoffGroup } from "~/api/protocol";
 import type { ItemOf } from "~/api/types";
 import { useT } from "~/i18n";
@@ -23,10 +23,9 @@ function rowId({ thread, item }: LogicalRow) {
 
 /** Keep native controls attached to the active session; the logical transcript is a view,
  * never a new synthetic history. All source items remain inspectable in native view. */
-export function LogicalTimeline({ threadId, group, isPrimary }: { threadId: string; group: HandoffGroup; isPrimary?: boolean }) {
+export function LogicalTimeline({ threadId, group, nativeView, isPrimary }: { threadId: string; group: HandoffGroup; nativeView: boolean; isPrimary?: boolean }) {
   const t = useT();
   const members = group.members;
-  const [combined, setCombined] = useState(true);
   const agents = useStore((s) => s.agents);
   const open = useStore((s) => s.open);
   const summaries = useStore((s) => s.threads);
@@ -64,7 +63,7 @@ export function LogicalTimeline({ threadId, group, isPrimary }: { threadId: stri
     summary.live || summary.status === "running" || summary.status === "awaiting_input"
       ? -1 : items.findLast((item) => item.type === "turn_end")?.ordinal ?? -1,
   ])), [sessions]);
-  const showCombined = combined && members.length > 1 && !findThread;
+  const showCombined = !nativeView && members.length > 1 && !findThread;
   useLayoutEffect(() => {
     const el = scroller.current;
     const inner = content.current;
@@ -202,14 +201,6 @@ export function LogicalTimeline({ threadId, group, isPrimary }: { threadId: stri
   };
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-wrap items-center gap-1.5 px-3 py-1.5 text-xs">
-        <Button size="xs" variant={showCombined ? "outline" : "ghost-muted"} onClick={() => {
-          if (findThread) actions.closeFind();
-          setCombined(true);
-        }}>All harnesses</Button>
-        <Button size="xs" variant={showCombined ? "ghost-muted" : "outline"} onClick={() => setCombined(false)}>Native session</Button>
-        <span className="text-muted-foreground">{members.length} linked · active {name(group.active)}</span>
-      </div>
       {!showCombined ? <Timeline threadId={findThread ?? group.active} dockRequests isPrimary={isPrimary} /> : (
         <OverlayScrollArea ref={scroller} data-logical-timeline
           className="overscroll-contain px-(--workspace-gutter) outline-none"
@@ -266,7 +257,7 @@ export function LogicalTimeline({ threadId, group, isPrimary }: { threadId: stri
                         <span className="min-w-0 flex-1 truncate">{summaries[thread.id]?.title ?? thread.title}</span>
                       </div>
                     ) : null}
-                    {projected?.folded ? <div className="flex items-center gap-2 text-xs text-muted-foreground"><span className="h-px flex-1 bg-border" />Context handoff · {name(thread.id)}<span className="h-px flex-1 bg-border" /></div> : null}
+                    {projected?.folded ? <div className="flex items-center gap-2 text-xs text-muted-foreground"><span className="h-px flex-1 bg-border" />Context handoff 路 {name(thread.id)}<span className="h-px flex-1 bg-border" /></div> : null}
                     {item.type === "user_message" && projected ? (
                       <UserMessage
                         item={projected.item}
