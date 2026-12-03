@@ -1,11 +1,15 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { HandoffGroup } from "~/api/protocol";
+import type { ItemOf } from "~/api/types";
+import { useT } from "~/i18n";
 import { actions, useStore } from "~/state/store";
+import { toast } from "~/state/toast";
 
 import { AgentIcon } from "../AgentIcon";
 import { Button } from "../ui/button";
 import { OverlayScrollArea } from "../ui/OverlayScrollArea";
-import { AgentMessage, CompactionProgressRow, NoticeRow, UserMessage } from "./Items";
+import { AgentMessage, AnswerFooter, CompactionProgressRow, NoticeRow, UserMessage } from "./Items";
+import { buildBranchContext } from "./handoff";
 import { foldedPreambleIds, Timeline, TimelineActivity } from "./Timeline";
 import { ThreadCwdContext, UnobservedCallsContext } from "./threadContext";
 import { foldHandoff, isTimelineActivity, logicalRows, type LogicalRow } from "./logicalRows";
@@ -20,6 +24,7 @@ function rowId({ thread, item }: LogicalRow) {
 /** Keep native controls attached to the active session; the logical transcript is a view,
  * never a new synthetic history. All source items remain inspectable in native view. */
 export function LogicalTimeline({ threadId, group, isPrimary }: { threadId: string; group: HandoffGroup; isPrimary?: boolean }) {
+  const t = useT();
   const members = group.members;
   const [combined, setCombined] = useState(true);
   const agents = useStore((s) => s.agents);
@@ -99,6 +104,102 @@ export function LogicalTimeline({ threadId, group, isPrimary }: { threadId: stri
     );
   }
   const name = (id: string) => agents.find((agent) => id.startsWith(agent.id + ":"))?.name ?? id.split(":")[0];
+  const groupBusy = sessions.some((session) =>
+    session.compacting || session.summary.status === "running" || session.summary.status === "awaiting_input",
+  );
+  const groupHasMore = sessions.some((session) => session.hasMore);
+  const canNativeForkAtTurn = (targetThreadId: string) => {
+    const target = summaries[targetThreadId] ?? open[targetThreadId]?.summary;
+    if (!target?.resumable) return false;
+    return !!agents.find((agent) => agent.id === target.agentId)?.capabilities.fork.atTurn;
+  };
+  const editLogicalMessage = (row: LogicalRow, content: ItemOf<"user_message">["content"]) => {
+    if (groupBusy) return;
+    const rowIndex = rows.indexOf(row);
+    const priorRows = rowIndex > 0 ? rows.slice(0, rowIndex) : [];
+    const hasPriorConversation = priorRows.some((entry) => entry.item.type === "user_message" || entry.item.type === "agent_message");
+    if (!groupHasMore && !hasPriorConversation) {
+      const { restoredImages } = actions.startBranchDraft({
+        projectPath: row.thread.cwd,
+        agentId: row.thread.agentId,
+        branch: null,
+        draftContent: content,
+      });
+      if (!restoredImages) toast.info(t("history.imagesNotRestored"));
+      return;
+    }
+    const priorThreadIds = new Set(priorRows.map((entry) => entry.thread.id));
+    if (priorThreadIds.size === 1 && priorThreadIds.has(row.thread.id) && canNativeForkAtTurn(row.thread.id)) {
+      const nativeItems = open[row.thread.id]?.items ?? [];
+      const priorNative = nativeItems.filter((entry) => entry.ordinal < row.item.ordinal);
+      const prevTurnEnd = priorNative.findLast((entry) => entry.type === "turn_end" && !!entry.turnId);
+      const hasUserAfterPrev = prevTurnEnd
+        ? priorNative.some((entry) => entry.ordinal > prevTurnEnd.ordinal && entry.type === "user_message")
+        : true;
+      if (prevTurnEnd?.turnId && !hasUserAfterPrev) {
+        void actions.forkAndEdit(row.thread.id, prevTurnEnd.turnId, content).then((result) => {
+          if (result.ok && !result.restoredImages) toast.info(t("history.imagesNotRestored"));
+        });
+        return;
+      }
+    }
+    const built = buildBranchContext(
+      row.thread,
+      priorRows.map((entry) =>
+        entry.item.type === "user_message" ? foldHandoff(entry.item, members, group.markers).item : entry.item,
+      ),
+    );
+    const { restoredImages } = actions.startBranchDraft({
+      projectPath: row.thread.cwd,
+      agentId: row.thread.agentId,
+      branch: built.context
+        ? {
+            sourceThreadId: row.thread.id,
+            sourceTitle: summaries[row.thread.id]?.title ?? row.thread.title,
+            sourceAgentId: row.thread.agentId,
+            mode: "edit",
+            ...built,
+          }
+        : null,
+      draftContent: content,
+    });
+    if (!restoredImages) toast.info(t("history.imagesNotRestored"));
+  };
+  const forkLogicalReply = (row: LogicalRow) => {
+    if (groupBusy) return;
+    const rowIndex = rows.indexOf(row);
+    const throughRows = rowIndex >= 0 ? rows.slice(0, rowIndex + 1) : rows;
+    const throughThreadIds = new Set(throughRows.map((entry) => entry.thread.id));
+    if (throughThreadIds.size === 1 && throughThreadIds.has(row.thread.id) && canNativeForkAtTurn(row.thread.id)) {
+      const nativeItems = open[row.thread.id]?.items ?? [];
+      const turnId = row.item.turnId ?? nativeItems.find((entry) =>
+        entry.ordinal >= row.item.ordinal && entry.type === "turn_end" && !!entry.turnId,
+      )?.turnId;
+      if (turnId) {
+        void actions.forkThread(row.thread.id, turnId);
+        return;
+      }
+    }
+    const built = buildBranchContext(
+      row.thread,
+      throughRows.map((entry) =>
+        entry.item.type === "user_message" ? foldHandoff(entry.item, members, group.markers).item : entry.item,
+      ),
+    );
+    actions.startBranchDraft({
+      projectPath: row.thread.cwd,
+      agentId: row.thread.agentId,
+      branch: built.context
+        ? {
+            sourceThreadId: row.thread.id,
+            sourceTitle: summaries[row.thread.id]?.title ?? row.thread.title,
+            sourceAgentId: row.thread.agentId,
+            mode: "fork",
+            ...built,
+          }
+        : null,
+    });
+  };
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-wrap items-center gap-1.5 px-3 py-1.5 text-xs">
@@ -166,9 +267,23 @@ export function LogicalTimeline({ threadId, group, isPrimary }: { threadId: stri
                       </div>
                     ) : null}
                     {projected?.folded ? <div className="flex items-center gap-2 text-xs text-muted-foreground"><span className="h-px flex-1 bg-border" />Context handoff · {name(thread.id)}<span className="h-px flex-1 bg-border" /></div> : null}
-                    {item.type === "user_message" && projected ? <UserMessage item={projected.item} /> :
-                      item.type === "agent_message" && !threadPreambles.has(item.id) ? <AgentMessage item={item} /> :
-                      item.type === "notice" ? <NoticeRow item={item} /> :
+                    {item.type === "user_message" && projected ? (
+                      <UserMessage
+                        item={projected.item}
+                        onEdit={!groupBusy ? () => editLogicalMessage(first, projected.item.content) : undefined}
+                      />
+                    ) : item.type === "agent_message" && !threadPreambles.has(item.id) ? (
+                      <>
+                        <AgentMessage item={item} />
+                        {!item.streaming && item.text.trim() ? (
+                          <AnswerFooter
+                            answerText={item.text}
+                            onFork={!groupBusy ? () => forkLogicalReply(first) : undefined}
+                            forkLabel={t("item.forkFromHere")}
+                          />
+                        ) : null}
+                      </>
+                    ) : item.type === "notice" ? <NoticeRow item={item} /> :
                       <UnobservedCallsContext value={unobservedBefore.get(thread.id) ?? -1}>
                         <TimelineActivity items={block.map((row) => row.item)} threadId={thread.id} running={running} preambles={threadPreambles} />
                       </UnobservedCallsContext>}

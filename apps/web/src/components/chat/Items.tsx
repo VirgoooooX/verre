@@ -622,12 +622,29 @@ function CopyAnswerButton({ answerText }: { answerText: string }) {
   );
 }
 
-/** Copy for an answer whose native history recorded no turn end. */
-export const AnswerFooter = memo(function AnswerFooter({ answerText }: { answerText: string }) {
+/** Copy (and optional branch) footer for an answer whose native history recorded no turn end, or in merged views. */
+export const AnswerFooter = memo(function AnswerFooter({
+  answerText,
+  onFork,
+  forkLabel,
+}: {
+  answerText: string;
+  onFork?: () => void;
+  forkLabel?: string;
+}) {
+  const t = useT();
+  const forkText = forkLabel ?? t("item.forkFromHere");
   return (
     <div className="group/turn-footer flex items-center gap-2 px-0.5 pt-0.5 text-[11px] text-muted-foreground/75">
       <div className="flex items-center gap-0.5 opacity-60 transition-opacity hover:opacity-100 focus-within:opacity-100 group-hover/turn-footer:opacity-100 pointer-coarse:opacity-100">
         <CopyAnswerButton answerText={answerText} />
+        {onFork ? (
+          <Tip label={forkText}>
+            <Button size="icon-xs" variant="ghost-muted" aria-label={forkText} onClick={onFork}>
+              <GitForkIcon className="size-3.5" />
+            </Button>
+          </Tip>
+        ) : null}
       </div>
     </div>
   );

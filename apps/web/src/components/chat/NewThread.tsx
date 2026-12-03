@@ -1,4 +1,4 @@
-import { ChevronDownIcon, FolderGit2Icon, SlidersHorizontalIcon } from "lucide-react";
+import { ChevronDownIcon, FolderGit2Icon, GitForkIcon, SlidersHorizontalIcon, XIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { client } from "~/api/client";
 import type { AgentInfo, ConfigOption, SlashCommand, WorktreeInfo, WorktreesResult } from "~/api/types";
@@ -17,6 +17,7 @@ import { isQuickChatPath, isScratchOrTempPath } from "../sidebar/Sidebar";
 import { Menu, MenuGroupLabel, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "../ui/overlay";
 import { useHeaderChromeClass, useWindowDragProps } from "../WindowChrome";
 import { Composer } from "./Composer";
+import { prependBranchContext } from "./handoff";
 import { ProjectPicker, projectActivityAt } from "./ProjectPicker";
 import { composerControlClass } from "./OptionPicker";
 
@@ -33,6 +34,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
   const projects = useStore((s) => s.projects);
   const home = useStore((s) => s.app?.homeDir);
   const dataDir = useStore((s) => s.app?.dataDir);
+  const pendingBranch = useStore((s) => s.pendingBranch);
   const [agentId, setAgentId] = useState<string | null>(routeAgent ?? getPrefs().lastAgent ?? null);
   const isEnabled = (id: string) => settings?.agents[id]?.enabled !== false;
   const enabledInstalled = agents.filter((a) => isEnabled(a.id) && a.installed);
@@ -240,6 +242,26 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
           )}
         </div>
         {needsSignIn && agent ? <SignInCard key={agent.id} agent={agent} /> : null}
+        {pendingBranch ? (
+          <div className="mx-auto mb-3 flex w-full max-w-(--chat-content-max-width) items-center gap-2 rounded-xl border border-border bg-muted/40 px-3.5 py-2 text-xs text-muted-foreground">
+            <GitForkIcon className="size-3.5 shrink-0 text-foreground/70" />
+            <span className="min-w-0 flex-1 truncate">
+              {t(
+                pendingBranch.mode === "edit" ? "branch.pendingEdit" : "branch.pendingFork",
+                { title: pendingBranch.sourceTitle },
+              )}
+              {pendingBranch.omittedCount > 0 ? ` · ${t("branch.omitted", { n: pendingBranch.omittedCount })}` : ""}
+            </span>
+            <button
+              type="button"
+              onClick={() => actions.clearPendingBranch()}
+              aria-label={t("branch.clear")}
+              className="rounded p-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            >
+              <XIcon className="size-3.5" />
+            </button>
+          </div>
+        ) : null}
         <Composer
           draftKey="new"
           agentName={agentName}
@@ -260,7 +282,8 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
               if (option?.currentValue === value) changed[id] = value;
             }
             savePrefs({ lastAgent: agent.id, ...(realProjectCwd ? { lastProject: realProjectCwd } : {}) });
-            await actions.start(agent.id, effectiveCwd ?? "", content, changed);
+            const payload = pendingBranch ? prependBranchContext(pendingBranch.context, content) : content;
+            await actions.start(agent.id, effectiveCwd ?? "", payload, changed);
           }}
           imageInput={agent?.capabilities.imageInput ?? false}
           agent={agent}

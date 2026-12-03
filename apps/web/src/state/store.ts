@@ -122,6 +122,16 @@ export interface SideQuestion {
   error: string | null;
 }
 
+export interface PendingBranch {
+  sourceThreadId: string;
+  sourceTitle: string;
+  sourceAgentId: string;
+  mode: "fork" | "edit";
+  context: string;
+  itemCount: number;
+  omittedCount: number;
+}
+
 interface State {
   connection: ConnectionStatus;
   /** A release request the server refused because the thread still has background processes. */
@@ -145,6 +155,7 @@ interface State {
   mobileSidebarOpen: boolean;
   drafts: Record<string, Draft>;
   unconfirmedDrafts: Record<string, boolean>;
+  pendingBranch: PendingBranch | null;
   sideQuestions: Record<string, SideQuestion[]>;
   authLost: boolean;
   /** Cursor of the newest-first list; null when everything is loaded. */
@@ -224,6 +235,7 @@ export const useStore = create<State>(() => ({
   mobileSidebarOpen: new URLSearchParams(location.search).get("sidebar") === "1",
   drafts: {},
   unconfirmedDrafts: {},
+  pendingBranch: null,
   sideQuestions: {},
   authLost: false,
   threadsCursor: null,
@@ -1221,6 +1233,36 @@ export const actions = {
     }
   },
 
+  async forkAndEdit(threadId: string, beforeTurnId: string, content: ContentBlock[]) {
+    try {
+      const result = await client().request("threads.fork", { threadId, turnId: beforeTurnId });
+      set({ threads: { ...get().threads, [result.thread.id]: result.thread } });
+      const restoredImages = actions.restoreDraft(result.thread.id, content);
+      actions.navigate({ view: "thread", threadId: result.thread.id });
+      return { ok: true as const, threadId: result.thread.id, restoredImages };
+    } catch (error) {
+      toast.error(errorMessage(error));
+      return { ok: false as const, threadId: null, restoredImages: true };
+    }
+  },
+
+  startBranchDraft(opts: {
+    projectPath: string | null;
+    agentId: string;
+    branch: PendingBranch | null;
+    draftContent?: ContentBlock[];
+  }) {
+    actions.updateDraft("new", () => emptyDraft);
+    const restoredImages = opts.draftContent ? actions.restoreDraft("new", opts.draftContent) : true;
+    set({ pendingBranch: opts.branch && opts.branch.context ? opts.branch : null });
+    actions.navigate({ view: "new", projectPath: opts.projectPath, agentId: opts.agentId });
+    return { restoredImages };
+  },
+
+  clearPendingBranch() {
+    if (get().pendingBranch) set({ pendingBranch: null });
+  },
+
   async cancelQueued(threadId: string, queueId: string) {
     await client()
       .request("threads.cancelQueued", { threadId, queueId })
@@ -1232,6 +1274,7 @@ export const actions = {
     const { thread } = await submitDraft("new", target, (receipt) =>
       client().request("threads.start", { agentId, cwd, content, options, ...receipt }),
     );
+    if (get().pendingBranch) set({ pendingBranch: null });
     mergeSummaries([thread]);
     await actions.openThread(thread.id, true);
     actions.navigate({ view: "thread", threadId: thread.id });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildHandoffDraft } from "../src/components/chat/handoff.ts";
+import { buildBranchContext, buildHandoffDraft, prependBranchContext } from "../src/components/chat/handoff.ts";
 
 const source = { id: "codex:one", agentId: "codex", title: "Task", cwd: "L:/work" };
 const target = { id: "pi:two", agentId: "pi", title: "Task", cwd: "L:/work" };
@@ -109,4 +109,20 @@ test("server-owned transfer marker is folded without changing user input", () =>
   assert.equal(view.folded,1);
   assert.equal(view.item.content[0].text,"/skill actual request");
   assert.equal(foldHandoff(item,[source.id,target.id],[]).item.content[0].text,wire);
+});
+
+test("buildBranchContext builds sliced handoff context and returns empty for empty slice", () => {
+  assert.equal(buildBranchContext(source, []).context, "");
+  const branch = buildBranchContext(source, first);
+  assert.equal(branch.itemCount, 2);
+  assert.equal(branch.omittedCount, 0);
+  assert.match(branch.context, /\[verre-handoff:v1\]/);
+  assert.match(branch.context, /887766/);
+  assert.match(branch.context, /Confirmed\./);
+  const combined = prependBranchContext(branch.context, [{ type: "text", text: "New direction" }]);
+  assert.equal(combined.length, 1);
+  assert.match(combined[0].text, /887766[\s\S]*New direction$/);
+  const imageOnly = prependBranchContext(branch.context, [{ type: "image", mimeType: "image/png", data: "abc" }]);
+  assert.equal(imageOnly.length, 2);
+  assert.equal(imageOnly[0].type, "text");
 });
