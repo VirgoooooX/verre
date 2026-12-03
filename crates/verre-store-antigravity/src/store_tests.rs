@@ -600,7 +600,7 @@ fn desktop_native_step_envelope_keeps_user_and_planner_content() {
         .set_modified(UNIX_EPOCH + std::time::Duration::from_millis((T0 + 50_000) as u64))
         .unwrap();
     let store = Store::open(&tmp.0);
-    let list = store.list_with_native_activity().unwrap();
+    let list = store.list_with_native_activity().unwrap().records;
     assert_eq!(list[0].0.updated_at, T0 + 2400);
     assert_eq!(list[0].1, Some(T0 + 2400));
     assert!(super::mtime_ms(&path).unwrap() > list[0].0.updated_at);
@@ -974,6 +974,34 @@ fn empty_cli_preparation_is_not_a_user_conversation_and_can_become_one() {
     let record = store.list().unwrap().remove(0);
     assert!(!record.internal);
     assert_eq!(record.title, "real user message");
+}
+
+#[test]
+fn unreadable_empty_cli_preparation_is_skipped_not_emitted_as_untitled() {
+    let tmp = TempDir::new("unreadable-empty-preparation");
+    let root = tmp.0.join("antigravity-cli");
+    fs::create_dir_all(root.join("conversations")).unwrap();
+    let path = root.join("conversations/aaaa-1.db");
+    drop(create_conversation(&path, None, &[]));
+    // An orphaned -wal without -shm makes open_readonly return SQLITE_BUSY, matching a transient
+    // lock race while Antigravity is running.
+    let wal = root.join("conversations/aaaa-1.db-wal");
+    fs::write(&wal, b"busy").unwrap();
+
+    let store = Store::open(&root);
+    let listing = store.list_with_native_activity().unwrap();
+    assert!(listing.records.is_empty());
+    assert!(listing.skipped_ids.contains("aaaa-1"));
+
+    fs::remove_file(&wal).unwrap();
+    let listing = store.list_with_native_activity().unwrap();
+    assert!(listing.skipped_ids.is_empty());
+    assert_eq!(listing.records.len(), 1);
+    assert!(listing.records[0].0.internal);
+    assert_eq!(
+        listing.records[0].0.origin.as_deref(),
+        Some("antigravity empty preparation")
+    );
 }
 
 #[test]

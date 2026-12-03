@@ -497,6 +497,12 @@ fn shorten(s: &str, max: usize) -> String {
     }
 }
 
+#[derive(Debug, Default)]
+pub struct NativeListing {
+    pub records: Vec<(SessionRecord, Option<i64>)>,
+    pub skipped_ids: HashSet<String>,
+}
+
 impl Store {
     /// Never creates anything; a missing root simply lists nothing.
     pub fn open(root: impl Into<PathBuf>) -> Store {
@@ -573,11 +579,16 @@ impl Store {
     /// All conversations whose file lives in this store, newest first. The summaries database
     /// also lists conversations of the sibling store; those are left to that store.
     pub fn list(&self) -> Result<Vec<SessionRecord>> {
-        self.list_with_native_activity()
-            .map(|entries| entries.into_iter().map(|(record, _)| record).collect())
+        self.list_with_native_activity().map(|listing| {
+            listing
+                .records
+                .into_iter()
+                .map(|(record, _)| record)
+                .collect()
+        })
     }
 
-    pub fn list_with_native_activity(&self) -> Result<Vec<(SessionRecord, Option<i64>)>> {
+    pub fn list_with_native_activity(&self) -> Result<NativeListing> {
         let summaries =
             read_summaries(&self.root.join("conversation_summaries.db")).map_err(read_error)?;
         let modes = match self.kind {
@@ -586,10 +597,13 @@ impl Store {
         };
         let dir = match fs::read_dir(self.root.join("conversations")) {
             Ok(d) => d,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(NativeListing::default());
+            }
             Err(e) => return Err(internal(e)),
         };
         let mut seen = HashSet::new();
+        let mut skipped_ids = HashSet::new();
         let mut out = Vec::new();
         for entry in dir.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -617,13 +631,28 @@ impl Store {
             let file_time = mtime_ms(&path).max(wal_time);
             let summary_time = summary.and_then(|s| s.updated_at);
             let needs_activity = summary_time.is_none() || file_time > summary_time;
+            let empty = Summary::default();
+            let s = summary.unwrap_or(&empty);
+            let candidate_empty_draft = self.kind == StoreKind::Cli
+                && s.parent.is_none()
+                && s.role.is_none()
+                && s.preview.trim().is_empty()
+                && (s.title.trim().is_empty() || s.title == "Untitled conversation");
             let facts = if needs_facts || needs_activity {
-                read_file_facts(&path, needs_activity).unwrap_or_default()
+                match read_file_facts(&path, needs_activity) {
+                    Ok(facts) => facts,
+                    Err(_) if candidate_empty_draft => {
+                        // Do not misclassify an unreadable candidate empty preparation as a real
+                        // untitled conversation; leave its previous index state intact until the
+                        // next successful read.
+                        skipped_ids.insert(id.to_owned());
+                        continue;
+                    }
+                    Err(_) => FileFacts::default(),
+                }
             } else {
                 FileFacts::default()
             };
-            let empty = Summary::default();
-            let s = summary.unwrap_or(&empty);
 
             let preview = Some(s.preview.trim())
                 .filter(|p| !p.is_empty())
@@ -652,12 +681,7 @@ impl Store {
                         .to_string_lossy()
                         .into_owned()
                 });
-            let empty_draft = self.kind == StoreKind::Cli
-                && facts.empty_steps
-                && s.parent.is_none()
-                && s.role.is_none()
-                && preview.is_none()
-                && (s.title.trim().is_empty() || s.title == "Untitled conversation");
+            let empty_draft = candidate_empty_draft && facts.empty_steps && preview.is_none();
             let origin = match mode {
                 Some(CliMode::Print) => format!("{base} print"),
                 Some(CliMode::Acp) => format!("{base} acp"),
@@ -691,7 +715,10 @@ impl Store {
                 .cmp(&left.updated_at)
                 .then_with(|| left.native_id.cmp(&right.native_id))
         });
-        Ok(out)
+        Ok(NativeListing {
+            records: out,
+            skipped_ids,
+        })
     }
 
     /// The full transcript of one conversation, oldest first. Steps are decoded one row at a

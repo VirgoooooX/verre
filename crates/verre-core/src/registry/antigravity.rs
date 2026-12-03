@@ -10,7 +10,7 @@ use verre_agent_api::{
     StartRequest, Transcript,
 };
 use verre_proto::{rpc::AuthenticateResult, AgentInfo, ThreadSource};
-use verre_store_antigravity::Store;
+use verre_store_antigravity::{NativeListing, Store};
 
 use crate::{bad_request, internal};
 
@@ -65,47 +65,75 @@ impl Antigravity {
         if let Ok(Some(records)) = &acp {
             self.acp_records.lock().unwrap().clone_from(records);
         }
-        let mut sessions: BTreeMap<_, _> = self
-            .acp_records
-            .lock()
-            .unwrap()
-            .iter()
-            .cloned()
-            .map(|record| (record.native_id.clone(), record))
-            .collect();
-        let mut disk_error = None;
-        for result in disk.await.map_err(internal)? {
-            match result {
-                Ok(records) => {
-                    for (mut record, native_activity) in records {
-                        if let Some(acp) = sessions.get(&record.native_id) {
-                            merge_acp_record(&mut record, native_activity, acp);
-                        }
-                        sessions.insert(record.native_id.clone(), record);
-                    }
-                }
-                Err(error) => disk_error = Some(error),
+        let acp_records = self.acp_records.lock().unwrap().clone();
+        let [desktop_disk, cli_disk] = disk.await.map_err(internal)?;
+        let (sessions, disk_error, disk_incomplete) =
+            combine_listings(acp_records, desktop_disk, cli_disk);
+        let incomplete =
+            disk_error.is_some() || disk_incomplete || (use_acp && !matches!(&acp, Ok(Some(_))));
+        if sessions.is_empty() {
+            if let Some(error) = disk_error {
+                return Err(error);
             }
+            acp?;
         }
-        let incomplete = disk_error.is_some() || (use_acp && !matches!(&acp, Ok(Some(_))));
-        if let Err(error) = acp {
-            if sessions.is_empty() {
-                return Err(disk_error.unwrap_or(error));
-            }
-        }
-        let mut sessions: Vec<_> = sessions.into_values().collect();
-        sessions.sort_by(|left, right| {
-            right
-                .updated_at
-                .cmp(&left.updated_at)
-                .then_with(|| left.native_id.cmp(&right.native_id))
-        });
         Ok(SessionPage {
             sessions,
             next_cursor: None,
             incomplete,
         })
     }
+}
+
+fn combine_listings(
+    acp_records: Vec<SessionRecord>,
+    desktop_disk: Result<NativeListing>,
+    cli_disk: Result<NativeListing>,
+) -> (
+    Vec<SessionRecord>,
+    Option<verre_agent_api::AgentError>,
+    bool,
+) {
+    let acp_by_id: BTreeMap<_, _> = acp_records
+        .into_iter()
+        .map(|record| (record.native_id.clone(), record))
+        .collect();
+    let mut sessions = BTreeMap::new();
+    let mut skipped_ids = HashSet::new();
+    let mut disk_error = None;
+    let cli_ok = cli_disk.is_ok();
+    for result in [desktop_disk, cli_disk] {
+        match result {
+            Ok(listing) => {
+                skipped_ids.extend(listing.skipped_ids);
+                for (mut record, native_activity) in listing.records {
+                    if let Some(acp) = acp_by_id.get(&record.native_id) {
+                        merge_acp_record(&mut record, native_activity, acp);
+                    }
+                    sessions.insert(record.native_id.clone(), record);
+                }
+            }
+            Err(error) => disk_error = Some(error),
+        }
+    }
+    // Only surface unmatched ACP records when the CLI disk store was read cleanly; otherwise
+    // transient SQLite busy errors leak unverified empty preparation drafts into the sidebar.
+    if cli_ok {
+        for (id, record) in acp_by_id {
+            if !skipped_ids.contains(&id) {
+                sessions.entry(id).or_insert(record);
+            }
+        }
+    }
+    let disk_incomplete = !skipped_ids.is_empty();
+    let mut sessions: Vec<_> = sessions.into_values().collect();
+    sessions.sort_by(|left, right| {
+        right
+            .updated_at
+            .cmp(&left.updated_at)
+            .then_with(|| left.native_id.cmp(&right.native_id))
+    });
+    (sessions, disk_error, disk_incomplete)
 }
 
 fn merge_acp_record(record: &mut SessionRecord, native_activity: Option<i64>, acp: &SessionRecord) {
@@ -281,5 +309,65 @@ mod tests {
             merge_acp_record(&mut disk, None, &acp);
             assert_eq!(disk.updated_at, 2);
         }
+    }
+
+    fn sample_record(id: &str, title: &str, source: ThreadSource) -> SessionRecord {
+        SessionRecord {
+            native_id: id.into(),
+            title: title.into(),
+            preview: None,
+            cwd: None,
+            created_at: None,
+            updated_at: 10,
+            source,
+            origin: None,
+            model: None,
+            resumable: true,
+            parent_native_id: None,
+            internal: false,
+        }
+    }
+
+    #[test]
+    fn cli_disk_busy_does_not_leak_unverified_acp_records() {
+        let acp_records = vec![
+            sample_record("empty-prep", "Untitled conversation", ThreadSource::Unknown),
+            sample_record("cli-real", "Real CLI", ThreadSource::Unknown),
+        ];
+        let desktop_record = sample_record("desktop-1", "Desktop thread", ThreadSource::Desktop);
+        let desktop_disk = Ok(NativeListing {
+            records: vec![(desktop_record, Some(10))],
+            skipped_ids: HashSet::new(),
+        });
+        let cli_disk = Err(verre_agent_api::AgentError::new(
+            verre_proto::rpc::ErrorCode::Busy,
+            "antigravity store: busy",
+        ));
+
+        let (sessions, disk_error, disk_incomplete) =
+            combine_listings(acp_records, desktop_disk, cli_disk);
+        assert!(disk_error.is_some());
+        assert!(!disk_incomplete);
+        let ids: Vec<_> = sessions.iter().map(|r| r.native_id.as_str()).collect();
+        assert_eq!(ids, vec!["desktop-1"]);
+    }
+
+    #[test]
+    fn skipped_cli_ids_are_not_leaked_from_acp_records() {
+        let acp_records = vec![
+            sample_record("empty-prep", "Untitled conversation", ThreadSource::Unknown),
+            sample_record("acp-only", "ACP only", ThreadSource::Unknown),
+        ];
+        let cli_disk = Ok(NativeListing {
+            records: Vec::new(),
+            skipped_ids: HashSet::from(["empty-prep".into()]),
+        });
+
+        let (sessions, disk_error, disk_incomplete) =
+            combine_listings(acp_records, Ok(NativeListing::default()), cli_disk);
+        assert!(disk_error.is_none());
+        assert!(disk_incomplete);
+        let ids: Vec<_> = sessions.iter().map(|r| r.native_id.as_str()).collect();
+        assert_eq!(ids, vec!["acp-only"]);
     }
 }
