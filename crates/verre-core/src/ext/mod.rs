@@ -1,3 +1,4 @@
+pub(crate) mod agent_updates;
 pub(crate) mod handoff;
 #[cfg(feature = "pi")]
 pub(crate) mod pi;

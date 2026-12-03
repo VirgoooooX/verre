@@ -542,7 +542,7 @@ pub(crate) async fn turn(core: &Arc<Core>, params: TurnParams, key: String) -> R
                     }
                 }
             }
-        } else if switching {
+        } else if switching && id == &g.active {
             let mut time = summary.created_at.unwrap_or(0);
             for item in &items {
                 time = time.max(item.ts.unwrap_or(time));
@@ -1114,6 +1114,83 @@ mod roundtrip_tests {
         assert_eq!(b.starts.load(Ordering::SeqCst), 1);
         assert_eq!(groups(&core).len(), 1);
         idle(&core, &beta, 2).await;
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn switching_collects_context_only_from_active_session() {
+        let temp = tempfile::tempdir().unwrap();
+        let cwd = temp.path().join("project");
+        std::fs::create_dir(&cwd).unwrap();
+        let home =
+            crate::home::Home::open(temp.path().join("verre"), temp.path().to_owned()).unwrap();
+        let a = Arc::new(Native::default());
+        let b = Arc::new(Native::default());
+        let c = Arc::new(Native::default());
+        let registry = crate::registry::Registry::new([
+            Arc::new(TestAgent {
+                id: "alpha",
+                native: a.clone(),
+            }) as Arc<dyn Agent>,
+            Arc::new(TestAgent {
+                id: "beta",
+                native: b.clone(),
+            }) as Arc<dyn Agent>,
+            Arc::new(TestAgent {
+                id: "gamma",
+                native: c.clone(),
+            }) as Arc<dyn Agent>,
+        ])
+        .unwrap();
+        let core = Core::new(home, registry);
+        let (start, _) = core
+            .start(ThreadStartParams {
+                agent_id: "alpha".into(),
+                cwd: cwd.to_string_lossy().into(),
+                content: text("alpha-secret-token-111"),
+                options: BTreeMap::new(),
+                client_message_id: None,
+                recover_only: None,
+            })
+            .await
+            .unwrap();
+        let anchor = start.id;
+        idle(&core, &anchor, 1).await;
+        let first = turn(
+            &core,
+            TurnParams {
+                thread_id: anchor.clone(),
+                agent_id: "beta".into(),
+                content: text("beta-work-222"),
+                options: BTreeMap::new(),
+                client_message_id: None,
+                recover_only: Some(false),
+            },
+            "ab".into(),
+        )
+        .await
+        .unwrap();
+        idle(&core, &first.thread.id, 1).await;
+        let second = turn(
+            &core,
+            TurnParams {
+                thread_id: anchor.clone(),
+                agent_id: "gamma".into(),
+                content: text("gamma-next-333"),
+                options: BTreeMap::new(),
+                client_message_id: None,
+                recover_only: Some(false),
+            },
+            "bc".into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(second.group.active, second.thread.id);
+        let gamma_prompt = prompt(&c, 0);
+        assert!(gamma_prompt.contains("beta-work-222"));
+        assert!(!gamma_prompt.contains("alpha-secret-token-111"));
+        assert!(gamma_prompt.ends_with("gamma-next-333"));
+        idle(&core, &second.thread.id, 1).await;
         core.shutdown().await;
     }
 }

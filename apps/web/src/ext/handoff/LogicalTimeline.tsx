@@ -1,15 +1,15 @@
-import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { HandoffGroup } from "~/api/protocol";
-import type { ItemOf } from "~/api/types";
+import type { Item, ItemOf } from "~/api/types";
 import { useT } from "~/i18n";
 import { actions, useStore } from "~/state/store";
-import { toast } from "~/state/toast";
 
 import { AgentIcon } from "~/components/AgentIcon";
 import { Button } from "~/components/ui/button";
 import { OverlayScrollArea } from "~/ext/ui/OverlayScrollArea";
 import { AgentMessage, AnswerFooter, CompactionProgressRow, NoticeRow, UserMessage } from "~/components/chat/Items";
-import { buildBranchContext } from "./handoff";
+import { planEditFromMessage, planForkFromItem } from "./branchDecision";
+import { BranchHandoffDialog, executeImmediateBranchPlan, type ConfirmHandoffPlan } from "./BranchHandoffDialog";
 import { foldedPreambleIds, Timeline, TimelineActivity } from "~/components/chat/Timeline";
 import { ThreadCwdContext, UnobservedCallsContext } from "~/components/chat/threadContext";
 import { foldHandoff, isTimelineActivity, logicalRows, type LogicalRow } from "./logicalRows";
@@ -33,6 +33,7 @@ export function LogicalTimeline({ threadId, group, nativeView, isPrimary }: { th
     const target = s.find?.threadId;
     return isPrimary && target && members.includes(target) ? target : null;
   });
+  const [confirmBranch, setConfirmBranch] = useState<ConfirmHandoffPlan | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const following = useRef(true);
@@ -114,98 +115,53 @@ export function LogicalTimeline({ threadId, group, nativeView, isPrimary }: { th
   const groupBusy = sessions.some((session) =>
     session.compacting || session.summary.status === "running" || session.summary.status === "awaiting_input",
   );
-  const groupHasMore = sessions.some((session) => session.hasMore);
-  const canNativeForkAtTurn = (targetThreadId: string) => {
-    const target = summaries[targetThreadId] ?? open[targetThreadId]?.summary;
-    if (!target?.resumable) return false;
-    return !!agents.find((agent) => agent.id === target.agentId)?.capabilities.fork.atTurn;
+  const normalizeItem = (entry: Item) =>
+    entry.type === "user_message" ? foldHandoff(entry, members, group.markers).item : entry;
+  const resolveTarget = (row: LogicalRow) => {
+    const thread = summaries[row.thread.id] ?? open[row.thread.id]?.summary ?? row.thread;
+    const nativeSession = open[row.thread.id];
+    const nativeItems = nativeSession?.items ?? [];
+    const capabilities = agents.find((agent) => agent.id === thread.agentId)?.capabilities.fork;
+    return { thread, nativeItems, hasMore: !!nativeSession?.hasMore, capabilities };
   };
   const editLogicalMessage = (row: LogicalRow, content: ItemOf<"user_message">["content"]) => {
-    if (groupBusy) return;
-    const rowIndex = rows.indexOf(row);
-    const priorRows = rowIndex > 0 ? rows.slice(0, rowIndex) : [];
-    const hasPriorConversation = priorRows.some((entry) => entry.item.type === "user_message" || entry.item.type === "agent_message");
-    if (!groupHasMore && !hasPriorConversation) {
-      const { restoredImages } = actions.startBranchDraft({
-        projectPath: row.thread.cwd,
-        agentId: row.thread.agentId,
-        branch: null,
-        draftContent: content,
-      });
-      if (!restoredImages) toast.info(t("history.imagesNotRestored"));
+    if (groupBusy || row.item.type !== "user_message") return;
+    const { thread, nativeItems, hasMore, capabilities } = resolveTarget(row);
+    const plan = planEditFromMessage({
+      thread,
+      nativeItems,
+      hasMore,
+      capabilities,
+      item: row.item,
+      draftContent: content,
+      normalizeItem,
+    });
+    if (plan.kind === "confirm_handoff") {
+      setConfirmBranch(plan);
       return;
     }
-    const priorThreadIds = new Set(priorRows.map((entry) => entry.thread.id));
-    if (priorThreadIds.size === 1 && priorThreadIds.has(row.thread.id) && canNativeForkAtTurn(row.thread.id)) {
-      const nativeItems = open[row.thread.id]?.items ?? [];
-      const priorNative = nativeItems.filter((entry) => entry.ordinal < row.item.ordinal);
-      const prevTurnEnd = priorNative.findLast((entry) => entry.type === "turn_end" && !!entry.turnId);
-      const hasUserAfterPrev = prevTurnEnd
-        ? priorNative.some((entry) => entry.ordinal > prevTurnEnd.ordinal && entry.type === "user_message")
-        : true;
-      if (prevTurnEnd?.turnId && !hasUserAfterPrev) {
-        void actions.forkAndEdit(row.thread.id, prevTurnEnd.turnId, content).then((result) => {
-          if (result.ok && !result.restoredImages) toast.info(t("history.imagesNotRestored"));
-        });
-        return;
-      }
-    }
-    const built = buildBranchContext(
-      row.thread,
-      priorRows.map((entry) =>
-        entry.item.type === "user_message" ? foldHandoff(entry.item, members, group.markers).item : entry.item,
-      ),
-    );
-    const { restoredImages } = actions.startBranchDraft({
-      projectPath: row.thread.cwd,
-      agentId: row.thread.agentId,
-      branch: built.context
-        ? {
-            sourceThreadId: row.thread.id,
-            sourceTitle: summaries[row.thread.id]?.title ?? row.thread.title,
-            sourceAgentId: row.thread.agentId,
-            mode: "edit",
-            ...built,
-          }
-        : null,
-      draftContent: content,
-    });
-    if (!restoredImages) toast.info(t("history.imagesNotRestored"));
+    executeImmediateBranchPlan(plan, t("history.imagesNotRestored"));
   };
   const forkLogicalReply = (row: LogicalRow) => {
     if (groupBusy) return;
-    const rowIndex = rows.indexOf(row);
-    const throughRows = rowIndex >= 0 ? rows.slice(0, rowIndex + 1) : rows;
-    const throughThreadIds = new Set(throughRows.map((entry) => entry.thread.id));
-    if (throughThreadIds.size === 1 && throughThreadIds.has(row.thread.id) && canNativeForkAtTurn(row.thread.id)) {
-      const nativeItems = open[row.thread.id]?.items ?? [];
-      const turnId = row.item.turnId ?? nativeItems.find((entry) =>
-        entry.ordinal >= row.item.ordinal && entry.type === "turn_end" && !!entry.turnId,
-      )?.turnId;
-      if (turnId) {
-        void actions.forkThread(row.thread.id, turnId);
-        return;
-      }
-    }
-    const built = buildBranchContext(
-      row.thread,
-      throughRows.map((entry) =>
-        entry.item.type === "user_message" ? foldHandoff(entry.item, members, group.markers).item : entry.item,
-      ),
-    );
-    actions.startBranchDraft({
-      projectPath: row.thread.cwd,
-      agentId: row.thread.agentId,
-      branch: built.context
-        ? {
-            sourceThreadId: row.thread.id,
-            sourceTitle: summaries[row.thread.id]?.title ?? row.thread.title,
-            sourceAgentId: row.thread.agentId,
-            mode: "fork",
-            ...built,
-          }
-        : null,
+    const { thread, nativeItems, capabilities } = resolveTarget(row);
+    const lastNativeReplyOrdinal = nativeItems.findLast(
+      (entry) => entry.type === "agent_message" && !entry.streaming,
+    )?.ordinal;
+    const isLastTurn = lastNativeReplyOrdinal !== undefined && row.item.ordinal >= lastNativeReplyOrdinal;
+    const plan = planForkFromItem({
+      thread,
+      nativeItems,
+      capabilities,
+      item: row.item,
+      isLastTurn,
+      normalizeItem,
     });
+    if (plan.kind === "confirm_handoff") {
+      setConfirmBranch(plan);
+      return;
+    }
+    executeImmediateBranchPlan(plan, t("history.imagesNotRestored"));
   };
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -304,6 +260,9 @@ export function LogicalTimeline({ threadId, group, nativeView, isPrimary }: { th
           </div>
         </OverlayScrollArea>
       )}
+      {confirmBranch ? (
+        <BranchHandoffDialog plan={confirmBranch} onClose={() => setConfirmBranch(null)} />
+      ) : null}
     </div>
   );
 }

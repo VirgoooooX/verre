@@ -630,6 +630,48 @@ export class MockTransport implements Transport {
       return { message: null, url: null, code: null };
     },
     "agents.codexUsageLimits": () => this.agents.find(a=>a.id==="codex")?.rateLimits??[],
+    "agents.checkUpdates": () => Object.fromEntries(
+      this.agents.filter((a) => a.installed).map((a) => [
+        a.id,
+        {
+          agentId: a.id,
+          currentVersion: a.version,
+          latestVersion: a.version,
+          installSource: "unknown" as const,
+          desktopApp: null,
+          state: "up_to_date" as const,
+          canAutoUpdate: false,
+          updateCommandLabel: null,
+          error: null,
+          checkedAt: Date.now(),
+        },
+      ]),
+    ),
+    "agents.update": ({ agentId }) => {
+      const agent = this.agents.find((a) => a.id === agentId);
+      if (!agent) throw new RpcFailure("not_found", "Unknown agent");
+      return {
+        agentId,
+        updated: false,
+        previousVersion: agent.version,
+        newVersion: agent.version,
+        message: "Mock transport does not execute CLI updates.",
+        requiresManualUpdate: true,
+        agents: this.agents,
+        updateInfo: {
+          agentId,
+          currentVersion: agent.version,
+          latestVersion: agent.version,
+          installSource: "unknown" as const,
+          desktopApp: null,
+          state: "manual_only" as const,
+          canAutoUpdate: false,
+          updateCommandLabel: null,
+          error: null,
+          checkedAt: Date.now(),
+        },
+      };
+    },
     "threads.compact": ({ threadId }) => {
       const thread = this.thread(threadId);
       this.compacting.add(threadId);

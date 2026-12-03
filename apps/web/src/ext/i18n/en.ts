@@ -41,6 +41,20 @@ export const en = {
   "settings.agentDefaultsInherit": "Use agent defaults",
   "settings.agentDefaultsNative": "Follow native agent",
   "settings.agentDefaultsReset": "Reset defaults",
+  "handoff.nativeForkUnavailableTitle": "Cannot natively branch from here",
+  "handoff.nativeForkUnavailableBody": "This agent cannot natively branch at the selected position. You can start a new conversation carrying the current session's context up to this point.",
+  "handoff.nativeForkFallbackConfirm": "New conversation with context",
+  "settings.agentSourceStandalone": "Standalone CLI",
+  "settings.agentSourceDesktop": "Desktop built-in",
+  "settings.agentUpdateChecking": "Checking…",
+  "settings.agentUpToDate": "Up to date",
+  "settings.agentUpdateAvailable": "Update {version}",
+  "settings.agentUpdateAction": "Update",
+  "settings.agentUpdating": "Updating…",
+  "settings.agentUpdateCheckFailed": "Check failed",
+  "settings.agentUpdateDesktopHint": "Check for updates in {app}",
+  "settings.agentUpdateLatest": "Latest {version}",
+  "settings.agentUpdateManualHint": "New version {version} available · source unrecognized, please update manually",
 } as const;
 
 export type ExtMessageKey = keyof typeof en;

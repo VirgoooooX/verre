@@ -21,6 +21,8 @@ pub(crate) async fn dispatch(
 ) -> Option<Result<ExtReply>> {
     match method {
         "agents.codexUsageLimits" => Some(codex_usage_limits(core).await),
+        "agents.checkUpdates" => Some(agents_check_updates(core, params).await),
+        "agents.update" => Some(agents_update(core, remote, params).await),
         "threads.compact" => Some(threads_compact(core, params).await),
         "threads.codexCommand" => Some(threads_codex_command(core, params).await),
         "projects.icon" | "projects.images" => {
@@ -39,6 +41,37 @@ async fn codex_usage_limits(core: &Arc<Core>) -> Result<ExtReply> {
     let registry = core.registry();
     let agent = registry.get("codex")?;
     reply(agent.codex_usage_limits().await?)
+}
+
+async fn agents_check_updates(core: &Arc<Core>, params: Value) -> Result<ExtReply> {
+    #[derive(serde::Deserialize, Default)]
+    #[serde(rename_all = "camelCase")]
+    struct Params {
+        #[serde(default)]
+        force: bool,
+    }
+    let params: Params = if params.is_null() {
+        Params::default()
+    } else {
+        parse(params)?
+    };
+    reply(super::agent_updates::check_updates(core, params.force).await?)
+}
+
+async fn agents_update(core: &Arc<Core>, remote: bool, params: Value) -> Result<ExtReply> {
+    if remote {
+        return Err(AgentError::new(
+            ErrorCode::Unauthorized,
+            "Agent updates can only be run from the local host",
+        ));
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Params {
+        agent_id: String,
+    }
+    let params: Params = parse(params)?;
+    reply(super::agent_updates::update_agent(core, &params.agent_id).await?)
 }
 
 async fn threads_compact(core: &Arc<Core>, params: Value) -> Result<ExtReply> {

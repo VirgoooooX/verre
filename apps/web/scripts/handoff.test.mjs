@@ -126,3 +126,104 @@ test("buildBranchContext builds sliced handoff context and returns empty for emp
   assert.equal(imageOnly.length, 2);
   assert.equal(imageOnly[0].type, "text");
 });
+
+import { planEditFromMessage, planForkFromItem } from "../src/ext/handoff/branchDecision.ts";
+
+test("branch decision uses native fork for Codex even when session was handed off from another agent", () => {
+  const codexThread = { ...source, resumable: true };
+  const nativeItems = [
+    user("c1", 1, "[[verre-context-v2:m1]]\nprior antigravity\n[[/verre-context-v2:m1]]\nFirst codex turn"),
+    assistant("c2", 2, "First reply"),
+    { id: "t1", ordinal: 3, type: "turn_end", turnId: "turn-1" },
+    user("c3", 4, "Second codex turn"),
+    assistant("c4", 5, "Second reply"),
+    { id: "t2", ordinal: 6, type: "turn_end", turnId: "turn-2" },
+  ];
+  const forkPlan = planForkFromItem({
+    thread: codexThread,
+    nativeItems,
+    capabilities: { whole: true, atTurn: true },
+    item: nativeItems[1],
+    isLastTurn: false,
+  });
+  assert.deepEqual(forkPlan, { kind: "native_fork", threadId: codexThread.id, turnId: "turn-1" });
+
+  const editPlan = planEditFromMessage({
+    thread: codexThread,
+    nativeItems,
+    hasMore: false,
+    capabilities: { whole: true, atTurn: true },
+    item: nativeItems[3],
+  });
+  assert.equal(editPlan.kind, "native_fork_edit");
+  assert.equal(editPlan.beforeTurnId, "turn-1");
+});
+
+test("whole-only agent (Antigravity 1.5.23) forks natively on last turn and asks confirmation mid-turn", () => {
+  const agyThread = { id: "antigravity:s1", agentId: "antigravity", title: "Task", cwd: "L:/work", resumable: true };
+  const nativeItems = [
+    user("a1", 1, "First"),
+    assistant("a2", 2, "Reply 1"),
+    { id: "t1", ordinal: 3, type: "turn_end", turnId: null },
+    user("a3", 4, "Second"),
+    assistant("a4", 5, "Reply 2"),
+    { id: "t2", ordinal: 6, type: "turn_end", turnId: null },
+  ];
+  const lastPlan = planForkFromItem({
+    thread: agyThread,
+    nativeItems,
+    capabilities: { whole: true, atTurn: false },
+    item: nativeItems[4],
+    isLastTurn: true,
+  });
+  assert.deepEqual(lastPlan, { kind: "native_fork", threadId: agyThread.id });
+
+  const midPlan = planForkFromItem({
+    thread: agyThread,
+    nativeItems,
+    capabilities: { whole: true, atTurn: false },
+    item: nativeItems[1],
+    isLastTurn: false,
+  });
+  assert.equal(midPlan.kind, "confirm_handoff");
+  assert.equal(midPlan.canForkWhole, true);
+  assert.deepEqual(midPlan.slice.map((i) => i.id), ["a1", "a2"]);
+});
+
+test("agent without native fork (DSH ACP) requires confirmation and scopes slice to current native items", () => {
+  const dshThread = { id: "deepseek:d1", agentId: "deepseek", title: "Task", cwd: "L:/work", resumable: true };
+  const nativeItems = [
+    user("d1", 1, "Hello"),
+    assistant("d2", 2, "World"),
+    user("d3", 3, "Follow up"),
+  ];
+  const forkPlan = planForkFromItem({
+    thread: dshThread,
+    nativeItems,
+    capabilities: { whole: false, atTurn: false },
+    item: nativeItems[1],
+    isLastTurn: true,
+  });
+  assert.equal(forkPlan.kind, "confirm_handoff");
+  assert.equal(forkPlan.canForkWhole, false);
+  assert.deepEqual(forkPlan.slice.map((i) => i.id), ["d1", "d2"]);
+
+  const editFirst = planEditFromMessage({
+    thread: dshThread,
+    nativeItems,
+    hasMore: false,
+    capabilities: { whole: false, atTurn: false },
+    item: nativeItems[0],
+  });
+  assert.equal(editFirst.kind, "fresh_draft");
+
+  const editSecond = planEditFromMessage({
+    thread: dshThread,
+    nativeItems,
+    hasMore: false,
+    capabilities: { whole: false, atTurn: false },
+    item: nativeItems[2],
+  });
+  assert.equal(editSecond.kind, "confirm_handoff");
+  assert.deepEqual(editSecond.slice.map((i) => i.id), ["d1", "d2"]);
+});

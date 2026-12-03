@@ -235,6 +235,17 @@ function AgentsSection() {
   const installedAgents = listed.filter(isPrimaryAgent);
   const uninstalledAgents = listed.filter((agent) => !isPrimaryAgent(agent));
   const expandedMore = showMoreAgents || installedAgents.length === 0;
+  const agentUpdates = useStore((s) => s.agentUpdates);
+  const checkingUpdates = useStore((s) => s.checkingAgentUpdates);
+  const updatingAgents = useStore((s) => s.updatingAgents);
+  const didInitialCheck = useRef(false);
+
+  useEffect(() => {
+    if (didInitialCheck.current || installedAgents.length === 0) return;
+    didInitialCheck.current = true;
+    void actions.checkAgentUpdates(false);
+  }, [installedAgents.length]);
+
   return (
     <section>
       <SectionTitle
@@ -261,7 +272,17 @@ function AgentsSection() {
       <AgentDefaultsSection agents={installedAgents.filter((agent) => agent.installed && settings?.agents[agent.id]?.enabled !== false)} settings={settings} update={update} readOnly={remoteClient} />
       <div className="flex flex-col gap-3">
         {installedAgents.map((agent) => (
-          <AgentCard key={agent.id} agent={agent} settings={settings?.agents[agent.id]} custom={isCustom(agent.id)} onSave={update} readOnly={remoteClient} />
+          <AgentCard
+            key={agent.id}
+            agent={agent}
+            settings={settings?.agents[agent.id]}
+            custom={isCustom(agent.id)}
+            updateInfo={agentUpdates[agent.id]}
+            checkingUpdate={checkingUpdates}
+            updating={!!updatingAgents[agent.id]}
+            onSave={update}
+            readOnly={remoteClient}
+          />
         ))}
       </div>
       {uninstalledAgents.length > 0 ? (
@@ -433,12 +454,18 @@ function AgentCard({
   agent,
   settings,
   custom,
+  updateInfo,
+  checkingUpdate,
+  updating,
   onSave,
   readOnly,
 }: {
   agent: AgentInfo;
   settings: AgentSettings | undefined;
   custom: boolean;
+  updateInfo?: import("~/api/protocol").AgentUpdateInfo;
+  checkingUpdate?: boolean;
+  updating?: boolean;
   onSave: (patch: unknown) => Promise<Settings | null>;
   readOnly: boolean;
 }) {
@@ -493,10 +520,62 @@ function AgentCard({
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm font-medium">{agent.name}</span>
             {agent.version ? <span className="text-xs tabular-nums text-muted-foreground" title={agent.version}>{shortVersion(agent.version)}</span> : null}
+            {agent.installed && updateInfo?.installSource && updateInfo.installSource !== "unknown" ? (
+              <Badge variant="outline">
+                {updateInfo.installSource === "npm"
+                  ? "npm"
+                  : updateInfo.installSource === "self_managed"
+                    ? t("settings.agentSourceStandalone")
+                    : t("settings.agentSourceDesktop")}
+              </Badge>
+            ) : null}
             {custom ? <Badge variant="outline">{t("settings.customAgent")}</Badge> : null}
             {!current.enabled ? <Badge variant="secondary">{t("settings.disabled")}</Badge> : null}
             {agent.installed ? authBadge : <Badge variant="error">{t("settings.notInstalled")}</Badge>}
+            {agent.installed && checkingUpdate && !updateInfo ? (
+              <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+                <Spinner className="size-3" />
+                {t("settings.agentUpdateChecking")}
+              </span>
+            ) : null}
+            {agent.installed && updateInfo?.state === "up_to_date" ? (
+              <span className="text-xs text-muted-foreground">{t("settings.agentUpToDate")}</span>
+            ) : null}
+            {agent.installed && updateInfo?.state === "update_available" && updateInfo.latestVersion ? (
+              <>
+                <Badge variant="info">{t("settings.agentUpdateAvailable", { version: updateInfo.latestVersion })}</Badge>
+                {updateInfo.canAutoUpdate && !readOnly ? (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={updating}
+                    onClick={() => void actions.updateAgent(agent.id)}
+                  >
+                    {updating ? <Spinner className="size-3" /> : null}
+                    {t(updating ? "settings.agentUpdating" : "settings.agentUpdateAction")}
+                  </Button>
+                ) : null}
+              </>
+            ) : null}
+            {agent.installed && updateInfo?.state === "check_failed" ? (
+              <span className="text-xs text-muted-foreground" title={updateInfo.error ?? undefined}>
+                {t("settings.agentUpdateCheckFailed")}
+              </span>
+            ) : null}
           </div>
+          {agent.installed && updateInfo?.state === "desktop_managed" ? (
+            <div className="mt-0.5 text-xs text-muted-foreground">
+              {t("settings.agentUpdateDesktopHint", { app: updateInfo.desktopApp ?? agent.name })}
+              {updateInfo.latestVersion && updateInfo.currentVersion && updateInfo.latestVersion !== updateInfo.currentVersion
+                ? ` · ${t("settings.agentUpdateLatest", { version: updateInfo.latestVersion })}`
+                : ""}
+            </div>
+          ) : null}
+          {agent.installed && updateInfo?.state === "manual_only" && updateInfo.latestVersion ? (
+            <div className="mt-0.5 text-xs text-muted-foreground">
+              {t("settings.agentUpdateManualHint", { version: updateInfo.latestVersion })}
+            </div>
+          ) : null}
           {provider ? (
             <div className="mt-0.5 truncate text-xs text-muted-foreground">
               {t("settings.routing", { provider })}

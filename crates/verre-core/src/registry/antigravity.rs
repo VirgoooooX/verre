@@ -256,6 +256,16 @@ impl Agent for Antigravity {
         self.acp.attach(native_id, cwd, sink).await
     }
 
+    async fn fork(
+        &self,
+        native_id: &str,
+        cwd: Option<&Path>,
+        turn_id: Option<&str>,
+        sink: EventSink,
+    ) -> Result<Arc<dyn Session>> {
+        self.acp.fork(native_id, cwd, turn_id, sink).await
+    }
+
     async fn shutdown(&self) {
         self.acp.shutdown().await;
     }

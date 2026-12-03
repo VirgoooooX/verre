@@ -72,6 +72,30 @@ import type { WorktreesResult } from "./bindings/WorktreesResult";
 
 export const PROTOCOL_VERSION = 1;
 export type HandoffGroup = { anchor: string; members: string[]; active: string; markers: string[] };
+export type AgentInstallSource = "npm" | "self_managed" | "desktop_bundled" | "unknown";
+export type AgentUpdateState = "up_to_date" | "update_available" | "desktop_managed" | "manual_only" | "check_failed" | "unsupported";
+export type AgentUpdateInfo = {
+  agentId: string;
+  currentVersion: string | null;
+  latestVersion: string | null;
+  installSource: AgentInstallSource;
+  desktopApp: string | null;
+  state: AgentUpdateState;
+  canAutoUpdate: boolean;
+  updateCommandLabel: string | null;
+  error: string | null;
+  checkedAt: number;
+};
+export type AgentUpdateResult = {
+  agentId: string;
+  updated: boolean;
+  previousVersion: string | null;
+  newVersion: string | null;
+  message: string;
+  requiresManualUpdate: boolean;
+  agents: AgentsResult["agents"];
+  updateInfo: AgentUpdateInfo;
+};
 
 export interface Methods {
   "app.hello": [HelloParams, AppInfo];
@@ -85,6 +109,8 @@ export interface Methods {
   "agents.authenticate": [AuthenticateParams, AuthenticateResult];
   "agents.options": [AgentOptionsParams, AgentOptionsResult];
   "agents.codexUsageLimits": [Empty, import("./bindings/RateLimit").RateLimit[]];
+  "agents.checkUpdates": [{ force?: boolean }, Record<string, AgentUpdateInfo>];
+  "agents.update": [{ agentId: string }, AgentUpdateResult];
   "threads.compact": [{ threadId: string; instructions?: string }, Empty];
   "threads.codexCommand": [{threadId:string;command:"goal"|"feedback";argument:string;confirmed?:boolean}, {goal?:{objective:string;status:string;tokensUsed:number;tokenBudget?:number|null}|null;feedbackId?:string}];
   "projects.list": [Empty, ProjectsResult];

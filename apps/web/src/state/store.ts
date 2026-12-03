@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { authApi, client } from "~/api/client";
-import { type ConnectionStatus, type HandoffGroup, RpcFailure } from "~/api/protocol";
+import { type AgentUpdateInfo, type ConnectionStatus, type HandoffGroup, RpcFailure } from "~/api/protocol";
 import { getSession, pairedDraftStorageKey } from "~/api/session";
 import type {
   AgentInfo,
@@ -141,6 +141,9 @@ interface State {
   app: AppInfo | null;
   agents: AgentInfo[];
   agentsLoading: boolean;
+  agentUpdates: Record<string, AgentUpdateInfo>;
+  checkingAgentUpdates: boolean;
+  updatingAgents: Record<string, boolean>;
   projects: Project[];
   settings: Settings | null;
   threads: Record<string, ThreadSummary>;
@@ -221,6 +224,9 @@ export const useStore = create<State>(() => ({
   app: null,
   agents: [],
   agentsLoading: true,
+  agentUpdates: {},
+  checkingAgentUpdates: false,
+  updatingAgents: {},
   projects: [],
   settings: null,
   threads: {},
@@ -1527,8 +1533,47 @@ export const actions = {
     }
   },
 
-  refreshAgents() {
-    return fetchAgents(true);
+  async refreshAgents() {
+    await fetchAgents(true);
+    await actions.checkAgentUpdates(true);
+  },
+
+  async checkAgentUpdates(force = false) {
+    set({ checkingAgentUpdates: true });
+    try {
+      const updates = await client().request("agents.checkUpdates", { force });
+      set({ agentUpdates: updates });
+      return updates;
+    } catch {
+      return get().agentUpdates;
+    } finally {
+      set({ checkingAgentUpdates: false });
+    }
+  },
+
+  async updateAgent(agentId: string) {
+    if (get().updatingAgents[agentId]) return null;
+    set({ updatingAgents: { ...get().updatingAgents, [agentId]: true } });
+    try {
+      const result = await client().request("agents.update", { agentId });
+      set({
+        agents: result.agents,
+        agentUpdates: { ...get().agentUpdates, [agentId]: result.updateInfo },
+      });
+      if (result.updated) {
+        toast.info(result.message);
+      } else {
+        toast.error(result.message);
+      }
+      return result;
+    } catch (error) {
+      toast.error(errorMessage(error));
+      return null;
+    } finally {
+      const next = { ...get().updatingAgents };
+      delete next[agentId];
+      set({ updatingAgents: next });
+    }
   },
 
   async archiveProjectThreads(path: string) {
