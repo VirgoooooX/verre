@@ -6,7 +6,6 @@ mod updater;
 
 use std::error::Error;
 use std::ffi::OsStr;
-#[cfg(not(target_os = "macos"))]
 use std::path::PathBuf;
 #[cfg(target_os = "windows")]
 use std::sync::atomic::AtomicBool;
@@ -30,6 +29,7 @@ use tokio::sync::broadcast::error::RecvError;
 use verre_core::{Core, WindowTheme};
 
 use crate::core::{CoreHandle, ShutdownHandle};
+use crate::ext::window_size;
 
 const MAIN_WINDOW: &str = "main";
 
@@ -176,6 +176,7 @@ pub fn run() -> Result<()> {
                 }
             }
         }
+        RunEvent::Exit => window_size::save(app),
         _ => {}
     });
     Ok(())
@@ -248,7 +249,7 @@ fn core_window(
         .as_mut()
         .map(|theme| theme.borrow_and_update().clone())
         .unwrap_or_default();
-    let builder = window_builder(app, WebviewUrl::External(url), tag)
+    let builder = window_size::restore(app, window_builder(app, WebviewUrl::External(url), tag))
         .visible(!autostart::launched_at_login())
         .theme(native_theme(initial_theme.theme.as_deref()));
     let builder = if let Some(background) = window_background(&initial_theme) {
@@ -299,6 +300,7 @@ fn core_window(
             }
         })
         .build()?;
+    window_size::track(&window);
     watch_window_close(&window, handle.embedded_core.clone());
     #[cfg(target_os = "windows")]
     {
@@ -431,8 +433,8 @@ fn window_builder<'app>(
 ) -> WebviewWindowBuilder<'app, Wry, AppHandle> {
     let builder = WebviewWindowBuilder::new(app, MAIN_WINDOW, url)
         .title(instance_title("Verre", tag))
-        .inner_size(1280.0, 820.0)
-        .min_inner_size(900.0, 600.0)
+        .inner_size(window_size::DEFAULT_WIDTH, window_size::DEFAULT_HEIGHT)
+        .min_inner_size(window_size::MIN_WIDTH, window_size::MIN_HEIGHT)
         .center();
     #[cfg(target_os = "macos")]
     {
@@ -451,9 +453,8 @@ fn window_builder<'app>(
     }
 }
 
-#[cfg(not(target_os = "macos"))]
 fn verre_home(app: &AppHandle) -> Option<PathBuf> {
-    if let Ok(dir) = std::env::var("VERRE_HOME") {
+    if let Some(dir) = std::env::var_os("VERRE_HOME") {
         if !dir.is_empty() {
             return Some(PathBuf::from(dir));
         }
@@ -571,10 +572,7 @@ fn explicit_desktop_lang(pref: Option<&str>) -> Option<&'static str> {
 }
 
 fn saved_desktop_lang(app: &AppHandle) -> Option<String> {
-    let root = std::env::var_os("VERRE_HOME")
-        .filter(|dir| !dir.is_empty())
-        .map(std::path::PathBuf::from)
-        .or_else(|| app.path().home_dir().ok().map(|home| home.join(".verre")))?;
+    let root = verre_home(app)?;
     let bytes = std::fs::read(root.join("state.json")).ok()?;
     let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     value

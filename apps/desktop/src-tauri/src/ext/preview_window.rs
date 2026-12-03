@@ -5,6 +5,17 @@ use tauri::{PhysicalPosition, PhysicalSize, State, WebviewWindow};
 #[derive(Default)]
 pub(crate) struct Expansion(Mutex<Option<(u32, u32)>>);
 
+impl Expansion {
+    pub(crate) fn normal_width(&self, width: u32) -> Option<u32> {
+        // The window can emit a resize synchronously while the drawer command holds this lock.
+        let saved = self.0.try_lock().ok()?;
+        Some(match *saved {
+            Some((original, expanded)) if width == expanded => original,
+            _ => width,
+        })
+    }
+}
+
 #[tauri::command]
 pub(crate) fn set_preview_window_width(
     window: WebviewWindow,
