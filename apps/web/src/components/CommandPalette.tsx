@@ -5,6 +5,8 @@ import { client } from "~/api/client";
 import type { SearchHit, ThreadSummary } from "~/api/types";
 import { ensureLocale, loadedTranslations, useT } from "~/i18n";
 import { relativeTime, samePath } from "~/lib/format";
+import { canonicalBadgeThreadId } from "~/lib/notifications";
+import { logicalItemId } from "~/ext/handoff/logicalRows";
 import { cn, isMac } from "~/lib/utils";
 import { setTheme, setThemeId, usePrefs } from "~/state/prefs";
 import { BUILT_IN_THEMES, type BuiltInTheme, type CustomTheme, resolveTheme } from "~/styles/themes";
@@ -149,9 +151,11 @@ export function CommandPalette() {
 
   const openThread = (thread: ThreadSummary, itemId?: string) => {
     close();
-    actions.navigate({ view: "thread", threadId: thread.id });
+    const groups = useStore.getState().handoffGroups;
+    const anchor = canonicalBadgeThreadId(thread.id, groups);
+    actions.navigate({ view: "thread", threadId: anchor });
     const term = itemId ? findTerm(hitsQueryRef.current) : "";
-    if (itemId && term) actions.openFind(thread.id, term, itemId);
+    if (itemId && term) actions.openFind(anchor, term, (groups[anchor]?.members.length ?? 0) > 1 ? logicalItemId(thread.id, itemId) : itemId);
   };
 
   const sections = useMemo(() => {

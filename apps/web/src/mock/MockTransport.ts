@@ -11,6 +11,8 @@ import type {
   VoiceModelInfo,
   VoiceStatus,
 } from "~/api/types";
+import { foldHandoff, logicalRows } from "~/ext/handoff/logicalRows";
+import { buildBranchContext } from "~/ext/handoff/handoff";
 import {
   type AuthApi,
   type ConnectionStatus,
@@ -774,6 +776,26 @@ export class MockTransport implements Transport {
       const older = this.thread(params.threadId).items.filter((item) => item.ordinal < params.before);
       const items = older.slice(-(params.limit ?? 200));
       return { items, hasMore: older.length > items.length };
+    },
+    "handoff.find": ({ threadId, query }) => {
+      const needle = query.toLowerCase();
+      const members = this.handoffGroups.find((group) => group.includes(threadId)) ?? [threadId];
+      const matches = needle.trim() ? logicalRows(members.map((id) => this.thread(id))).flatMap(({ thread, item, orderTime }) => {
+        if (item.type !== "user_message" && item.type !== "agent_message") return [];
+        const shown = item.type === "user_message" ? foldHandoff(item, members).item : item;
+        const count = textOf(shown).toLowerCase().split(needle).length - 1;
+        return count > 0 ? [{ threadId: thread.id, itemId: item.id, ordinal: item.ordinal, orderTime, count }] : [];
+      }) : [];
+      return { matches };
+    },
+    "handoff.branchContext": ({ threadId, sourceThreadId, itemId, includeItem }) => {
+      const members = this.handoffGroups.find((group) => group.includes(threadId)) ?? [threadId];
+      const rows = logicalRows(members.map((id) => this.thread(id)));
+      const index = rows.findIndex(({ thread, item }) => thread.id === sourceThreadId && item.id === itemId);
+      if (index < 0) throw new RpcFailure("not_found", "The selected message is no longer available");
+      const items = rows.slice(0, index + Number(includeItem)).map(({ item }) =>
+        item.type === "user_message" ? foldHandoff(item, members).item : item);
+      return buildBranchContext(this.thread(sourceThreadId).summary, items);
     },
     "threads.find": (params) => {
       const query = params.query.toLowerCase();

@@ -51,6 +51,7 @@ import { prepare } from "./OptionPicker";
 import { sourceLabel } from "./sourceLabel";
 import { isPendingRequest } from "./Timeline";
 import { LogicalTimeline } from "~/ext/handoff/LogicalTimeline";
+import { logicalItemId } from "~/ext/handoff/logicalRows";
 
 let expandChildrenOnLoad = new URLSearchParams(location.search).get("expand") === "children";
 
@@ -73,7 +74,11 @@ export function ThreadView({ threadId }: { threadId: string }) {
     client().request("handoff.group", { threadId }).then((value) => {
       if (cancelled) return;
       if (value.anchor !== threadId) {
+        const find = useStore.getState().find;
         actions.navigate({ view: "thread", threadId: value.anchor });
+        if (find?.threadId === threadId) {
+          actions.openFind(value.anchor, find.query, find.target ? logicalItemId(threadId, find.target) : null);
+        }
         return;
       }
       setGroup(value); setGroupError("");

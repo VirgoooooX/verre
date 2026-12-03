@@ -30,10 +30,21 @@ pub(crate) async fn dispatch(
         }
         "handoff.groups" => Some(reply(super::handoff::groups(core))),
         "handoff.group" => Some(handoff_group(core, params).await),
+        "handoff.find" => Some(handoff_find(core, params).await),
+        "handoff.branchContext" => Some(handoff_branch_context(core, params).await),
         "handoff.turn" => Some(handoff_turn(core, remote, device_key, params).await),
         "handoff.link" => Some(handoff_link(core, params).await),
         _ => None,
     }
+}
+
+async fn handoff_find(core: &Arc<Core>, params: Value) -> Result<ExtReply> {
+    let params: verre_proto::rpc::ThreadFindParams = parse(params)?;
+    reply(super::handoff::find(core, &params.thread_id, &params.query).await?)
+}
+
+async fn handoff_branch_context(core: &Arc<Core>, params: Value) -> Result<ExtReply> {
+    reply(super::handoff::branch_context(core, parse(params)?).await?)
 }
 
 async fn codex_usage_limits(core: &Arc<Core>) -> Result<ExtReply> {

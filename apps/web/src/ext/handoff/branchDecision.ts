@@ -43,11 +43,10 @@ export function planForkFromItem(opts: {
   const canWhole = !!thread.resumable && !!capabilities?.whole;
 
   if (canAtTurn) {
-    const turnId =
-      item.turnId ??
-      nativeItems.find(
-        (entry) => entry.ordinal >= item.ordinal && entry.type === "turn_end" && !!entry.turnId,
-      )?.turnId;
+    const boundary = item.type === "agent_message" && !item.turnId
+      ? nativeItems.find((entry) => entry.ordinal > item.ordinal && (entry.type === "turn_end" || entry.type === "user_message"))
+      : undefined;
+    const turnId = item.turnId ?? (boundary?.type === "turn_end" ? boundary.turnId : null);
     if (turnId) {
       return { kind: "native_fork", threadId: thread.id, turnId };
     }
@@ -76,6 +75,7 @@ export function planEditFromMessage(opts: {
   item: ItemOf<"user_message">;
   draftContent?: ItemOf<"user_message">["content"];
   normalizeItem?: (item: Item) => Item;
+  combinedPrior?: boolean;
 }): BranchPlan {
   const { thread, nativeItems, hasMore, capabilities, item, draftContent, normalizeItem } = opts;
   const content = draftContent ?? item.content;
@@ -84,7 +84,7 @@ export function planEditFromMessage(opts: {
     (entry) => entry.type === "user_message" || entry.type === "agent_message",
   );
 
-  if (!hasMore && !hasPriorConversation) {
+  if (!hasMore && !hasPriorConversation && !opts.combinedPrior) {
     return {
       kind: "fresh_draft",
       projectPath: thread.cwd,

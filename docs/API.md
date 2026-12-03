@@ -43,6 +43,8 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `threads.close` | `ThreadIdParams` | `Empty` | Unsubscribes. Does not stop the agent. |
 | `threads.items` | `ThreadItemsParams` | `ThreadItemsResult` | Older page. |
 | `threads.find` | `ThreadFindParams` | `ThreadFindResult` | Literal, case-insensitive find over the user and agent messages of one thread, including history the client has not loaded yet. Returns the matching item IDs and ordinals, oldest first, with an occurrence count each. |
+| `handoff.find` | `ThreadFindParams` | `{ matches }` | Finds messages across the linked conversation in timeline order. Each match includes its source thread, item ID, ordinal, ordering timestamp and occurrence count. Transferred copies of prior context are excluded. |
+| `handoff.branchContext` | `{ threadId, sourceThreadId, itemId, includeItem }` | `{ context, itemCount, omittedCount }` | Builds bounded context from the linked histories through a selected message. The edit action excludes the selected message and the fork action includes it. |
 | `threads.start` | `ThreadStartParams` | `ThreadResult` | Creates the native session, sends the first message, subscribes. |
 | `threads.fork` | `ThreadForkParams` | `ThreadResult` | Forks an idle native session and subscribes to the new one. The new session reports its own effective options. A checkpoint requires native support. |
 | `threads.send` | `ThreadSendParams` | `Empty` | Resumes the native session if needed. During a running turn: steers when the agent supports it, otherwise queues. |

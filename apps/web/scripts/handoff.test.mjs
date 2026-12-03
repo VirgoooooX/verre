@@ -65,7 +65,7 @@ test("duplicate rows are deduplicated and reasoning is not transmitted", () => {
   assert.equal([...draft.text.matchAll(/887766/g)].length, 1);
 });
 
-import { logicalRows, foldHandoff } from "../src/ext/handoff/logicalRows.ts";
+import { logicalRows, foldHandoff, projectHistory } from "../src/ext/handoff/logicalRows.ts";
 
 test("logical timeline merges native sessions in chronological order", () => {
   const rows = logicalRows([
@@ -73,6 +73,22 @@ test("logical timeline merges native sessions in chronological order", () => {
     { summary: {...target, createdAt: 200, updatedAt: 400}, items: [{...user("b1", 1, "Continue"), ts: 200}] },
   ]);
   assert.deepEqual(rows.map(row => row.item.id), ["a1", "b1", "a2"]);
+});
+
+test("the shared timeline keeps message and turn identities across paging and overlapping native IDs", () => {
+  const group = { anchor: source.id, active: target.id, members: [source.id, target.id], markers: [] };
+  const sameId = { ...assistant("reply", 2, "Done"), ts: 200, turnId: "turn" };
+  const a = { summary: { ...source, createdAt: 100 }, items: [sameId], hasMore: true };
+  const b = { summary: { ...target, createdAt: 200 }, items: [sameId] };
+  const latest = projectHistory(group, [a, b]);
+  const paged = projectHistory(group, [{ ...a, items: [{ ...user("earlier", 1, "Original"), ts: 100 }, sameId] }, b]);
+  const before = latest.thread.items;
+  const after = paged.thread.items.slice(1);
+  assert.notEqual(before[0].id, before[1].id);
+  assert.notEqual(before[0].turnId, before[1].turnId);
+  assert.deepEqual(after.map((item) => item.id), before.map((item) => item.id));
+  assert.deepEqual(after.map((item) => item.turnId), before.map((item) => item.turnId));
+  assert.equal(paged.origins.get(before[1].id).item, sameId);
 });
 
 test("logical timeline includes tool calls, streaming reasoning, and compaction from linked sessions", () => {
@@ -157,6 +173,33 @@ test("branch decision uses native fork for Codex even when session was handed of
   });
   assert.equal(editPlan.kind, "native_fork_edit");
   assert.equal(editPlan.beforeTurnId, "turn-1");
+});
+
+test("forking a reply without a checkpoint never selects the next turn", () => {
+  const reply = assistant("a2", 2, "First reply");
+  const plan = planForkFromItem({
+    thread: { ...source, resumable: true },
+    nativeItems: [user("a1", 1, "First request"), reply, user("a3", 3, "Later request"),
+      { id: "a4", ordinal: 4, type: "turn_end", turnId: "later-turn" }],
+    capabilities: { atTurn: true, whole: true },
+    item: reply,
+    isLastTurn: false,
+  });
+  assert.equal(plan.kind, "confirm_handoff");
+  assert.deepEqual(plan.slice.map((item) => item.id), ["a1", "a2"]);
+});
+
+test("editing the first message in a linked session can retain earlier combined history", () => {
+  const item = user("b1", 1, "Continue here");
+  const plan = planEditFromMessage({
+    thread: { ...target, resumable: true },
+    nativeItems: [item],
+    hasMore: false,
+    capabilities: { atTurn: true, whole: true },
+    item,
+    combinedPrior: true,
+  });
+  assert.equal(plan.kind, "confirm_handoff");
 });
 
 test("whole-only agent (Antigravity 1.5.23) forks natively on last turn and asks confirmation mid-turn", () => {

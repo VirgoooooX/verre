@@ -3,7 +3,7 @@ import { Fragment, type ReactNode, useCallback, useEffect, useLayoutEffect, useM
 import type { Item, ItemOf, RewindFilesResult } from "~/api/types";
 import { type MessageKey, type Translate, useT } from "~/i18n";
 import { formatDuration } from "~/lib/format";
-import { actions, isCatalogStub, useStore } from "~/state/store";
+import { actions, isCatalogStub, useStore, type OpenThread } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { useNow } from "../hooks";
 import { Button } from "../ui/button";
@@ -43,8 +43,33 @@ interface ScrollMemory {
   top: number;
   anchorItemId: string | null;
   anchorOffset: number;
-  start: number | null;
+  anchorMatch?: FindOccurrence;
+  start: RowStart | null;
 }
+
+type RowStart = Pick<Item, "id" | "ordinal">;
+
+type TimelineOrigin = { threadId: string; cwd: string | null; live: boolean };
+
+export interface TimelineSource {
+  thread: OpenThread | undefined;
+  read: () => OpenThread | undefined;
+  loadOlder: () => Promise<void>;
+  loadThrough: (match: FindOccurrence) => Promise<void>;
+  orderTime: (itemId: string) => number | undefined;
+  anchorMatch: (itemId: string) => FindOccurrence | undefined;
+  origin: (itemId: string) => TimelineOrigin | undefined;
+  activeThreadId: string;
+  rowHeader: (item: Item, previous?: Item) => ReactNode;
+  rowActions: (item: Item) => {
+    onFork?: () => void;
+    onEdit?: () => void;
+    onRewindFiles?: () => void;
+    forkLabel?: string;
+  };
+}
+
+type TimelineOrder = Pick<TimelineSource, "origin" | "activeThreadId">;
 
 /** Where the reader left each thread, so coming back restores their reading position or stays pinned to the bottom. */
 const scrollMemory = new Map<string, ScrollMemory>();
@@ -86,7 +111,7 @@ function isStartupConfigNotice(text: string) {
  * Intermediate agent narration superseded by later work in the same turn. While a turn runs its
  * narration stays on the timeline as progress; it folds once the turn has ended.
  */
-export function foldedPreambleIds(items: readonly Item[], running: boolean): Set<string> {
+function foldedPreambleIds(items: readonly Item[], running: boolean): Set<string> {
   const folded = new Set<string>();
   const spans: Item[][] = [];
   const seenTurnIds = new Set<string>();
@@ -157,17 +182,18 @@ function isLive(item: Item) {
   return false;
 }
 
-function segment(items: Item[], running: boolean, preambles: Set<string>): Segment[] {
+function segment(items: Item[], running: boolean, preambles: Set<string>, source?: TimelineOrder): Segment[] {
   const segments: Segment[] = [];
   for (const item of items) {
     const last = segments.at(-1);
     if (!isFoldable(item, preambles)) segments.push({ kind: "item", item });
-    else if (last?.kind === "group") last.items.push(item);
+    else if (last?.kind === "group" && source?.origin(last.id)?.threadId === source?.origin(item.id)?.threadId) last.items.push(item);
     else segments.push({ kind: "group", id: item.id, items: [item], live: false });
   }
   if (!running) return segments;
   for (let index = segments.length - 1; index >= 0; index -= 1) {
     const current = segments[index]!;
+    if (source && source.origin(first(current).id)?.threadId !== source.activeThreadId) continue;
     if (current.kind === "item") {
       const item = current.item;
       if (item.type === "turn_end" || (item.type === "agent_message" && !item.streaming)) break;
@@ -253,19 +279,45 @@ interface RowModel {
   answers: ReturnType<typeof answersByTurn>;
   lastTurnEndId: string | null;
   lastAnswerFooterId: string | null;
+  unobservedByThread?: Map<string, number>;
 }
 
 /** Folds every loaded item into rows once, so a row never depends on where the window starts. */
-function buildRows(items: Item[], running: boolean, dockRequests: boolean): RowModel {
+function buildRows(items: Item[], running: boolean, dockRequests: boolean, source?: TimelineOrder): RowModel {
   const visibleItems = items.filter(
     (item) =>
       (item.type !== "agent_message" || item.streaming || item.text.trim() !== "") &&
       (item.type !== "reasoning" || item.streaming || item.text.trim() !== "") &&
-      !(dockRequests && isPendingRequest(item)),
+      !(dockRequests && isPendingRequest(item) && (!source || source.origin(item.id)?.threadId === source.activeThreadId)),
   );
-  const preambles = foldedPreambleIds(visibleItems, running);
-  const segments = segment(visibleItems, running, preambles);
-  const answers = answersByTurn(items, running, preambles);
+  const preambles = source ? new Set<string>() : foldedPreambleIds(visibleItems, running);
+  const answers: ReturnType<typeof answersByTurn> = source
+    ? { ends: new Map(), fallbacks: new Map() }
+    : answersByTurn(items, running, preambles);
+  const unobservedByThread = source ? new Map<string, number>() : undefined;
+  if (source) {
+    const byThread = new Map<string, Item[]>();
+    for (const item of items) {
+      const threadId = source.origin(item.id)?.threadId;
+      if (!threadId) continue;
+      const threadItems = byThread.get(threadId);
+      if (threadItems) threadItems.push(item);
+      else byThread.set(threadId, [item]);
+    }
+    for (const [threadId, threadItems] of byThread) {
+      const threadRunning = running && threadId === source.activeThreadId;
+      const folded = foldedPreambleIds(threadItems, threadRunning);
+      for (const id of folded) preambles.add(id);
+      const threadAnswers = answersByTurn(threadItems, threadRunning, folded);
+      for (const [id, answer] of threadAnswers.ends) answers.ends.set(id, answer);
+      for (const [id, answer] of threadAnswers.fallbacks) answers.fallbacks.set(id, answer);
+      if (threadId !== source.activeThreadId) {
+        const live = source.origin(threadItems[0]!.id)?.live;
+        unobservedByThread?.set(threadId, live ? -1 : threadItems.findLast((item) => item.type === "turn_end")?.ordinal ?? -1);
+      }
+    }
+  }
+  const segments = segment(visibleItems, running, preambles, source);
   let lastTurnEndId: string | null = null;
   let lastAnswerFooterId: string | null = null;
   let sawTrailingUser = false;
@@ -287,13 +339,22 @@ function buildRows(items: Item[], running: boolean, dockRequests: boolean): RowM
     }
     if (lastTurnEndId && (lastAnswerFooterId || sawTrailingUser)) break;
   }
-  return { segments, answers, lastTurnEndId, lastAnswerFooterId };
+  return { segments, answers, lastTurnEndId, lastAnswerFooterId, unobservedByThread };
 }
 
 function rowContaining(segments: Segment[], itemId: string) {
   return segments.findIndex((entry) =>
     entry.kind === "item" ? entry.item.id === itemId : entry.items.some((item) => item.id === itemId),
   );
+}
+
+function startRowIndex(segments: Segment[], start: RowStart) {
+  const match = rowContaining(segments, start.id);
+  return match >= 0 ? match : segments.findIndex((entry) => last(entry).ordinal >= start.ordinal);
+}
+
+function rowStart(item: Item): RowStart {
+  return { id: item.id, ordinal: item.ordinal };
 }
 
 function isRunningStatus(status: string | undefined) {
@@ -516,34 +577,6 @@ function WorkSummaryLabel({ parts }: { parts: ReactNode[] }) {
   ));
 }
 
-export function TimelineActivity({ items, threadId, running, preambles, activeTail = false, reply }: {
-  items: Item[];
-  threadId: string;
-  running: boolean;
-  preambles: Set<string>;
-  activeTail?: boolean;
-  reply?: ItemOf<"agent_message">;
-}) {
-  const segments = segment(items, running, preambles);
-  return segments.map((entry, index) => (
-    entry.kind === "group" ? (
-      <div key={`group:${entry.id}`} className={spacing(segments[index - 1], entry)}>
-        <WorkGroup
-          items={entry.items}
-          live={entry.live}
-          threadId={threadId}
-          activeTail={activeTail && index === segments.length - 1}
-          reply={index === segments.length - 1 ? reply : undefined}
-        />
-      </div>
-    ) : (
-      <div key={entry.item.id} data-item-id={entry.item.id} className={spacing(segments[index - 1], entry)}>
-        <ItemView item={entry.item} threadId={threadId} />
-      </div>
-    )
-  ));
-}
-
 function WorkingRow({ threadId, turnKey, seedTs }: { threadId: string; turnKey: string; seedTs: number | null }) {
   const t = useT();
   const remote = useStore((s) => !!s.app?.remoteClient);
@@ -558,11 +591,34 @@ function WorkingRow({ threadId, turnKey, seedTs }: { threadId: string; turnKey: 
   );
 }
 
-function TimelineRows({ rows, model, items, threadId }: { rows: Segment[]; model: RowModel; items: Item[]; threadId: string }) {
+function workingTurn(items: Item[]) {
+  const lastEndIdx = items.findLastIndex((item) => item.type === "turn_end");
+  const lastEnd = items[lastEndIdx];
+  const tail = items.slice(lastEndIdx + 1);
+  const latestUser = tail.findLast((item) => item.type === "user_message");
+  const opener = latestUser?.turnId
+    ? tail.find((item) => item.type === "user_message" && item.turnId === latestUser.turnId)
+    : latestUser;
+  return {
+    turnKey: opener?.id ?? lastEnd?.id ?? "init",
+    seedTs: opener?.ts ?? null,
+    startOrdinal: opener?.ordinal ?? (lastEnd?.ordinal ?? -1) + 1,
+    turnHasActivity: !!latestUser || tail.some((item) => item.type === "agent_message" || item.type === "reasoning" || item.type === "tool_call"),
+  };
+}
+
+function TimelineRows({ rows, model, items, threadId, source }: {
+  rows: Segment[];
+  model: RowModel;
+  items: Item[];
+  threadId: string;
+  source?: TimelineSource;
+}) {
   const t = useT();
-  const cwd = useStore((s) => s.open[threadId]?.summary.cwd ?? null);
-  const threadStatus = useStore((s) => s.open[threadId]?.summary.status);
-  const compacting = useStore((s) => s.open[threadId]?.compacting ?? false);
+  const workingThreadId = source?.activeThreadId ?? threadId;
+  const cwd = useStore((s) => s.open[workingThreadId]?.summary.cwd ?? null);
+  const threadStatus = useStore((s) => s.open[workingThreadId]?.summary.status);
+  const compacting = useStore((s) => s.open[workingThreadId]?.compacting ?? false);
   const running = threadStatus === "running" || threadStatus === "awaiting_input";
   const working = threadStatus === "running";
   const summary = useStore((s) => s.threads[threadId] ?? s.open[threadId]?.summary);
@@ -587,7 +643,10 @@ function TimelineRows({ rows, model, items, threadId }: { rows: Segment[]; model
   const [confirmBranch, setConfirmBranch] = useState<ConfirmHandoffPlan | null>(null);
   const loaded = useStore((s) => s.open[threadId]?.items) ?? items;
   const hasMore = useStore((s) => !!s.open[threadId]?.hasMore);
-  const observed = useStore((s) => !!(s.threads[threadId] ?? s.open[threadId]?.summary)?.live) || running;
+  const observed = useStore((s) => !!(s.threads[workingThreadId] ?? s.open[workingThreadId]?.summary)?.live) || running;
+  const workingItems = useMemo(() => source
+    ? items.filter((item) => source.origin(item.id)?.threadId === workingThreadId)
+    : loaded, [source, items, loaded, workingThreadId]);
   const { answers, lastTurnEndId, lastAnswerFooterId } = model;
   const segments = rows;
 
@@ -630,86 +689,93 @@ function TimelineRows({ rows, model, items, threadId }: { rows: Segment[]; model
   };
 
   const unobservedBefore = useMemo(
-    () => (observed ? -1 : (items.findLast((item) => item.type === "turn_end")?.ordinal ?? -1)),
-    [observed, items],
+    () => (observed ? -1 : (workingItems.findLast((item) => item.type === "turn_end")?.ordinal ?? -1)),
+    [observed, workingItems],
   );
 
-  const { turnKey, seedTs, startOrdinal, turnHasActivity, hasVisibleLive } = useMemo(() => {
-    const lastEndIdx = loaded.findLastIndex((item) => item.type === "turn_end");
-    const lastEnd = loaded[lastEndIdx];
-    const tail = loaded.slice(lastEndIdx + 1);
-    const latestUser = tail.findLast((item) => item.type === "user_message");
-    const opener = latestUser?.turnId
-      ? tail.find((item) => item.type === "user_message" && item.turnId === latestUser.turnId)
-      : latestUser;
-    const startOrdinal = opener?.ordinal ?? (lastEnd?.ordinal ?? -1) + 1;
-    return {
-      turnKey: opener?.id ?? lastEnd?.id ?? "init",
-      seedTs: opener?.ts ?? null,
-      startOrdinal,
-      turnHasActivity: !!latestUser || tail.some((item) => item.type === "agent_message" || item.type === "reasoning" || item.type === "tool_call"),
-      hasVisibleLive: items.some((item) => item.ordinal >= startOrdinal && isUnsettled(item)),
-    };
-  }, [items, loaded]);
+  const { turnKey, seedTs, startOrdinal, turnHasActivity } = useMemo(() => workingTurn(workingItems), [workingItems]);
+  const hasVisibleLive = items.some((item) => item.ordinal >= startOrdinal && isUnsettled(item)
+    && (!source || source.origin(item.id)?.threadId === workingThreadId));
 
   const waiting = working && turnHasActivity && !hasVisibleLive && !compacting
-    ? <WorkingRow key={`${threadId}:${turnKey}`} threadId={threadId} turnKey={turnKey} seedTs={seedTs} />
+    ? <WorkingRow key={`${workingThreadId}:${turnKey}`} threadId={workingThreadId} turnKey={turnKey} seedTs={seedTs} />
     : null;
   const lastRow = segments.at(-1);
   const activityTail = running && !compacting && lastRow && last(lastRow).ordinal >= startOrdinal
+    && (!source || source.origin(first(lastRow).id)?.threadId === workingThreadId)
     && (lastRow.kind === "group" || lastRow.item.type === "tool_call") ? lastRow : undefined;
 
   return (
     <ThreadCwdContext value={cwd}>
       <UnobservedCallsContext value={unobservedBefore}>
         {segments.map((current, index) => {
+          const previous = segments[index - 1];
+          const origin = source?.origin(first(current).id);
+          const rowThreadId = origin?.threadId ?? threadId;
+          const header = source?.rowHeader(first(current), previous ? last(previous) : undefined);
+          const before = model.unobservedByThread?.get(rowThreadId) ?? unobservedBefore;
           if (current.kind !== "item") {
             const next = segments[index + 1];
             const followedByFinalReply = index === segments.length - 2
               || (index === segments.length - 3 && last(segments.at(-1)!).type === "turn_end");
             const reply = followedByFinalReply && next?.kind === "item" && next.item.type === "agent_message"
+              && (!source || source.origin(next.item.id)?.threadId === rowThreadId)
               ? next.item : undefined;
             return (
               <div
                 key={`group:${current.id}`}
                 data-row-id={`group:${current.id}`}
                 data-group-items={current.items.map((entry) => entry.id).join("\n")}
-                className={spacing(segments[index - 1], current)}
+                  className={spacing(previous, current)}
               >
-                <WorkGroup
-                  items={current.items}
-                  live={current.live}
-                  threadId={threadId}
-                  activeTail={current === activityTail}
-                  waiting={current === activityTail ? waiting : null}
-                  reply={reply}
-                />
+                  {header}
+                  <ThreadCwdContext value={origin?.cwd ?? cwd}>
+                    <UnobservedCallsContext value={before}>
+                      <WorkGroup
+                        items={current.items}
+                        live={current.live}
+                        threadId={rowThreadId}
+                        activeTail={current === activityTail}
+                        waiting={current === activityTail ? waiting : null}
+                        reply={reply}
+                      />
+                    </UnobservedCallsContext>
+                  </ThreadCwdContext>
               </div>
             );
           }
           const isLastTurn = current.item.type === "turn_end" && current.item.id === lastTurnEndId;
           const isLastForkTarget = current.item.id === lastAnswerFooterId;
           const item = current.item;
-          const fork = forkFromItem(item, isLastForkTarget);
           const isUser = item.type === "user_message";
+          const rowActions = source ? source.rowActions(item) : {
+            ...forkFromItem(item, isLastForkTarget),
+            onEdit: isUser && !busy ? () => editFromMessage(item) : undefined,
+            onRewindFiles: isUser && canRewind ? () => setHistoryEdit({ kind: "rewind", userMessageId: item.id }) : undefined,
+          };
           const view = (
             <ItemView
               item={item}
-              threadId={threadId}
+              threadId={rowThreadId}
               answerText={item.type === "turn_end" ? answers.ends.get(item.id) : undefined}
               isLastTurn={isLastTurn}
-              onFork={item.type === "turn_end" ? fork.onFork : undefined}
-              forkLabel={item.type === "turn_end" ? fork.forkLabel : undefined}
-              onEdit={isUser && !busy ? () => editFromMessage(item) : undefined}
-              onRewindFiles={isUser && canRewind ? () => setHistoryEdit({ kind: "rewind", userMessageId: item.id }) : undefined}
+              onFork={item.type === "turn_end" ? rowActions.onFork : undefined}
+              forkLabel={item.type === "turn_end" ? rowActions.forkLabel : undefined}
+              onEdit={rowActions.onEdit}
+              onRewindFiles={rowActions.onRewindFiles}
             />
           );
           return (
-            <div key={item.id} data-item-id={item.id} data-row-id={item.id} className={spacing(segments[index - 1], current)}>
-              {current === activityTail ? <ActivitySpace rows={2}>{view}{waiting}</ActivitySpace> : view}
+            <div key={item.id} data-item-id={item.id} data-row-id={item.id} className={spacing(previous, current)}>
+              {header}
+              <ThreadCwdContext value={origin?.cwd ?? cwd}>
+                <UnobservedCallsContext value={before}>
+                  {current === activityTail ? <ActivitySpace rows={2}>{view}{waiting}</ActivitySpace> : view}
+                </UnobservedCallsContext>
+              </ThreadCwdContext>
               {item.type === "agent_message" && answers.fallbacks.has(item.id) ? (
                 <div className="mt-1.5">
-                  <AnswerFooter answerText={answers.fallbacks.get(item.id)!} onFork={fork.onFork} forkLabel={fork.forkLabel} />
+                  <AnswerFooter answerText={answers.fallbacks.get(item.id)!} onFork={rowActions.onFork} forkLabel={rowActions.forkLabel} />
                 </div>
               ) : null}
             </div>
@@ -736,15 +802,17 @@ type HistoryEditTarget = { kind: "rewind"; userMessageId: string };
 
 type RewindState = { phase: "loading" } | { phase: "ready"; result: RewindFilesResult | null } | { phase: "error"; message: string };
 
-function RewindFilesDialog({
+export function RewindFilesDialog({
   threadId,
   userMessageId,
   canPreview,
+  cwd,
   onClose,
 }: {
   threadId: string;
   userMessageId: string;
   canPreview: boolean;
+  cwd?: string | null;
   onClose: () => void;
 }) {
   const t = useT();
@@ -789,6 +857,7 @@ function RewindFilesDialog({
           <div className="flex flex-col gap-1.5 pe-8">
             <DialogTitle>{t("history.rewindTitle")}</DialogTitle>
             {ready ? <DialogDescription>{t("history.rewindBody")}</DialogDescription> : null}
+            {cwd ? <p className="break-all font-mono text-xs text-muted-foreground">{cwd}</p> : null}
           </div>
           {state.phase === "loading" ? (
             <div className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -873,13 +942,17 @@ export function Timeline({
   footer,
   dockRequests = false,
   isPrimary = false,
+  findScopeId = threadId,
+  source,
 }: {
   threadId: string;
   footer?: React.ReactNode;
   dockRequests?: boolean;
   isPrimary?: boolean;
+  findScopeId?: string;
+  source?: TimelineSource;
 }) {
-  return <ScrollingTimeline key={threadId} threadId={threadId} footer={footer} dockRequests={dockRequests} isPrimary={isPrimary} />;
+  return <ScrollingTimeline key={source ? `combined:${threadId}` : threadId} threadId={threadId} footer={footer} dockRequests={dockRequests} isPrimary={isPrimary} findScopeId={findScopeId} source={source} />;
 }
 
 function ScrollingTimeline({
@@ -887,19 +960,35 @@ function ScrollingTimeline({
   footer,
   dockRequests,
   isPrimary,
+  findScopeId,
+  source,
 }: {
   threadId: string;
   footer?: React.ReactNode;
   dockRequests: boolean;
   isPrimary: boolean;
+  findScopeId: string;
+  source?: TimelineSource;
 }) {
   const t = useT();
-  const thread = useStore((s) => s.open[threadId]);
+  const nativeThread = useStore((s) => s.open[threadId]);
+  const thread = source ? source.thread : nativeThread;
+  const readNative = useCallback(() => useStore.getState().open[threadId], [threadId]);
+  const loadOlderNative = useCallback(() => actions.loadOlder(threadId), [threadId]);
+  const loadThroughNative = useCallback((match: FindOccurrence) => actions.loadThrough(threadId, match.ordinal), [threadId]);
+  const readThread = source?.read ?? readNative;
+  const loadOlder = source?.loadOlder ?? loadOlderNative;
+  const loadThrough = source?.loadThrough ?? loadThroughNative;
+  const anchorMatch = source?.anchorMatch;
+  const origin = source?.origin;
+  const activeThreadId = source?.activeThreadId;
+  const order = useMemo(() => origin && activeThreadId ? { origin, activeThreadId } : undefined, [origin, activeThreadId]);
+  const memoryKey = source ? `combined:${threadId}` : threadId;
   const items = useMemo(() => thread?.items ?? [], [thread?.items]);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
-  const [memory] = useState(() => scrollMemory.get(threadId));
+  const [memory] = useState(() => scrollMemory.get(memoryKey));
   const initialFollowing = memory ? memory.following : true;
   const followRef = useRef<FollowMode>(initialFollowing ? "following" : "released");
   const atBottomRef = useRef(initialFollowing);
@@ -921,23 +1010,24 @@ function ScrollingTimeline({
     memory?.anchorItemId ? { itemId: memory.anchorItemId, offset: memory.anchorOffset } : null,
   );
   const [atBottom, setAtBottom] = useState(initialFollowing);
-  const [startOrdinal, setStartOrdinal] = useState<number | null>(initialFollowing ? null : (memory?.start ?? null));
+  const [startRow, setStartRow] = useState<RowStart | null>(initialFollowing ? null : (memory?.start ?? null));
   const [restoreTick, setRestoreTick] = useState(0);
-  const startOrdinalRef = useRef(startOrdinal);
-  startOrdinalRef.current = startOrdinal;
+  const startRowRef = useRef(startRow);
+  startRowRef.current = startRow;
 
   const running = isRunningStatus(thread?.summary.status);
-  const model = useMemo(() => buildRows(items, running, dockRequests), [items, running, dockRequests]);
+  const model = useMemo(() => buildRows(items, running, dockRequests, order), [items, running, dockRequests, order]);
   const segments = model.segments;
   const segmentsRef = useRef(segments);
   segmentsRef.current = segments;
-  const anchoredRow = startOrdinal === null ? -1 : segments.findIndex((entry) => last(entry).ordinal >= startOrdinal);
+  const anchoredRow = startRow === null ? -1 : startRowIndex(segments, startRow);
   const firstRow = anchoredRow >= 0 ? anchoredRow : Math.max(0, segments.length - INITIAL_ROWS);
   const firstRowRef = useRef(firstRow);
   firstRowRef.current = firstRow;
   const effectiveStart = segments[firstRow] ? first(segments[firstRow]).ordinal : (items[0]?.ordinal ?? 0);
-  const effectiveStartRef = useRef(effectiveStart);
-  effectiveStartRef.current = effectiveStart;
+  const effectiveStartRef = useRef<RowStart | null>(null);
+  const startItem = segments[firstRow] ? first(segments[firstRow]) : items[0];
+  effectiveStartRef.current = startItem ? rowStart(startItem) : null;
   const rows = useMemo(() => segments.slice(firstRow), [segments, firstRow]);
   const canLoadMore = firstRow > 0 || !!thread?.hasMore;
 
@@ -961,15 +1051,16 @@ function ScrollingTimeline({
       const anchor = following ? null : (scroller ? captureVisibleAnchor(scroller) : lastAnchorRef.current);
       if (anchor) lastAnchorRef.current = anchor;
       else if (following) lastAnchorRef.current = null;
-      scrollMemory.set(threadId, {
+      scrollMemory.set(memoryKey, {
         following,
         top,
         anchorItemId: anchor?.itemId ?? null,
         anchorOffset: anchor?.offset ?? 0,
-        start: following ? null : startOrdinalRef.current,
+        anchorMatch: anchor ? anchorMatch?.(anchor.itemId) : undefined,
+        start: following ? null : startRowRef.current,
       });
     },
-    [threadId],
+    [memoryKey, anchorMatch],
   );
 
   const writeScrollTop = useCallback((scroller: HTMLDivElement, target: number) => {
@@ -987,8 +1078,8 @@ function ScrollingTimeline({
     (scroller: HTMLDivElement) => {
       const wasFollowing = followRef.current === "following";
       followRef.current = "released";
-      if (wasFollowing && startOrdinalRef.current === null) {
-        setStartOrdinal(effectiveStartRef.current);
+      if (wasFollowing && startRowRef.current === null) {
+        setStartRow(effectiveStartRef.current);
       }
       const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
       syncAtBottom(maxTop - scroller.scrollTop < BOTTOM_SLACK);
@@ -999,7 +1090,7 @@ function ScrollingTimeline({
 
   const pinToBottom = useCallback(() => {
     const scroller = scrollerRef.current;
-    if (!scroller || useStore.getState().open[threadId]?.holdScrollForSend) return;
+    if (!scroller || readThread()?.holdScrollForSend) return;
     const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
     const prev = lastScrollRef.current;
     const userUp =
@@ -1013,7 +1104,7 @@ function ScrollingTimeline({
     }
     writeScrollTop(scroller, scroller.scrollHeight);
     persistMemory(scroller, true);
-  }, [commitRelease, persistMemory, threadId, writeScrollTop]);
+  }, [commitRelease, persistMemory, readThread, writeScrollTop]);
 
   /** The only place the window returns to the tail: the reader explicitly came back to the latest
    * messages. Pinning and scrolling never trim, so loading older rows cannot be undone in a loop. */
@@ -1024,7 +1115,7 @@ function ScrollingTimeline({
       syncAtBottom(true);
       const scroller = scrollerRef.current;
       const atExactBottom = !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 2;
-      if ((scrollNow || atExactBottom) && startOrdinalRef.current !== null) setStartOrdinal(null);
+      if ((scrollNow || atExactBottom) && startRowRef.current !== null) setStartRow(null);
       if (scrollNow) {
         if (scroller) writeScrollTop(scroller, scroller.scrollHeight);
         persistMemory(scroller, true);
@@ -1036,7 +1127,7 @@ function ScrollingTimeline({
   );
 
   const revealOlder = useCallback(async () => {
-    const current = useStore.getState().open[threadId];
+    const current = readThread();
     const scroller = scrollerRef.current;
     if (!current || !scroller) return;
     commitRelease(scroller);
@@ -1045,27 +1136,27 @@ function ScrollingTimeline({
       const next = segmentsRef.current[Math.max(0, row - PAGE_ROWS)];
       if (next) {
         prependAnchorRef.current = captureVisibleAnchor(scroller);
-        setStartOrdinal(first(next).ordinal);
+        setStartRow(rowStart(first(next)));
       }
       return;
     }
     if (!current.hasMore || current.loadingOlder) return;
     const start = effectiveStartRef.current;
-    await actions.loadOlder(threadId);
+    await loadOlder();
     const currentScroller = scrollerRef.current;
-    const after = useStore.getState().open[threadId];
-    if (!mountedRef.current || !currentScroller || !after || followRef.current !== "released" || effectiveStartRef.current !== start) return;
-    const rows = buildRows(after.items, isRunningStatus(after.summary.status), dockRequests).segments;
-    const index = rows.findIndex((entry) => last(entry).ordinal >= start);
+    const after = readThread();
+    if (!mountedRef.current || !currentScroller || !after || !start || followRef.current !== "released" || effectiveStartRef.current?.id !== start.id) return;
+    const rows = buildRows(after.items, isRunningStatus(after.summary.status), dockRequests, order).segments;
+    const index = startRowIndex(rows, start);
     if (index <= 0) return;
     prependAnchorRef.current = captureVisibleAnchor(currentScroller);
-    setStartOrdinal(first(rows[Math.max(0, index - PAGE_ROWS)]!).ordinal);
-  }, [threadId, dockRequests, commitRelease]);
+    setStartRow(rowStart(first(rows[Math.max(0, index - PAGE_ROWS)]!)));
+  }, [readThread, loadOlder, dockRequests, commitRelease, order]);
 
   const loaded = !!thread;
 
-  const findOpen = useStore((s) => isPrimary && s.find?.threadId === threadId);
-  const findQuery = useStore((s) => (isPrimary && s.find?.threadId === threadId ? s.find.query : ""));
+  const findOpen = useStore((s) => isPrimary && s.find?.threadId === findScopeId);
+  const findQuery = useStore((s) => (isPrimary && s.find?.threadId === findScopeId ? s.find.query : ""));
   const findQueryRef = useRef(findQuery);
   findQueryRef.current = findQuery;
   const [findTarget, setFindTarget] = useState<(FindOccurrence & { nonce: number }) | null>(null);
@@ -1088,9 +1179,11 @@ function ScrollingTimeline({
   const readingOrdinal = useCallback(() => {
     const scroller = scrollerRef.current;
     const anchor = scroller ? captureVisibleAnchor(scroller) : null;
-    const current = useStore.getState().open[threadId]?.items ?? [];
-    return (anchor && current.find((item) => item.id === anchor.itemId)?.ordinal) ?? Number.MAX_SAFE_INTEGER;
-  }, [threadId]);
+    if (!anchor) return Number.MAX_SAFE_INTEGER;
+    const current = readThread()?.items ?? [];
+    return (source ? source.orderTime(anchor.itemId) : current.find((item) => item.id === anchor.itemId)?.ordinal)
+      ?? Number.MAX_SAFE_INTEGER;
+  }, [source, readThread]);
 
   /** Moves the reader to a find match: loads history back to it, stops following, widens the
    * window to its row, and lets folds that hide it open before scrolling it to the middle. */
@@ -1101,25 +1194,26 @@ function ScrollingTimeline({
         setFindTarget(null);
         return;
       }
+      const query = findQueryRef.current;
       void (async () => {
         try {
-          await actions.loadThrough(threadId, occurrence.ordinal);
+          await loadThrough(occurrence);
         } catch {
           return;
         }
         const scroller = scrollerRef.current;
-        const current = useStore.getState().open[threadId];
-        if (seq !== revealSeqRef.current || !mountedRef.current || !scroller || !current) return;
-        const all = buildRows(current.items, isRunningStatus(current.summary.status), dockRequests).segments;
+        const current = readThread();
+        if (seq !== revealSeqRef.current || query !== findQueryRef.current || !mountedRef.current || !scroller || !current) return;
+        const all = buildRows(current.items, isRunningStatus(current.summary.status), dockRequests, order).segments;
         const row = rowContaining(all, occurrence.itemId);
         if (row < 0) return;
         if (followRef.current === "following") commitRelease(scroller);
-        const rowStart = first(all[row]!).ordinal;
-        if (rowStart < effectiveStartRef.current) setStartOrdinal(rowStart);
+        const start = effectiveStartRef.current;
+        if (!start || row < startRowIndex(all, start)) setStartRow(rowStart(first(all[row]!)));
         setFindTarget({ ...occurrence, nonce: seq });
       })();
     },
-    [threadId, dockRequests, commitRelease],
+    [readThread, loadThrough, dockRequests, commitRelease, order],
   );
 
   useLayoutEffect(() => {
@@ -1192,7 +1286,7 @@ function ScrollingTimeline({
         }
         const inItems = items.find((item) => item.id === anchorId);
         if (inItems && inItems.ordinal < effectiveStart) {
-          setStartOrdinal(inItems.ordinal);
+          setStartRow(rowStart(inItems));
           return;
         }
         if (backfillingRef.current) return;
@@ -1200,15 +1294,17 @@ function ScrollingTimeline({
           backfillingRef.current = true;
           backfillPagesRef.current += 1;
           const beforeCount = items.length;
-          void actions.loadOlder(threadId).finally(() => {
+          const request = memory?.anchorMatch && backfillPagesRef.current === 1
+            ? loadThrough(memory.anchorMatch) : loadOlder();
+          void request.catch(() => undefined).finally(() => {
             backfillingRef.current = false;
             if (!mountedRef.current || restoredRef.current || followRef.current === "following") return;
-            const afterItems = useStore.getState().open[threadId]?.items ?? [];
+            const afterItems = readThread()?.items ?? [];
             if (afterItems.length <= beforeCount) {
               backfillPagesRef.current = MAX_ANCHOR_BACKFILL_PAGES;
             } else {
-              const earliest = afterItems[0]?.ordinal ?? null;
-              if (earliest !== null) setStartOrdinal(earliest);
+              const earliest = afterItems[0];
+              setStartRow(earliest ? rowStart(earliest) : null);
             }
             setRestoreTick((n) => n + 1);
           });
@@ -1260,7 +1356,9 @@ function ScrollingTimeline({
     memory,
     thread?.hasMore,
     thread?.holdScrollForSend,
-    threadId,
+    loadOlder,
+    loadThrough,
+    readThread,
     enterFollow,
     persistMemory,
     pinToBottom,
@@ -1272,15 +1370,17 @@ function ScrollingTimeline({
     return () => {
       if (!restoredRef.current) return;
       const following = followRef.current === "following";
-      scrollMemory.set(threadId, {
+      const anchor = following ? null : lastAnchorRef.current;
+      scrollMemory.set(memoryKey, {
         following,
         top: lastScrollRef.current.top,
-        anchorItemId: following ? null : (lastAnchorRef.current?.itemId ?? null),
-        anchorOffset: following ? 0 : (lastAnchorRef.current?.offset ?? 0),
-        start: following ? null : startOrdinalRef.current,
+        anchorItemId: anchor?.itemId ?? null,
+        anchorOffset: anchor?.offset ?? 0,
+        anchorMatch: anchor ? anchorMatch?.(anchor.itemId) : undefined,
+        start: following ? null : startRowRef.current,
       });
     };
-  }, [threadId]);
+  }, [memoryKey, anchorMatch]);
 
   useEffect(() => {
     const content = contentRef.current;
@@ -1465,12 +1565,13 @@ function ScrollingTimeline({
     <div className="relative flex min-h-0 flex-1 flex-col">
       {findOpen ? (
         <div className="pointer-events-none absolute inset-x-0 top-2 z-20 flex justify-end px-(--workspace-gutter)">
-          <ThreadFindBar threadId={threadId} ready={loaded} readingOrdinal={readingOrdinal} onReveal={revealFind} />
+          <ThreadFindBar threadId={threadId} ready={loaded} readingOrdinal={readingOrdinal} onReveal={revealFind} combinedItems={source ? items : undefined} />
         </div>
       ) : null}
       <OverlayScrollArea
         ref={scrollerRef}
-        data-chat-timeline
+        data-chat-timeline={source ? undefined : ""}
+        data-logical-timeline={source ? "" : undefined}
         onScrollbarPointerDown={(event) => {
           if (event.button !== 0) return;
           markInteractedScroller(scrollerRef.current);
@@ -1567,7 +1668,7 @@ function ScrollingTimeline({
           ) : (
             <Fragment>
               <FindRevealContext value={revealContext}>
-                <TimelineRows rows={rows} model={model} items={items} threadId={threadId} />
+                <TimelineRows rows={rows} model={model} items={items} threadId={threadId} source={source} />
               </FindRevealContext>
             </Fragment>
           )}
@@ -1575,19 +1676,19 @@ function ScrollingTimeline({
           {footer}
         </div>
       </OverlayScrollArea>
-      {loaded && !atBottom ? (
-        <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
-          <Button
-            size="xs"
-            variant="outline"
-            className="pointer-events-auto rounded-full shadow-md"
-            onClick={() => enterFollow(true)}
-          >
-            <ArrowDownIcon />
-            {t("thread.jumpLatest")}
-          </Button>
-        </div>
-      ) : null}
+      {loaded && !atBottom ? <JumpToLatest onClick={() => enterFollow(true)} /> : null}
+    </div>
+  );
+}
+
+function JumpToLatest({ onClick }: { onClick: () => void }) {
+  const t = useT();
+  return (
+    <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center">
+      <Button size="xs" variant="outline" className="pointer-events-auto rounded-full shadow-md" onClick={onClick}>
+        <ArrowDownIcon />
+        {t("thread.jumpLatest")}
+      </Button>
     </div>
   );
 }

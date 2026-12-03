@@ -4,6 +4,7 @@ import { ChevronDownIcon, ChevronUpIcon, XIcon } from "lucide-react";
 import { createContext, use, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { client } from "~/api/client";
 import type { ThreadFindMatch } from "~/api/types";
+import { logicalItemId } from "~/ext/handoff/logicalRows";
 import { useT } from "~/i18n";
 import { isMac } from "~/lib/utils";
 import { actions, useStore } from "~/state/store";
@@ -15,6 +16,8 @@ export interface FindOccurrence {
   readonly ordinal: number;
   /** Index among this message's matches. */
   readonly occurrence: number;
+  readonly threadId?: string;
+  readonly orderTime?: number;
 }
 
 /** The match find is moving to; folds that hide it open themselves. */
@@ -157,7 +160,7 @@ function startIndex(occurrences: FindOccurrence[], target: string | null, readin
     const index = occurrences.findIndex((entry) => entry.itemId === target);
     if (index >= 0) return index;
   }
-  const below = occurrences.findIndex((entry) => entry.ordinal >= readingOrdinal);
+  const below = occurrences.findIndex((entry) => (entry.orderTime ?? entry.ordinal) >= readingOrdinal);
   return below >= 0 ? below : occurrences.length - 1;
 }
 
@@ -166,20 +169,24 @@ export function ThreadFindBar({
   ready,
   readingOrdinal,
   onReveal,
+  combinedItems,
 }: {
   threadId: string;
   /** The timeline has loaded and restored its position; matches can be revealed. */
   ready: boolean;
   readingOrdinal: () => number;
   onReveal: (occurrence: FindOccurrence | null) => void;
+  combinedItems?: readonly unknown[];
 }) {
   const t = useT();
   const find = useStore((s) => s.find);
   const items = useStore((s) => s.open[threadId]?.items);
+  const sourceItems = combinedItems ?? items;
+  const combined = combinedItems !== undefined;
   const query = find?.query ?? "";
   const target = find?.target ?? null;
   const inputRef = useRef<HTMLInputElement>(null);
-  const [result, setResult] = useState<{ key: string; occurrences: FindOccurrence[] } | null>(null);
+  const [result, setResult] = useState<{ key: string; occurrences: FindOccurrence[]; error?: string } | null>(null);
   const resultKeyRef = useRef<string | null>(null);
   const [active, setActive] = useState(0);
   const requestRef = useRef(0);
@@ -215,7 +222,7 @@ export function ThreadFindBar({
       refreshTimerRef.current = 0;
       setRefreshTick((tick) => tick + 1);
     }, 1000);
-  }, [items]);
+  }, [sourceItems]);
 
   useEffect(() => {
     const request = ++requestRef.current;
@@ -229,11 +236,19 @@ export function ThreadFindBar({
     if (!ready) return;
     const refresh = resultKeyRef.current === key;
     const handle = setTimeout(() => {
-      client()
-        .request("threads.find", { threadId, query })
-        .then(({ matches }) => {
+      const requestMatches = combined
+        ? client().request("handoff.find", { threadId, query }).then(({ matches }) =>
+            matches.flatMap((match) => occurrencesOf([match]).map((entry) => ({
+              ...entry,
+              itemId: logicalItemId(match.threadId, entry.itemId),
+              threadId: match.threadId,
+              orderTime: match.orderTime,
+            })),
+          ))
+        : client().request("threads.find", { threadId, query }).then(({ matches }) => occurrencesOf(matches));
+      requestMatches
+        .then((occurrences) => {
           if (request !== requestRef.current) return;
-          const occurrences = occurrencesOf(matches);
           const kept = activeRef.current;
           const keptIndex = kept
             ? occurrences.findIndex((entry) => entry.itemId === kept.itemId && entry.occurrence === kept.occurrence)
@@ -248,14 +263,16 @@ export function ThreadFindBar({
             revealRef.current(next);
           }
         })
-        .catch(() => {
+        .catch((error: unknown) => {
           if (request !== requestRef.current) return;
           resultKeyRef.current = key;
-          setResult({ key, occurrences: [] });
+          setResult({ key, occurrences: [], error: error instanceof Error ? error.message : String(error) });
+          activeRef.current = null;
+          revealRef.current(null);
         });
     }, refresh ? 0 : 120);
     return () => clearTimeout(handle);
-  }, [threadId, query, target, key, refreshTick, ready]);
+  }, [threadId, query, target, key, refreshTick, ready, combined]);
 
   const occurrences = result?.key === key ? result.occurrences : null;
   const total = occurrences?.length ?? 0;
@@ -270,7 +287,7 @@ export function ThreadFindBar({
 
   const close = () => {
     actions.closeFind();
-    requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(`textarea[data-composer="${CSS.escape(threadId)}"]`)?.focus());
+    requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(`textarea[data-composer="${CSS.escape(find?.threadId ?? threadId)}"]`)?.focus());
   };
 
   const label = !query.trim() ? "" : occurrences === null ? "…" : total === 0 ? t("find.noResults") : `${active + 1}/${total}`;
@@ -302,7 +319,7 @@ export function ThreadFindBar({
         aria-live="polite"
         className={`shrink-0 px-1 text-xs tabular-nums ${total === 0 && occurrences ? "text-destructive-foreground" : "text-muted-foreground"}`}
       >
-        {label}
+        {result?.key === key && result.error ? <span className="block max-w-24 truncate" title={result.error}>{result.error}</span> : label}
       </span>
       <Tip label={`${t("find.previous")} (Shift ${enter})`}>
         <Button size="icon-xs" variant="ghost-muted" aria-label={t("find.previous")} disabled={total === 0} onClick={() => step(-1)}>

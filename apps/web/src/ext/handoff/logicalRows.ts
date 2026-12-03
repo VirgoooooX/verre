@@ -1,4 +1,6 @@
 import type { Item, ThreadSummary } from "~/api/types";
+import type { HandoffGroup } from "~/api/protocol";
+import type { OpenThread } from "~/state/store";
 
 export type LogicalRow = {
   thread: ThreadSummary;
@@ -6,8 +8,8 @@ export type LogicalRow = {
   orderTime: number;
 };
 
-export function isTimelineActivity(item: Item) {
-  return item.type === "tool_call" || (item.type === "reasoning" && (item.streaming || item.text.trim() !== ""));
+export function logicalItemId(threadId: string, itemId: string) {
+  return JSON.stringify([threadId, itemId]);
 }
 
 /** Merge by recorded timestamps without reordering items inside any native session. */
@@ -18,12 +20,41 @@ export function logicalRows(sessions: ReadonlyArray<{ summary: ThreadSummary; it
     let time = summary.createdAt ?? ordered.find((item) => item.ts !== null)?.ts ?? summary.updatedAt;
     for (const item of ordered) {
       if (item.ts !== null) time = Math.max(time, item.ts);
-      if (item.type === "user_message" || item.type === "agent_message" || item.type === "compaction" || isTimelineActivity(item) ||
-          (item.type === "notice" && item.level !== "info")) rows.push({ thread: summary, item, orderTime: time });
+      if (item.type !== "reasoning" || item.streaming || item.text.trim()) {
+        rows.push({ thread: summary, item, orderTime: time });
+      }
     }
   }
   return rows.sort((a, b) => a.orderTime - b.orderTime ||
-    a.thread.id.localeCompare(b.thread.id) || a.item.ordinal - b.item.ordinal);
+    (a.thread.id < b.thread.id ? -1 : a.thread.id > b.thread.id ? 1 : a.item.ordinal - b.item.ordinal));
+}
+
+export function projectHistory(group: HandoffGroup, sessions: OpenThread[]) {
+  const origins = new Map<string, LogicalRow & { folded: boolean }>();
+  const items = logicalRows(sessions).map((row, index): Item => {
+    const { thread, item } = row;
+    const id = logicalItemId(thread.id, item.id);
+    const folded = item.type === "user_message" ? foldHandoff(item, group.members, group.markers) : null;
+    origins.set(id, { ...row, folded: !!folded?.folded });
+    return {
+      ...(folded?.item ?? item),
+      id,
+      ordinal: index + 1,
+      turnId: item.turnId ? logicalItemId(thread.id, item.turnId) : null,
+    };
+  });
+  const active = sessions.find((session) => session.summary.id === group.active);
+  const fallback = active ?? sessions[0];
+  const thread: OpenThread | undefined = fallback && {
+    ...fallback,
+    items,
+    hasMore: sessions.some((session) => session.hasMore),
+    loadingOlder: sessions.some((session) => session.loadingOlder),
+    compacting: sessions.some((session) => session.compacting),
+    holdScrollForSend: active?.holdScrollForSend,
+    scrollSignal: 0,
+  };
+  return { origins, thread };
 }
 
 /** A handoff is available verbatim in its native thread, but should not duplicate
