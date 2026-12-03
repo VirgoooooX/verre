@@ -25,8 +25,6 @@ export const de: Record<ExtMessageKey, string> = {
   "command.waitForTurn": "Warte, bis der aktuelle Durchgang beendet ist.",
   "command.forkAfterTurn": "Wähle einen abgeschlossenen Durchgang, bis zu dem die neue Sitzung den Verlauf übernimmt.",
   "command.noForkTurns": "Keine abgeschlossenen Durchgänge zum Verzweigen.",
-  "settings.composerShowLimits": "Ratenlimits in der Kopfzeile zeigen",
-  "settings.composerShowContext": "Kontextnutzung in der Kopfzeile zeigen",
   "history.rollback": "In neuem Branch bearbeiten",
   "branch.pendingFork": "Branch von „{title}“ · vorheriger Kontext wird mit der ersten Nachricht gesendet",
   "branch.pendingEdit": "Bearbeiten aus „{title}“ · vorheriger Kontext wird beim Senden beigefügt",

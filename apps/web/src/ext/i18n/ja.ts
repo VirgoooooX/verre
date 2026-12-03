@@ -25,8 +25,6 @@ export const ja: Record<ExtMessageKey, string> = {
   "command.waitForTurn": "現在のターンが終わるまでお待ちください。",
   "command.forkAfterTurn": "新しい会話に残す最後の完了済みターンを選択してください。",
   "command.noForkTurns": "分岐できる完了済みのターンがありません。",
-  "settings.composerShowLimits": "ヘッダーにレート制限を表示",
-  "settings.composerShowContext": "ヘッダーにコンテキスト使用量を表示",
   "history.rollback": "新しいブランチで編集",
   "branch.pendingFork": "「{title}」からブランチ · 最初のメッセージに前のコンテキストが含まれます",
   "branch.pendingEdit": "「{title}」から編集して新規作成 · 送信時に前のコンテキストが含まれます",

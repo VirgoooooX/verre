@@ -2,7 +2,7 @@
 
 The computer running Verre hosts every agent session. Open **Settings → Remote access** on the host and pick a connection method. Paired browsers can browse threads, send or steer prompts, answer approval requests, and view read-only diffs and files inside known project folders.
 
-Host-only actions (adding or removing projects, changing settings, running agent sign-in, opening external apps, voice model setup, and managing pairings) stay restricted to the computer running Verre. See [SECURITY.md](../SECURITY.md) for the full boundary list.
+Host-only actions (adding or removing projects, changing settings, running agent sign-in, opening external apps, and managing pairings) stay restricted to the computer running Verre. See [SECURITY.md](../SECURITY.md) for the full boundary list.
 
 ## Basics
 
@@ -29,7 +29,6 @@ If pairing times out while the host already enrolled the device, click **Connect
 For a phone on the same Wi-Fi as the computer, with nothing else to install. Click **Start** next to **Local network**, then **Pair a device**, and scan the code with the phone.
 
 - The connection is plain HTTP and **not encrypted**: anyone on the same network can read the traffic. Use it only on networks you trust, such as at home. The pairing code still keeps other devices from taking control.
-- Phone browsers allow the microphone only over HTTPS, so voice input is unavailable over the local network.
 - Verre listens on the computer's private IPv4 address only (the interface that carries its internet route, same port as the desktop app when free). Windows asks about the firewall the first time; allow private networks.
 - If the computer's address changes (another Wi-Fi network, a new DHCP lease), stop and start local network access again, and reopen the new address on the phone.
 - Away from home, use Tailscale instead.

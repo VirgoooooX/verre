@@ -9,7 +9,6 @@ import {
   InfoIcon,
   KeyRoundIcon,
   MessageSquareIcon,
-  MicIcon,
   MonitorIcon,
   MoonIcon,
   PaletteIcon,
@@ -17,7 +16,6 @@ import {
   SlidersHorizontalIcon,
   SmartphoneIcon,
   SunIcon,
-  Trash2Icon,
 } from "lucide-react";
 import { Fragment, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { client } from "~/api/client";
@@ -79,7 +77,6 @@ import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
 import { BUILTIN_AGENT_IDS, CustomAgents } from "./CustomAgents";
 import { SignInMethods } from "../SignIn";
-import { voiceModelDescription, voiceModelLabel } from "../chat/VoiceButton";
 import { Markdown } from "../chat/Markdown";
 import { limitBarTone, limitTone, rateLimitSource, resetLabel, shortLimitLabel, shownPercent, snapshotAge } from "../chat/RateLimits";
 import { QrCodeSvg } from "../QrCode";
@@ -110,7 +107,6 @@ const SECTIONS: { id: SettingsSection; icon: typeof BotIcon }[] = [
   { id: "appearance", icon: PaletteIcon },
   { id: "notifications", icon: BellIcon },
   { id: "agents", icon: BotIcon },
-  { id: "voice", icon: MicIcon },
   { id: "remote", icon: GlobeIcon },
   { id: "about", icon: InfoIcon },
 ];
@@ -154,7 +150,6 @@ export function SettingsView({ section }: { section: SettingsSection }) {
             {section === "appearance" ? <AppearanceSection /> : null}
             {section === "notifications" ? <NotificationsSection /> : null}
             {section === "agents" ? <AgentsSection /> : null}
-            {section === "voice" ? <VoiceSection /> : null}
             {section === "remote" ? <RemoteSection /> : null}
             {section === "about" ? <AboutSection /> : null}
           </div>
@@ -700,196 +695,6 @@ function AgentRateLimits({ agent }: { agent: AgentInfo }) {
         </div>
       ) : null}
     </div>
-  );
-}
-
-function formatMb(bytes: number) {
-  return `${Math.max(1, Math.round(bytes / (1024 * 1024)))} MB`;
-}
-
-function VoiceSection() {
-  const t = useT();
-  const voice = useStore((s) => s.voice);
-  const progress = useStore((s) => s.voiceProgress);
-  const { settings, update } = useSettings();
-  const remoteClient = useStore((s) => s.app?.remoteClient ?? false);
-  const [draftUrl, setDraftUrl] = useState<string | null>(null);
-  const [draftModel, setDraftModel] = useState<string | null>(null);
-  const [draftGlossary, setDraftGlossary] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [pendingModel, setPendingModel] = useState<string | null>(null);
-  const endpointUrl = draftUrl ?? settings?.voice.endpointUrl ?? "";
-  const endpointModel = draftModel ?? settings?.voice.endpointModel ?? "";
-  const glossary = draftGlossary ?? Object.entries(settings?.voice.replacements ?? {})
-    .map(([from, to]) => `${from} = ${to}`).join("\n");
-  const endpointDisabled = remoteClient || !settings || saving;
-
-  useEffect(() => {
-    void actions.refreshVoice();
-  }, []);
-
-  const installing = !!voice?.installing || (!!progress && !progress.done);
-  const percent = progress && progress.totalBytes > 0 ? Math.min(100, Math.round((progress.downloadedBytes / progress.totalBytes) * 100)) : 0;
-
-  const saveVoice = async () => {
-    const replacements: Record<string, string> = {};
-    for (const line of glossary.split("\n")) {
-      const idx = line.indexOf("=");
-      if (idx > 0) {
-        const from = line.slice(0, idx).trim();
-        const to = line.slice(idx + 1).trim();
-        if (from) replacements[from] = to;
-      }
-    }
-    setSaving(true);
-    const next = await update({
-      voice: {
-        endpointUrl: endpointUrl.trim() || null,
-        endpointModel: endpointModel.trim() || null,
-        replacements,
-      },
-    });
-    if (next) {
-      setDraftUrl(null);
-      setDraftModel(null);
-      setDraftGlossary(null);
-      await actions.refreshVoice();
-    }
-    setSaving(false);
-  };
-
-  const models = voice?.models ?? [];
-  const busy = remoteClient || installing;
-
-  return (
-    <section className="flex flex-col gap-6">
-      <div>
-        <SectionTitle title={t("settings.voice")} action={voice?.mode === "endpoint" ? <Badge variant="info">{t("voice.endpointActive")}</Badge> : undefined} />
-        {remoteClient ? <p className="mb-3 text-xs text-muted-foreground">{t("settings.desktopOnly")}</p> : null}
-        <h3 className="mb-2 text-sm font-medium text-muted-foreground">{t("voice.models")}</h3>
-        <Group>
-          {models.length === 0 ? (
-            <Row label={<span className="text-muted-foreground">{voice ? voice.modelName : t("common.loading")}</span>} />
-          ) : null}
-          {models.map((model) => {
-            const pending = installing && (pendingModel ?? voice?.activeModelId) === model.id;
-            return (
-              <Row
-                key={model.id}
-                label={
-                  <span className="flex flex-wrap items-center gap-2">
-                    <span>{voiceModelLabel(t, model)}</span>
-                    {model.installed && model.active ? (
-                      <Badge variant="success">{t("voice.active")}</Badge>
-                    ) : model.installed ? (
-                      <Badge variant="secondary">{t("voice.installed")}</Badge>
-                    ) : (
-                      <Badge variant="outline">{t("voice.notInstalled")}</Badge>
-                    )}
-                  </span>
-                }
-                hint={
-                  model.installed
-                    ? `${voiceModelDescription(t, model)} · ${t("voice.diskUsage", { size: formatMb(model.installedBytes) })}`
-                    : voiceModelDescription(t, model)
-                }
-              >
-                {pending ? (
-                  <Button size="sm" disabled>
-                    <Spinner className="size-3.5" />
-                    {percent}%
-                  </Button>
-                ) : model.installed ? (
-                  <>
-                    {model.active ? null : (
-                      <Button size="sm" variant="outline" disabled={busy} onClick={() => void actions.useVoiceModel(model.id)}>
-                        {t("voice.use")}
-                      </Button>
-                    )}
-                    <Button size="sm" variant="destructive-outline" disabled={busy} onClick={() => void actions.uninstallVoice(model.id)}>
-                      <Trash2Icon />
-                      {t("voice.uninstall")}
-                    </Button>
-                  </>
-                ) : (
-                  <Button
-                    size="sm"
-                    variant={model.active ? "default" : "outline"}
-                    disabled={busy || voice?.supported === false}
-                    onClick={() => {
-                      setPendingModel(model.id);
-                      void actions.installVoice(model.id).finally(() => setPendingModel(null));
-                    }}
-                  >
-                    <DownloadIcon />
-                    {t("voice.download")}
-                  </Button>
-                )}
-              </Row>
-            );
-          })}
-          {installing ? (
-            <div className="flex flex-col gap-1.5 px-4 py-3">
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                <div className="h-full bg-primary transition-[width]" style={{ width: `${percent}%` }} />
-              </div>
-              <div className="flex items-center justify-between text-xs tabular-nums text-muted-foreground">
-                <span>{t(progress?.stage.startsWith("extracting") ? "voice.extracting" : "voice.downloading")}</span>
-                <span>
-                  {progress?.totalBytes ? `${formatMb(progress.downloadedBytes)} / ${formatMb(progress.totalBytes)}` : `${percent}%`}
-                </span>
-              </div>
-            </div>
-          ) : null}
-          {voice?.error ? <div className="px-4 py-2.5 text-xs text-destructive-foreground">{voice.error}</div> : null}
-        </Group>
-      </div>
-      <div>
-        <h3 className="mb-2 text-sm font-medium text-muted-foreground">{t("voice.endpointSection")}</h3>
-        <Group>
-          <div className="flex flex-col gap-3 px-4 py-3">
-            <div className="flex flex-col gap-1.5">
-              <Label>{t("voice.endpointUrl")}</Label>
-              <Input
-                value={endpointUrl}
-                disabled={endpointDisabled}
-                placeholder="http://127.0.0.1:8080/v1/audio/transcriptions"
-                onChange={(event) => setDraftUrl(event.target.value)}
-                className="font-mono text-xs sm:text-xs"
-              />
-              <span className="text-xs text-muted-foreground">{t("voice.endpointUrlHint")}</span>
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label>{t("voice.endpointModel")}</Label>
-              <Input
-                value={endpointModel}
-                disabled={endpointDisabled}
-                placeholder="whisper-1"
-                onChange={(event) => setDraftModel(event.target.value)}
-                className="font-mono text-xs sm:text-xs"
-              />
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label>{t("voice.glossary")}</Label>
-              <Textarea
-                rows={4}
-                value={glossary}
-                disabled={endpointDisabled}
-                placeholder={"claude code = Claude Code\n维尔 = Verre"}
-                onChange={(event) => setDraftGlossary(event.target.value)}
-                className="font-mono text-xs sm:text-xs"
-              />
-              <span className="text-xs text-muted-foreground">{t("voice.glossaryHint")}</span>
-            </div>
-            <div className="flex justify-end">
-              <Button size="sm" disabled={endpointDisabled} onClick={() => void saveVoice()}>
-                {t("common.save")}
-              </Button>
-            </div>
-          </div>
-        </Group>
-      </div>
-    </section>
   );
 }
 

@@ -39,10 +39,7 @@ zstd = { version = "0.13", default-features = false, optional = true }
 open = "5"
 base64 = "0.22"
 futures-util = "0.3"
-libloading = "0.8"
-tar = "0.4"
-bzip2-rs = "0.1"
-reqwest = { version = "0.13", default-features = false, features = ["stream", "multipart", "json", "native-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls"] }
 memchr = "2.8.3"
 
 [dev-dependencies]
@@ -53,7 +50,7 @@ name = "websocket"
 harness = false
 
 [target."cfg(windows)".dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_LibraryLoader"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_IO"] }
 winreg = { version = "0.55", optional = true }
 
 [target."cfg(unix)".dependencies]

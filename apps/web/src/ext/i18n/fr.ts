@@ -25,8 +25,6 @@ export const fr: Record<ExtMessageKey, string> = {
   "command.waitForTurn": "Attendez la fin du tour en cours.",
   "command.forkAfterTurn": "Choisissez le dernier tour terminé à conserver dans la nouvelle conversation.",
   "command.noForkTurns": "Aucun tour terminé depuis lequel créer une branche.",
-  "settings.composerShowLimits": "Afficher les limites dans l’en-tête",
-  "settings.composerShowContext": "Afficher le contexte dans l’en-tête",
   "history.rollback": "Modifier dans une nouvelle branche",
   "branch.pendingFork": "Branche depuis « {title} » · le contexte précédent sera inclus dans votre premier message",
   "branch.pendingEdit": "Modification depuis « {title} » · le contexte précédent sera inclus à l’envoi",

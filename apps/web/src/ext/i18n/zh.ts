@@ -25,8 +25,6 @@ export const zh: Record<ExtMessageKey, string> = {
   "command.waitForTurn": "请等待当前回合结束。",
   "command.forkAfterTurn": "选择一个已完成的回合，新会话会保留到该回合为止。",
   "command.noForkTurns": "暂无可用于分叉的已完成回合。",
-  "settings.composerShowLimits": "标题栏显示账户额度",
-  "settings.composerShowContext": "标题栏显示上下文占用",
   "history.rollback": "从这里编辑并新开",
   "branch.pendingFork": "从「{title}」开分支 · 发送首条消息时自动带入前序上下文",
   "branch.pendingEdit": "从「{title}」编辑并新开 · 发送时自动带入前序上下文",

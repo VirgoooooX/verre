@@ -24,7 +24,6 @@ import type {
   ThreadSummary,
   ThreadUsage,
   UpdateCheckResult,
-  VoiceStatus,
   WorktreesResult,
 } from "~/api/types";
 import { translate } from "~/i18n";
@@ -94,9 +93,9 @@ export type Route =
   | { view: "new"; projectPath: string | null; agentId: string | null }
   | { view: "settings"; section: SettingsSection };
 
-export type SettingsSection = "general" | "threads" | "appearance" | "notifications" | "agents" | "voice" | "remote" | "about";
+export type SettingsSection = "general" | "threads" | "appearance" | "notifications" | "agents" | "remote" | "about";
 
-export const SETTINGS_SECTIONS: readonly SettingsSection[] = ["general", "threads", "appearance", "notifications", "agents", "voice", "remote", "about"];
+export const SETTINGS_SECTIONS: readonly SettingsSection[] = ["general", "threads", "appearance", "notifications", "agents", "remote", "about"];
 
 export type RightDrawer =
   | { kind: "raw" }
@@ -174,8 +173,6 @@ interface State {
   gitStatus: Record<string, GitStatusResult>;
   /** Read-only list of Git worktrees per working directory. */
   worktrees: Record<string, WorktreesResult>;
-  voice: VoiceStatus | null;
-  voiceProgress: { stage: string; downloadedBytes: number; totalBytes: number; done: boolean; error: string | null } | null;
   updateCheck: UpdateCheckResult | null;
   updateChecking: boolean;
   updateInstalling: boolean;
@@ -252,8 +249,6 @@ export const useStore = create<State>(() => ({
   unreadCompleted: getStoredUnreadCompleted(),
   gitStatus: {},
   worktrees: {},
-  voice: null,
-  voiceProgress: null,
   updateCheck: null,
   updateChecking: false,
   updateInstalling: false,
@@ -486,10 +481,6 @@ function handleEvent(event: ServerEvent) {
     case "app.navigate":
       actions.navigate({ view: "thread", threadId: event.data.threadId });
       break;
-    case "voice.progress":
-      set({ voiceProgress: event.data });
-      if (event.data.done) void actions.refreshVoice();
-      break;
     case "update.progress":
       set({
         updateProgress: event.data,
@@ -628,12 +619,11 @@ function fetchAgents(refresh: boolean): Promise<AgentInfo[]> {
 async function loadLists() {
   const api = client();
   void fetchAgents(false).catch((error) => toast.error(errorMessage(error)));
-  const [projects, settings, voice] = await Promise.all([
+  const [projects, settings] = await Promise.all([
     api.request("projects.list", {}),
     api.request("settings.get", {}).catch(() => null),
-    api.request("voice.status", {}).catch(() => null),
   ]);
-  set({ projects: projects.projects, ...(settings ? { settings } : {}), ...(voice ? { voice } : {}) });
+  set({ projects: projects.projects, ...(settings ? { settings } : {}) });
   await loadThreads();
   await loadHandoffGroups();
 }
@@ -1680,53 +1670,6 @@ export const actions = {
       const unconfirmedDrafts = { ...get().unconfirmedDrafts };
       delete unconfirmedDrafts[key];
       set({ unconfirmedDrafts });
-    }
-  },
-
-  async refreshVoice() {
-    try {
-      const voice = await client().request("voice.status", {});
-      set({ voice });
-      return voice;
-    } catch {
-      return null;
-    }
-  },
-
-  /** Downloads a local voice model (the active one when `modelId` is omitted). A model
-   * downloaded on purpose becomes the active one. */
-  async installVoice(modelId?: string): Promise<boolean> {
-    set({ voiceProgress: { stage: "downloading_runtime", downloadedBytes: 0, totalBytes: 1, done: false, error: null } });
-    try {
-      const voice = await client().request("voice.install", modelId ? { modelId } : {});
-      set({ voice, voiceProgress: null });
-      if (modelId && voice.activeModelId !== modelId) await actions.useVoiceModel(modelId);
-      return true;
-    } catch (error) {
-      set({ voiceProgress: null });
-      toast.error(errorMessage(error));
-      void actions.refreshVoice();
-      return false;
-    }
-  },
-
-  async uninstallVoice(modelId?: string) {
-    try {
-      const voice = await client().request("voice.uninstall", modelId ? { modelId } : {});
-      set({ voice, voiceProgress: null });
-    } catch (error) {
-      toast.error(errorMessage(error));
-    }
-  },
-
-  async useVoiceModel(modelId: string): Promise<VoiceStatus | null> {
-    try {
-      const settings = await client().request("settings.update", { patch: { voice: { modelId } } as never });
-      set({ settings });
-      return await actions.refreshVoice();
-    } catch (error) {
-      toast.error(errorMessage(error));
-      return null;
     }
   },
 

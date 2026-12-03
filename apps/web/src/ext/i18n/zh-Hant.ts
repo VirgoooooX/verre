@@ -25,8 +25,6 @@ export const zhHant: Record<ExtMessageKey, string> = {
   "command.waitForTurn": "請等待目前回合結束。",
   "command.forkAfterTurn": "選擇一個已完成的回合，新會話會保留到該回合為止。",
   "command.noForkTurns": "目前沒有可供分支的已完成回合。",
-  "settings.composerShowLimits": "在標題列顯示配額限制",
-  "settings.composerShowContext": "在標題列顯示上下文用量",
   "history.rollback": "從這裡編輯並新開",
   "branch.pendingFork": "從「{title}」開分支 · 傳送首則訊息時自動帶入前序上下文",
   "branch.pendingEdit": "從「{title}」編輯並新開 · 傳送時自動帶入前序上下文",

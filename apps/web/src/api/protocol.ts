@@ -61,10 +61,6 @@ import type { ThreadsListResult } from "./bindings/ThreadsListResult";
 import type { UpdateCheckResult } from "./bindings/UpdateCheckResult";
 import type { UpdateInstallParams } from "./bindings/UpdateInstallParams";
 import type { UpdateInstallResult } from "./bindings/UpdateInstallResult";
-import type { VoiceModelParams } from "./bindings/VoiceModelParams";
-import type { VoiceStatus } from "./bindings/VoiceStatus";
-import type { VoiceTranscribeParams } from "./bindings/VoiceTranscribeParams";
-import type { VoiceTranscribeResult } from "./bindings/VoiceTranscribeResult";
 import type { WorkspaceFileParams } from "./bindings/WorkspaceFileParams";
 import type { WorkspaceFileResult } from "./bindings/WorkspaceFileResult";
 import type { WorkspacePathParams } from "./bindings/WorkspacePathParams";
@@ -163,11 +159,6 @@ export interface Methods {
   "remote.set": [RemoteSetParams, RemoteStatus];
   "remote.createPairing": [Empty, Pairing];
   "remote.revokeDevice": [RemoteRevokeParams, RemoteStatus];
-  "voice.status": [Empty, VoiceStatus];
-  "voice.install": [VoiceModelParams, VoiceStatus];
-  "voice.uninstall": [VoiceModelParams, VoiceStatus];
-  "voice.transcribe": [VoiceTranscribeParams, VoiceTranscribeResult];
-  "voice.warmup": [Empty, Empty];
 }
 
 export type Method = keyof Methods;

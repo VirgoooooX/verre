@@ -25,8 +25,6 @@ export const es: Record<ExtMessageKey, string> = {
   "command.waitForTurn": "Espera a que termine el turno actual.",
   "command.forkAfterTurn": "Elige un turno completado. La nueva conversación conservará el historial hasta ese turno.",
   "command.noForkTurns": "No hay turnos completados desde los que bifurcar.",
-  "settings.composerShowLimits": "Mostrar límites de uso en la cabecera",
-  "settings.composerShowContext": "Mostrar uso de contexto en la cabecera",
   "history.rollback": "Editar en nueva rama",
   "branch.pendingFork": "Rama desde «{title}» · el contexto previo se incluirá en tu primer mensaje",
   "branch.pendingEdit": "Editando desde «{title}» · el contexto previo se incluirá al enviar",

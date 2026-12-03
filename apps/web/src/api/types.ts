@@ -52,12 +52,6 @@ export type { ToolKind } from "./bindings/ToolKind";
 export type { UpdateCheckResult } from "./bindings/UpdateCheckResult";
 export type { UpdateInstallParams } from "./bindings/UpdateInstallParams";
 export type { UpdateInstallResult } from "./bindings/UpdateInstallResult";
-export type { VoiceModelInfo } from "./bindings/VoiceModelInfo";
-export type { VoiceModelParams } from "./bindings/VoiceModelParams";
-export type { VoiceSettings } from "./bindings/VoiceSettings";
-export type { VoiceStatus } from "./bindings/VoiceStatus";
-export type { VoiceTranscribeParams } from "./bindings/VoiceTranscribeParams";
-export type { VoiceTranscribeResult } from "./bindings/VoiceTranscribeResult";
 export type { JsonValue } from "./bindings/serde_json/JsonValue";
 
 import type { Item } from "./bindings/Item";

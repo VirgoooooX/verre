@@ -213,7 +213,8 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
         path.join(".verre/config.json"),
         json!({
             "agents": {"fake": {"enabled": true, "extraArgs": ["--fixture"], "env": {"CUSTOM": "local-value"}}},
-            "customAcpAgents": [{"id": "example", "name": "Example", "command": "example", "env": {"CUSTOM": "custom-value"}}]
+            "customAcpAgents": [{"id": "example", "name": "Example", "command": "example", "env": {"CUSTOM": "custom-value"}}],
+            "voice": {"modelId": "sense-voice", "endpointUrl": "http://127.0.0.1:9000/v1/audio/transcriptions"}
         }).to_string(),
     ).unwrap();
     let fake = Arc::new(Fake {
@@ -471,6 +472,7 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
     );
     let local_settings = first.call("settings.get", json!({})).await;
     let remote_settings = remote.call("settings.get", json!({})).await;
+    assert!(local_settings.get("voice").is_none());
     assert_eq!(
         local_settings["agents"]["fake"]["env"]["CUSTOM"],
         "local-value"

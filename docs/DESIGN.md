@@ -29,7 +29,7 @@ A read-only checkout lives at `.orchestra/ref/t3code` during development (not sh
 
 - **Adopt:** visual restraint, spacing, typography, component ergonomics, muted treatment of secondary/danger indicators, responsive collapse behavior, clear domain grouping in Settings.
 - **Reject:** anything tied to T3 Code's agent harness role — prompt or MCP injection, bundled orchestration workflows, scheduled tasks/cloud harness tabs, Electron/Node weight, agent-specific UI favoritism, or copying T3 Code's name, trademarks, and icons.
-- **Verre-only features** (cross-agent history, parent/child session links, raw wire log, offline voice, private remote pairing) must reuse T3 Code's visual grammar and progressive-disclosure layering instead of inventing a new style.
+- **Verre-only features** (cross-agent history, parent/child session links, raw wire log, private remote pairing) must reuse T3 Code's visual grammar and progressive-disclosure layering instead of inventing a new style.
 
 ## Anti-bloat rules by surface
 
@@ -42,7 +42,7 @@ A read-only checkout lives at `.orchestra/ref/t3code` during development (not sh
 ### Settings information architecture
 
 - **Prefer defaults over switches.** Before adding a setting, ask whether a better default eliminates the need for a toggle.
-- **Never treat "General" as a junk drawer.** Group settings by clear user domain (`General`, `Threads`, `Appearance`, `Notifications`, `Agents`, `Voice`, `Remote`, `About`).
+- **Never treat "General" as a junk drawer.** Group settings by clear user domain (`General`, `Threads`, `Appearance`, `Notifications`, `Agents`, `Remote`, `About`).
 - **Split proactively:** when a sub-domain grows past ~2 related controls (for example notifications/badges/sounds) or a section grows beyond ~6 rows, give it its own section rather than stacking unrelated rows together.
 - **Scale agent lists cleanly:** when many agents are supported, highlight installed/enabled agents first and fold uninstalled agents behind an expandable section.
 

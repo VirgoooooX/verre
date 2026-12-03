@@ -226,7 +226,7 @@ impl UpdateDriver for DesktopUpdater {
                         error: None,
                     });
 
-                    // Release managed child agents and native voice libraries before running the installer.
+                    // Release managed child agents before running the installer.
                     if let Some(core) = core.upgrade() {
                         let _ =
                             tokio::time::timeout(Duration::from_secs(5), core.prepare_for_update())

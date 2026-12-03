@@ -22,7 +22,6 @@ use crate::{
     sessions::Sessions,
     storage::{Filter, Index},
     updater::{GithubReleasesUpdater, UpdateDriver},
-    voice::VoiceManager,
     workspace,
 };
 
@@ -51,7 +50,6 @@ pub struct Core {
     pub(crate) history_requested: Notify,
     pub(crate) project_refresh_requested: AtomicBool,
     shutting_down: AtomicBool,
-    voice: VoiceManager,
     updater: RwLock<Arc<dyn UpdateDriver>>,
     pub home: Home,
 }
@@ -86,11 +84,6 @@ impl Core {
             Ok(_) => {}
             Err(error) => home.log(&format!("Could not read Verre session origins: {error}")),
         }
-        if let Ok(voice_root) = home.voice_root() {
-            if voice_root.is_dir() {
-                crate::voice::cleanup_stale_temp(&voice_root, Some(Duration::from_secs(1800)));
-            }
-        }
         let external_rate_limits = rate_limits::load(home.root()).unwrap_or_default();
         Arc::new(Self {
             home,
@@ -114,7 +107,6 @@ impl Core {
             history_requested: Notify::new(),
             project_refresh_requested: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
-            voice: VoiceManager::default(),
             updater: RwLock::new(Arc::new(GithubReleasesUpdater)),
         })
     }
@@ -338,7 +330,6 @@ impl Core {
             self.registry()
                 .release_idle(|id| self.sessions.has_live(id), idle)
                 .await;
-            self.voice.evict_idle(Duration::from_secs(300)).await;
             self.log_native_drift();
         }
     }
@@ -349,7 +340,6 @@ impl Core {
             tasks.spawn(async move { thread.shutdown().await });
         }
         while tasks.join_next().await.is_some() {}
-        self.voice.unload().await;
         self.registry().shutdown().await;
         self.log_native_drift();
     }
@@ -1060,19 +1050,13 @@ impl Core {
         let agents_changed =
             params.patch.get("agents").is_some() || params.patch.get("customAcpAgents").is_some();
         let refresh = self.detection_refresh.lock().await;
-        let (updated, (voice_changed, replacement)) =
+        let (updated, replacement) =
             self.home
                 .update_settings(params.patch, |previous, current| {
-                    crate::voice::validate_settings(&current.voice)?;
-                    let voice_changed = previous.voice != current.voice;
-                    let replacement = agents_changed
+                    agents_changed
                         .then(|| self.registry().reconfigure(previous, current))
-                        .transpose()?;
-                    Ok((voice_changed, replacement))
+                        .transpose()
                 })?;
-        if voice_changed {
-            self.voice.unload().await;
-        }
         if let Some((next, retired)) = replacement {
             let prior_agents = self.detection.read().unwrap().agents.clone();
             retired.retire();
@@ -1593,53 +1577,6 @@ impl Core {
         match self.projects() {
             Ok(projects) => self.publish(ServerEvent::ProjectsUpdated { projects }),
             Err(error) => self.home.log(&format!("Could not list projects: {error}")),
-        }
-    }
-
-    pub(crate) fn voice_status(&self) -> Result<VoiceStatus> {
-        let root = self.home.voice_root()?;
-        let settings = self.home.settings();
-        Ok(self.voice.status(&root, &settings.voice))
-    }
-
-    pub(crate) async fn voice_install(
-        self: &Arc<Self>,
-        params: VoiceModelParams,
-    ) -> Result<VoiceStatus> {
-        let root = self.home.voice_root()?;
-        let settings = self.home.settings();
-        let core = Arc::clone(self);
-        self.voice
-            .install(
-                root,
-                &settings.voice,
-                params.model_id.as_deref(),
-                move |event| core.publish(event),
-            )
-            .await
-    }
-
-    pub(crate) async fn voice_uninstall(&self, params: VoiceModelParams) -> Result<VoiceStatus> {
-        let root = self.home.voice_root()?;
-        let settings = self.home.settings();
-        self.voice
-            .uninstall(&root, &settings.voice, params.model_id.as_deref())
-            .await
-    }
-
-    pub(crate) async fn voice_transcribe(
-        &self,
-        params: VoiceTranscribeParams,
-    ) -> Result<VoiceTranscribeResult> {
-        let root = self.home.voice_root()?;
-        let settings = self.home.settings();
-        self.voice.transcribe(&root, &settings.voice, params).await
-    }
-
-    pub fn voice_warmup(&self) {
-        if let Ok(root) = self.home.voice_root() {
-            let settings = self.home.settings();
-            self.voice.warmup(root, settings.voice);
         }
     }
 

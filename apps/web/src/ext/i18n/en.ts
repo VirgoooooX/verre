@@ -23,8 +23,6 @@ export const en = {
   "command.waitForTurn": "Wait for the current turn to finish.",
   "command.forkAfterTurn": "Choose a completed turn to keep through in the new conversation.",
   "command.noForkTurns": "No completed turns to fork from.",
-  "settings.composerShowLimits": "Show rate limits in header",
-  "settings.composerShowContext": "Show context usage in header",
   "history.rollback": "Edit in new branch",
   "branch.pendingFork": "Branching from \"{title}\" · prior context will be included in your first message",
   "branch.pendingEdit": "Editing from \"{title}\" · prior context will be included when sent",

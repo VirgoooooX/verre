@@ -25,8 +25,6 @@ export const ko: Record<ExtMessageKey, string> = {
   "command.waitForTurn": "현재 턴이 끝날 때까지 기다리세요.",
   "command.forkAfterTurn": "새 대화에 포함할 마지막 완료된 턴을 선택하세요.",
   "command.noForkTurns": "분기할 수 있는 완료된 턴이 없습니다.",
-  "settings.composerShowLimits": "헤더에 사용량 한도 표시",
-  "settings.composerShowContext": "헤더에 컨텍스트 사용량 표시",
   "history.rollback": "새 브랜치에서 편집",
   "branch.pendingFork": "\"{title}\"에서 분기 · 첫 메시지에 이전 컨텍스트가 포함됩니다",
   "branch.pendingEdit": "\"{title}\"에서 편집해 새로 시작 · 전송 시 이전 컨텍스트가 포함됩니다",

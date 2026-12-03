@@ -25,7 +25,7 @@ enabled **Resume remote access at launch** and it was on when Verre last quit.
 ## Local data & raw wire logs (`~/.verre`)
 
 - **`config.json`**: application settings (`Settings`), including agent paths,
-  custom ACP commands, voice config, and notification preferences.
+  custom ACP commands and notification preferences.
 - **`state.json`**: local bootstrap token, SHA-256 hashes of local/paired
   session tokens (plaintext paired tokens are never stored), per-device UI
   preferences, thread/project overlays, cached agent options, and rate-limit
@@ -56,10 +56,9 @@ Paired remote browsers share the UI over HTTPS with strict host-only guards:
   own UI preferences, and revoke its own pairing.
 - **Desktop-only (blocked remotely)**: browsing or reading outside known
   project roots, `projects.add` / `projects.remove`, `settings.update`,
-  `agents.authenticate`, `workspace.openExternal`, `voice.install` /
-  `voice.uninstall`, `remote.set` / `remote.createPairing`, `app.notify`, and
-  `app.setBadge`. `settings.get` masks all agent environment variable values as
-  `***`.
+  `agents.authenticate`, `workspace.openExternal`, `remote.set` /
+  `remote.createPairing`, `app.notify`, and `app.setBadge`. `settings.get`
+  masks all agent environment variable values as `***`.
 
 ## Reporting a vulnerability
 

@@ -16,7 +16,6 @@ import { composerControlClass } from "./OptionPicker";
 import { HarnessModelPicker } from "~/ext/model-picker/HarnessModelPicker";
 import { ComposerUsage } from "~/ext/model-picker/ComposerUsage";
 import { rateLimitSource } from "./RateLimits";
-import { VoiceButton } from "./VoiceButton";
 
 type Trigger = { kind: "mention" | "command"; query: string; start: number; end: number };
 
@@ -105,40 +104,12 @@ export function Composer(props: ComposerProps) {
   const [dragging, setDragging] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const voiceCaretRef = useRef<{ draftKey: string; start: number; end: number } | null>(null);
 
   const setDraft = (text: string) => actions.updateDraft(props.draftKey, (current) => ({ ...current, text }));
   const appendAttachments = (images: Omit<DraftAttachment, "id">[]) => {
     if (!images.length) return;
     const added = images.map((image) => ({ ...image, id: nextAttachmentId() }));
     actions.updateDraft(props.draftKey, (current) => ({ ...current, attachments: [...current.attachments, ...added] }));
-  };
-
-  useEffect(() => {
-    voiceCaretRef.current = null;
-  }, [props.draftKey]);
-
-  const insertTranscript = (spoken: string) => {
-    const area = textareaRef.current;
-    const current = useStore.getState().drafts[props.draftKey]?.text ?? "";
-    const focused = area && document.activeElement === area;
-    const remembered = voiceCaretRef.current?.draftKey === props.draftKey ? voiceCaretRef.current : null;
-    const start = focused ? area.selectionStart : Math.min(current.length, remembered?.start ?? current.length);
-    const end = focused ? area.selectionEnd : Math.min(current.length, remembered?.end ?? start);
-    const before = current.slice(0, start);
-    const after = current.slice(end);
-    const needLeadSpace = before.length > 0 && /[A-Za-z0-9]$/.test(before) && /^[A-Za-z0-9]/.test(spoken);
-    const needTrailSpace = after.length > 0 && /[A-Za-z0-9]$/.test(spoken) && /^[A-Za-z0-9]/.test(after);
-    const inserted = `${needLeadSpace ? " " : ""}${spoken}${needTrailSpace ? " " : ""}`;
-    const next = before + inserted + after;
-    setDraft(next);
-    const caret = start + inserted.length;
-    voiceCaretRef.current = { draftKey: props.draftKey, start: caret, end: caret };
-    requestAnimationFrame(() => {
-      if (textareaRef.current && document.activeElement === textareaRef.current) {
-        textareaRef.current.setSelectionRange(caret, caret);
-      }
-    });
   };
 
   useLayoutEffect(() => {
@@ -405,19 +376,10 @@ export function Composer(props: ComposerProps) {
       actions.updateDraft(props.draftKey, (current) => {
         const keptAttachments = current.attachments.filter((attachment) => !attachments.includes(attachment));
         if (current.text === text) {
-          if (voiceCaretRef.current?.draftKey === props.draftKey) {
-            voiceCaretRef.current = { draftKey: props.draftKey, start: 0, end: 0 };
-          }
           return { text: "", attachments: keptAttachments, mentioned: [] };
         }
         if (text && current.text.startsWith(text)) {
           const remainder = current.text.slice(text.length).replace(/^\s+/, "");
-          const removed = current.text.length - remainder.length;
-          if (voiceCaretRef.current?.draftKey === props.draftKey) {
-            const start = Math.max(0, voiceCaretRef.current.start - removed);
-            const end = Math.max(start, voiceCaretRef.current.end - removed);
-            voiceCaretRef.current = { draftKey: props.draftKey, start, end };
-          }
           return { text: remainder, attachments: keptAttachments, mentioned: [] };
         }
         return { text: current.text, attachments: keptAttachments, mentioned: current.mentioned };
@@ -601,30 +563,13 @@ export function Composer(props: ComposerProps) {
           disabled={props.readOnly && !props.conversation}
           placeholder={props.placeholder}
           onChange={(event) => {
-            voiceCaretRef.current = {
-              draftKey: props.draftKey,
-              start: event.target.selectionStart,
-              end: event.target.selectionEnd,
-            };
             setDraft(event.target.value);
             updateTrigger(event.target.value, event.target.selectionStart);
           }}
           onSelect={(event) => {
-            if (document.activeElement === event.currentTarget) {
-              voiceCaretRef.current = {
-                draftKey: props.draftKey,
-                start: event.currentTarget.selectionStart,
-                end: event.currentTarget.selectionEnd,
-              };
-            }
             updateTrigger(event.currentTarget.value, event.currentTarget.selectionStart);
           }}
-          onBlur={(event) => {
-            voiceCaretRef.current = {
-              draftKey: props.draftKey,
-              start: event.currentTarget.selectionStart,
-              end: event.currentTarget.selectionEnd,
-            };
+          onBlur={() => {
             setTimeout(() => setTrigger(null), 120);
           }}
           onPaste={(event) => {
@@ -720,7 +665,6 @@ export function Composer(props: ComposerProps) {
             }}
           />
           <div className="flex shrink-0 items-center gap-1.5">
-            {!props.readOnly && window.isSecureContext ? <VoiceButton disabled={sending} onTranscript={insertTranscript} /> : null}
             {showStop ? (
               <Tip label={t("composer.stop")}>
                 <button

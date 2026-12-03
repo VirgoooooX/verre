@@ -3,7 +3,6 @@ import type { AgentDefaults } from "./AgentDefaults";
 import type { AgentSettings } from "./AgentSettings";
 import type { CustomAcpAgent } from "./CustomAcpAgent";
 import type { NotificationSettings } from "./NotificationSettings";
-import type { VoiceSettings } from "./VoiceSettings";
 
 export type Settings = { 
 /**
@@ -33,4 +32,4 @@ externalEditor: string | null,
 /**
  * Show native desktop notifications when background threads need input or finish.
  */
-notificationsEnabled: boolean, notifications: NotificationSettings, voice: VoiceSettings, };
+notificationsEnabled: boolean, notifications: NotificationSettings, };

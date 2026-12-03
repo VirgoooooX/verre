@@ -4,7 +4,7 @@ import { createHash, X509Certificate } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { createServer, request as requestHttp } from "node:http";
+import { request as requestHttp } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
@@ -44,7 +44,6 @@ let socket;
 let sessionId;
 let send;
 let testError;
-let voiceServer;
 let remoteProxy;
 
 async function startRemoteProxy(endpoint) {
@@ -139,7 +138,6 @@ try {
   browser = spawn(browserPath, [
     "--headless", "--disable-gpu", "--no-first-run", "--remote-debugging-port=0",
     "--disable-back-forward-cache",
-    "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
     ...(remoteProxy?.browserFlags ?? []),
     `--user-data-dir=${profile}`, "about:blank",
   ], { stdio: "ignore" });
@@ -629,86 +627,7 @@ try {
   await click('button[aria-label="Stop"]');
   await waitFor(() => evaluate(`!document.querySelector('[data-docked-request], button[aria-label="Stop"]')`), "cancelled approval and idle composer");
 
-  const recordings = [];
-  voiceServer = createServer(async (request, response) => {
-    const chunks = [];
-    for await (const chunk of request) chunks.push(chunk);
-    recordings.push({ method: request.method, path: request.url, body: Buffer.concat(chunks) });
-    response.writeHead(200, { "Content-Type": "application/json" });
-    response.end(JSON.stringify({ text: "verre voice input" }));
-  }).listen(0, "127.0.0.1");
-  await once(voiceServer, "listening");
-  await send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
-    const getUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
-    const requests = window.testMicrophone = [];
-    navigator.mediaDevices.getUserMedia = async (constraints) => {
-      const request = {};
-      requests.push(request);
-      await new Promise((resolve) => { request.allow = resolve; });
-      const stream = await getUserMedia(constraints);
-      request.tracks = stream.getTracks();
-      return stream;
-    };
-  })()` });
-  await send("Page.navigate", { url: new URL("/settings/voice?lang=en", endpoint).href });
-  const transcriptionUrl = `http://127.0.0.1:${voiceServer.address().port}/v1/audio/transcriptions`;
-  await click('input[placeholder*="/v1/audio/transcriptions"]');
-  await send("Input.insertText", { text: transcriptionUrl });
-  assert.equal(await evaluate("document.activeElement.value"), transcriptionUrl, "Entered transcription URL");
-  await click('textarea[placeholder*="Claude Code"]');
-  await send("Input.insertText", { text: "verre = Verre" });
-  assert.equal(await evaluate("document.activeElement.value"), "verre = Verre", "Entered glossary");
-  await click("button", "Save");
-  await textOnScreen("Local endpoint");
-  await send("Page.reload");
-  await waitFor(() => evaluate(`(() => {
-    const endpoint = document.querySelector('input[placeholder*="/v1/audio/transcriptions"]');
-    const glossary = document.querySelector('textarea[placeholder*="Claude Code"]');
-    return endpoint?.value === ${JSON.stringify(transcriptionUrl)} && glossary?.value === "verre = Verre";
-  })()`), "saved voice settings after reload");
-  await textOnScreen("Local endpoint");
-  await click('button[aria-label="New thread"]');
-  const dictate = 'button[aria-label="Voice input"]';
-  await click(dictate);
-  await waitFor(() => evaluate(`testMicrophone.length === 1`), "pending microphone permission");
-  await click('button[aria-label="Settings"]');
-  await waitFor(() => evaluate(`location.pathname.startsWith("/settings")`), "navigation while requesting the microphone");
-  await evaluate(`testMicrophone[0].allow()`);
-  await waitFor(() => evaluate(`testMicrophone[0].tracks?.[0].readyState === "ended"`), "microphone released after leaving the composer");
-  assert.equal(recordings.length, 0, "Abandoned microphone access must never submit audio");
-  await click('button[aria-label="New thread"]');
-  await click(dictate);
-  await waitFor(() => evaluate(`testMicrophone.length === 2`), "second microphone request");
-  await evaluate(`document.querySelector(${JSON.stringify(dictate)})?.click()`);
-  assert.equal(await evaluate(`testMicrophone.length`), 2, "An unsettled permission request must only start one recording");
-  await evaluate(`testMicrophone[1].allow()`);
-  const finish = 'button[aria-label="Stop & transcribe"]';
-  await visiblePoint(finish);
-  await delay(800);
-  await click(finish);
-  await waitFor(() => evaluate(`document.querySelector("textarea")?.value === "Verre voice input"`), "transcribed draft and glossary replacement");
-  assert.equal(recordings.length, 1);
-  assert.equal(recordings[0].method, "POST");
-  assert.equal(recordings[0].path, "/v1/audio/transcriptions");
-  const wav = recordings[0].body.subarray(recordings[0].body.indexOf("RIFF"));
-  assert.equal(wav.toString("ascii", 8, 12), "WAVE");
-  assert.equal(wav.readUInt32LE(24), 16000, "The uploaded audio is resampled to 16 kHz");
-  assert(wav.readUInt32LE(40) > 0, "The recording contains PCM samples");
-  assert.equal(await evaluate(`testMicrophone[1].tracks[0].readyState`), "ended");
-  await click(dictate);
-  await waitFor(() => evaluate(`testMicrophone.length === 3`), "microphone request before cancellation");
-  await evaluate(`testMicrophone[2].allow()`);
-  await visiblePoint(finish);
-  await press("Escape", 27);
-  await waitFor(() => evaluate(`testMicrophone[2].tracks[0].readyState === "ended"`), "cancelled recording released");
-  assert.equal(recordings.length, 1, "Cancelling a recording must never submit audio");
-  await evaluate(`window.AudioContext = class { constructor() { throw new Error("Audio engine unavailable"); } }`);
-  await click(dictate);
-  await waitFor(() => evaluate(`testMicrophone.length === 4`), "microphone request before audio setup failure");
-  await evaluate(`testMicrophone[3].allow()`);
-  await textOnScreen("Audio engine unavailable");
-  assert.equal(await evaluate(`testMicrophone[3].tracks[0].readyState`), "ended", "Audio setup failure must release the microphone");
-  console.log("Production browser smoke passed: options, attachments, draft switching, streaming, approval, queue, stop, copy, release/resume, search, settings, reload, active filters, mobile layout, and voice recording");
+  console.log("Production browser smoke passed: options, attachments, draft switching, streaming, approval, queue, stop, copy, release/resume, search, settings, reload, active filters, and mobile layout");
 
   if (remoteProxy) {
     const hostSession = sessionId;
@@ -1077,7 +996,6 @@ try {
     fixture.kill();
     await fixtureExited;
   }
-  if (voiceServer) await new Promise((resolve) => voiceServer.close(resolve));
   if (remoteProxy) await remoteProxy.close();
   try {
     await rm(profile, { recursive: true, force: true, maxRetries: 15, retryDelay: 200 });

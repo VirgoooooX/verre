@@ -82,7 +82,6 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `remote.set` | `RemoteSetParams` | `RemoteStatus` | Local client only. Enable with exactly one of `tailscaleServe: true`, `externalUrl` set to an HTTPS origin, or `lan: true` (plain HTTP on the private LAN address, reported as `lanUrl`). Disable with `enabled: false`. The last method started this way is kept in `state.json` for `remoteResume`. |
 | `remote.createPairing` | `Empty` | `Pairing` | Desktop client only. |
 | `remote.revokeDevice` | `RemoteRevokeParams` | `RemoteStatus` | Remote clients can revoke their own device. |
-| `voice.warmup` | `Empty` | `Empty` | Preloads the configured local voice model in memory when recording begins. |
 
 ## Events
 
@@ -93,7 +92,7 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 - `thread.completed`: the native runtime confirmed a live turn ended with a normal stop reason. Emitted once per turn and never inferred from history, idle status, or startup events. Carries `{ thread: ThreadSummary }` and reaches all connections.
 - `threads.upserted` / `threads.removed`: the thread list changed (new session, title, status, link, history refresh). Sent to every connection.
 - `agents.changed`: a single agent with a newly observed official rate-limit snapshot. The core also broadcasts the updated agent list via `agents.updated`.
-- `agents.updated`, `projects.updated`, `index.progress`, `remote.updated`, `app.navigate`, `voice.progress`, `update.progress`.
+- `agents.updated`, `projects.updated`, `index.progress`, `remote.updated`, `app.navigate`, `update.progress`.
 - `app.resync`: replace cached lists and snapshots of open threads after a history replacement or missed events.
 
 Listings and searches use the local index immediately. During a rebuild its initial results can be incomplete. `index.progress` reports a scan per agent. `done` means the scan ended, including sessions whose transcripts require sign-in. `threads.upserted` carries newly indexed summaries and changes to links. Open history threads receive item events as their native transcripts change.

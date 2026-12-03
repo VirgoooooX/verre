@@ -1270,7 +1270,6 @@ export const settings: Settings = {
     badgeScope: "attention",
     badgeClear: "on_thread_open",
   },
-  voice: { modelId: null, endpointUrl: null, endpointModel: null, replacements: {} },
 };
 
 export const remote: RemoteStatus = {
