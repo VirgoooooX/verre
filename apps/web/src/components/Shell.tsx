@@ -2,8 +2,9 @@ import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { CircleAlertIcon, CircleCheckIcon, InfoIcon, PanelLeftIcon, PanelLeftOpenIcon, WifiOffIcon, XIcon } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { DesktopSidebar } from "~/ext/ui/DesktopSidebar";
+import { useDrawerExpansion } from "~/ext/ui/useDrawerExpansion";
 import { useT } from "~/i18n";
-import { getDesktopChrome, setPreviewWindowWidth } from "~/lib/desktopChrome";
+import { getDesktopChrome } from "~/lib/desktopChrome";
 import { samePath } from "~/lib/format";
 import { cn, isMac } from "~/lib/utils";
 import { setUiZoom, usePrefs } from "~/state/prefs";
@@ -151,11 +152,7 @@ export function Shell() {
   const collapsed = useSidebarCollapsed();
   const shellRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    if (!rightDrawerOpen || !window.matchMedia("(min-width: 48rem)").matches) return;
-    setPreviewWindowWidth(usePrefs.getState().drawerWidth);
-    return () => setPreviewWindowWidth(0);
-  }, [rightDrawerOpen]);
+  useDrawerExpansion(shellRef, rightDrawerOpen);
 
   useEffect(() => {
     const viewport = window.visualViewport;

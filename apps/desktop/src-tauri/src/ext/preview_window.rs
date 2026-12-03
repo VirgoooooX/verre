@@ -10,7 +10,7 @@ pub(crate) fn set_preview_window_width(
     window: WebviewWindow,
     expansion: State<'_, Expansion>,
     extra: u32,
-) -> Result<(), String> {
+) -> Result<Option<u32>, String> {
     crate::require_local_window(&window)?;
     let mut saved = expansion.0.lock().map_err(|error| error.to_string())?;
     apply_width(&window, &mut saved, extra).map_err(|error| error.to_string())
@@ -20,14 +20,17 @@ fn apply_width(
     window: &WebviewWindow,
     saved: &mut Option<(u32, u32)>,
     extra: u32,
-) -> tauri::Result<()> {
-    let closing = extra == 0;
-    if (closing && saved.is_none()) || (!closing && saved.is_some()) {
-        return Ok(());
+) -> tauri::Result<Option<u32>> {
+    if extra == 0 {
+        if saved.is_none() {
+            return Ok(None);
+        }
+    } else if let Some((_, expanded)) = *saved {
+        return Ok(Some(expanded));
     }
     if window.is_maximized()? || window.is_fullscreen()? || window.is_minimized()? {
         *saved = None;
-        return Ok(());
+        return Ok(None);
     }
     let inner = window.inner_size()?;
     if let Some((original, expanded)) = *saved {
@@ -35,10 +38,10 @@ fn apply_width(
             window.set_size(PhysicalSize::new(original, inner.height))?;
         }
         *saved = None;
-        return Ok(());
+        return Ok(None);
     }
     let Some(monitor) = window.current_monitor()? else {
-        return Ok(());
+        return Ok(None);
     };
     let work = monitor.work_area();
     if can_expand(
@@ -51,8 +54,9 @@ fn apply_width(
         let expanded = inner.width.saturating_add(extra);
         window.set_size(PhysicalSize::new(expanded, inner.height))?;
         *saved = Some((inner.width, expanded));
+        return Ok(Some(expanded));
     }
-    Ok(())
+    Ok(None)
 }
 
 fn can_expand(

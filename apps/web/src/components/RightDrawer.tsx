@@ -34,13 +34,15 @@ export function RightDrawer({ threadId }: { threadId: string }) {
   const t = useT();
   if (!drawer) return null;
 
-  const width = Math.min(dragWidth ?? saved, maxWidth());
+  const preferredWidth = dragWidth ?? saved;
+  const widthLimit = `max(${DRAWER_MIN}px, ${MAX_VIEWPORT_SHARE * 100}vw)`;
   const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
-    drag.current = { x: event.clientX, width };
-    setDragWidth(width);
+    const startWidth = Math.min(preferredWidth, maxWidth());
+    drag.current = { x: event.clientX, width: startWidth };
+    setDragWidth(startWidth);
   };
   const onPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
     const start = drag.current;
@@ -60,7 +62,11 @@ export function RightDrawer({ threadId }: { threadId: string }) {
       <div className="fixed inset-0 z-40 bg-black/40 md:hidden" aria-hidden onClick={actions.closeDrawer} />
       <aside
         data-right-drawer={drawer.kind}
-        style={desktop ? { width } : undefined}
+        style={desktop ? {
+          width: preferredWidth,
+          maxWidth: widthLimit,
+          marginRight: `min(0px, calc(var(--verre-drawer-opening-space, 100vw) - min(${preferredWidth}px, ${widthLimit})))`,
+        } : undefined}
         className={cn(
           "fixed inset-y-0 right-0 z-40 flex min-h-0 w-[min(100vw,32rem)] animate-drawer-in flex-col border-l bg-background pt-[env(safe-area-inset-top)] shadow-xl md:relative md:inset-auto md:z-auto md:shrink-0 md:pt-0 md:shadow-none",
           dragWidth === null && "md:transition-[width] md:duration-200 md:ease-(--ease-drawer)",
