@@ -43,49 +43,146 @@
 
 ## What Verre Handoff adds
 
-This summary compares the fork with the merged upstream [Verre v0.5.1](https://github.com/EveningStudy/verre/tree/223dd7d47eeedfbf2df0ffa397ccededce1f8177). It covers the fork's current behavior across releases. [View the full code comparison](https://github.com/VirgoooooX/verre/compare/223dd7d47eeedfbf2df0ffa397ccededce1f8177...main).
+This inventory starts at the merged [upstream Verre v0.5.1](https://github.com/EveningStudy/verre/tree/223dd7d47eeedfbf2df0ffa397ccededce1f8177) and describes cumulative changes in the fork's current source. It also checks the later [upstream main](https://github.com/EveningStudy/verre/tree/7f240bc1f996bfe38eeebe3a069ff6bf87af2942) for overlapping features. [Full code comparison](https://github.com/VirgoooooX/verre/compare/223dd7d47eeedfbf2df0ffa397ccededce1f8177...main)
 
-### Cross-agent conversations
+| Area | Changes covered |
+| --- | --- |
+| [Cross-agent handoff](#cross-agent-handoff) | In-place switching, native session reuse, context budgets, delivery recovery |
+| [Native agents and commands](#native-agents-and-commands) | Pi RPC, Codex slash commands, native skill discovery |
+| [Models and quotas](#models-and-quotas) | Unified picker, cross-agent favorites, model icons, quota pools |
+| [Defaults and permissions](#defaults-and-permissions) | Agent defaults, per-model reasoning, project permissions, resume |
+| [Projects and desktop navigation](#projects-and-desktop-navigation) | Project filters, scoped search, sidebar, icons, Windows selection search |
+| [Timeline and inspection](#timeline-and-inspection) | Folded activity, timers, scroll position, full-size images, file links, diffs |
+| [Native history and child sessions](#native-history-and-child-sessions) | History refresh, child activity, approvals, Codex rollback |
+| [LAN access and Android](#lan-access-and-android) | Direct pairing, encrypted persistence, navigation, single and multiple attachments |
+| [Build and regression coverage](#build-and-regression-coverage) | App identity, versions, tests, releases, upstream overlap |
 
-- **Switch agents in place.** Choose a different agent and model in the composer, then send your next message. The conversation URL, draft, and sidebar entry stay in place. The core creates or resumes the target's native session and reuses an earlier writable session when you switch back. Imported read-only history can be the starting point for a linked writable continuation.
-- **Carry context incrementally.** The core prioritizes recent and still-relevant messages, decisions, and tool outcomes within the target's context budget. It reserves room for the new request, filters likely secrets, and keeps historical attachments, raw tool payloads, and hidden reasoning out of the transfer. It skips previously delivered entries when their receipt is still visible in the target's history.
-- **Keep a trace of the transfer.** Persistent session groups and delivery receipts let Verre recover a confirmed request without repeating it. The combined timeline shows transfer markers and expandable activity across agents. Native views retain the original transcript. An active turn, pending approval, queued work, or an active Codex goal can block a switch.
-- **Use handoffs deliberately.** The portable context is sent with the user's next message on a switch. ACP and Pi require that first handoff message to be an ordinary message before running native slash commands. See [Handoff behavior and limits](docs/harness-handoff.md).
+### Cross-agent handoff
 
-### Native agents, commands, and quotas
+#### Switching sessions
 
-- **Direct Pi integration.** The fork uses the installed `pi --mode rpc` runtime in place of upstream's `pi-acp` preset. It reads native session logs and their active branches, resumes sessions, displays tool activity and reasoning, and uses Pi's own models and settings. It supports native forks from a completed turn, whole-session cloning, and context compaction.
-- **Native command discovery.** Codex skills are discovered from its catalog and sent as native skill input. ACP and Pi expose the commands advertised by their runtimes. Codex adds composer access to `/model`, `/usage-limits`, `/goal`, `/feedback`, `/plan`, `/diff`, `/fork`, and `/compact`. Feedback upload requires confirmation. `/status` shows the conversation state and available usage data.
-- **Account quota refresh.** Antigravity's native `/usage` data is refreshed with a cooldown and cached across conversation changes. Its Gemini and Claude/GPT quota pools are shown separately in the details, and the inline indicator follows the selected model's pool. Codex can query its native account limits on demand. Availability depends on what the runtime reports.
+1. Choose the target agent and model in an existing conversation, then send the next message. Selecting an agent can load its native options and commands while preserving the conversation URL, draft, and sidebar entry.
+2. The core creates or resumes the target's native session in the existing project directory. Switching back reuses a resumable session for that agent in the group.
+3. Imported read-only history can start a linked, writable continuation. The combined timeline includes the member sessions' replies, reasoning, and tool activity. The native view retains the original transcript.
 
-### Composer, defaults, and mobile layout
+- **Switch eligibility.** The target agent must be enabled and the conversation must have a valid project directory. A running turn, pending request, queued message, or active Codex goal can block the switch.
+- **Native slash commands.** On ACP and Pi, first complete the context-bearing handoff with a regular message. Subsequent slash commands can then run with their original parsing and arguments.
 
-- **One responsive model picker.** New and existing conversations share a searchable agent/model picker with cross-agent favorites, reasoning settings, and permission controls. Selecting an agent keeps the composer in place while options load. Model logos follow the model family, including Gemini, Claude, GPT, DeepSeek, Qwen, Kimi, GLM, MiniMax, Llama, and Mistral. Unrecognized families use the runtime's icon.
-- **Explicit defaults.** Set model, reasoning by model, and other supported options per agent. Project permissions can override agent defaults, and explicit choices for a conversation take precedence. Values without an override follow the native runtime. Verre keeps the selected options when that session resumes.
-- **Readable usage on small screens.** The composer shows short-window and weekly quota percentages when available, stacking them on very narrow screens. Details include context usage and reset times. The mobile model label stays centered, with reasoning and permissions available inside the picker.
+#### Context and delivery
 
-### Projects and navigation
+- **Budgeted selection.** The core prioritizes recent requests, replies, and tool outcomes while preserving relevant earlier user requests. It uses reported context usage when available and a conservative estimate otherwise, reserving room for the new message and its attachments.
+- **Bounded context.** Visible messages and brief activity summaries can include changed paths, command outcomes, and interruptions. Historical attachments, raw tool payloads, and hidden reasoning stay with their native sessions. Credential filtering is heuristic.
+- **Incremental transfer.** Native item IDs, content digests, and transfer markers track what a target has received. A return switch skips previously delivered items when the marker remains in the target history. A missing marker allows a fresh transfer. Items omitted for budget can still be selected later.
+- **Recoverable delivery.** Conversation groups, the active member, and delivery receipts persist locally. Clients can recover a confirmed result by request ID after disconnecting. An uncertain send is reported for review to avoid a duplicate.
+- **Inspectable transfers.** The combined timeline folds transfer text, preserves the message the user entered, and shows a handoff separator. The native transcript remains available to inspect what the target received. [Handoff behavior and implementation](docs/harness-handoff.md)
 
-- **Persistent project focus.** The sidebar can filter to one project, and the command palette searches that project by default with an option to search all projects. Starting a conversation from the palette uses the selected project. The desktop sidebar saves its dragged width and supports keyboard resizing and double-click reset.
-- **Project icons.** Verre can discover favicons and logos in the project, search its image files, or use a local image chosen by the user. The icon appears in project selectors, the sidebar, and conversation headers. Project-file scanning and previews stay within the workspace.
-- **Group-aware attention counts.** Linked handoff sessions share an unread or approval badge count. Reopening the desktop window from the tray restores the current badge.
+### Native agents and commands
 
-### Activity, history, and reliability
+#### Direct Pi RPC
 
-- **Consistent activity summaries.** Native and combined timelines group intermediate reasoning and tool calls, count distinct edited files and failed steps, and keep running items visible. Failure labels use red at 40% opacity in light themes and 38% in dark themes. Elapsed time follows the current turn, and loading earlier history preserves the reader's scroll position.
-- **More useful sub-agent activity.** Codex collaboration events use clearer action and role names. Native child IDs, launch receipts, and matching prompts improve linking, including parallel Antigravity children and Pi CLI children. Fresh asynchronous child work can appear as running, then settle on completion. Antigravity preparation sessions stay out of the conversation list when they contain no real conversation.
-- **Fresher native history.** Opening an imported desktop conversation or child session refreshes its transcript from the native store. Antigravity log scanning reuses previously scanned data and observes fresh committed steps. Codex history restores supported image attachments and collaboration activity from its native records.
-- **Inspection and responsiveness.** Sent image thumbnails open a full-size preview. Windows Markdown file links open with the correct drive path. Large tool-provided edits render focused line diffs and accurate change counts. Approval handling avoids waiting behind an in-flight send, and native Codex rollback and option changes keep session state in sync.
+- The installed `pi --mode rpc` runtime replaces the baseline's `pi-acp` preset and keeps Pi's models, sign-in, settings, and extensions.
+- Verre reads Pi's local session files and their active branches, lists and resumes native sessions, and displays reasoning, shell commands, file tools, and sub-agent calls in the activity view. The wire log remains inspectable.
+- Pi supports whole-session clones, forks from completed turns, and manual compaction with optional summary instructions. The fork picker can load older turns.
+
+#### Skills and slash commands
+
+- **Codex skills.** Verre loads the native skill catalog and sends recognized skills through Codex's structured skill input, using the name and path from that catalog.
+- **ACP and Pi commands.** The composer uses each runtime's advertised commands. ACP option preparation briefly waits for asynchronous command discovery. The composer can request a fresh catalog.
+- **Capability checks.** These commands depend on the runtime and current session. Forking, compaction, and Plan mode changes also check the applicable session state.
+
+| Command | Behavior |
+| --- | --- |
+| Codex `/model` | Opens the model picker with an optional search query |
+| Codex `/usage-limits` | Reads native account usage and reset times on demand |
+| Codex `/goal` | Reads and manages native goals. Stopping a turn also handles goal wake-ups |
+| Codex `/feedback` | Opens a confirmation step before uploading the conversation and logs through Codex |
+| Codex `/plan`, `/diff` | Switches native Plan mode or opens the read-only workspace diff |
+| Codex `/fork`, `/compact` | Forks the native conversation or requests native context compaction |
+| Pi `/fork`, `/clone`, `/compact` | Forks at a turn, clones the session, or compacts context |
+| `/status` | Shows the agent, model, native session, workspace, thread state, and available usage. It also works in opened read-only conversations |
+
+### Models and quotas
+
+- **One responsive picker.** New and existing conversations share an agent and model picker with search, reasoning, modes, and permissions. The composer stays in place while target options load.
+- **Cross-agent favorites.** Favorites retain the agent and native model ID. A saved model can take you to its agent and model when available.
+- **Model family logos.** Recognizes GPT, Claude, Gemini/Gemma, DeepSeek, Qwen, Kimi, Grok, GLM, MiniMax, Llama, Mistral, Doubao, ERNIE, and Hunyuan, including common aliases and provider prefixes. Unrecognized families use the runtime's icon, as with Antigravity's Orchestrator models.
+- **Compact mobile label.** The centered model name truncates when necessary. Reasoning and permission settings are inside the picker, and relaxed permissions retain their warning icon.
+- **Account quota and session context.** Quota follows the selected agent and model. Context usage belongs to the active native session. The display can use remaining or used percentages. The popover shows capacity, quota pools, snapshot age, and reset times when reported.
+- **Five-hour and weekly windows.** The compact indicator prioritizes these windows and stacks them at very narrow widths. If neither window is available, it shows the highest-usage window of the selected pool.
+- **Antigravity refresh.** The fork queries native `/usage`, combines duplicate refreshes, applies a cooldown, and keeps the latest successful snapshot. Details distinguish the Gemini and Claude/GPT pools. The inline display matches recognized model families to the relevant pool.
+- **Codex account lookup.** The native account endpoint can refresh the percentages and reset times Codex reports.
+
+### Defaults and permissions
+
+- **Agent defaults.** Set a preferred model and other options exposed by each agent. Values without an override follow the native configuration.
+- **Reasoning by model.** The selected model determines available reasoning choices and its saved default.
+- **Project permission overrides.** A project can override the agent's permission settings while inheriting its model and reasoning preferences.
+- **Precedence and resume.** Explicit new-conversation choices take precedence over project permissions and agent defaults. Verre stores these settings locally and preserves the resulting choices across session release and resume.
+- **Option compatibility.** Codex clears conflicting values when switching between sandbox and permission controls. Opened historical sessions can show cached options and commands. Paired clients can inspect defaults, and changes are made on the host.
+
+### Projects and desktop navigation
+
+- **Remembered project filter.** The sidebar can focus on a selected project. The command palette applies it to recent threads and full-text results, with a temporary switch to all projects. Starting a conversation from the palette uses the selected project.
+- **Predictable search results.** Search responses from an earlier query or scope cannot replace the current results.
+- **Project ordering.** The filter lists projects by recent activity and breaks ties by name. The sidebar reuses the project picker's activity-time logic and retains the active conversation's project when applicable.
+- **Viewport-aware thread list.** A single-project view uses available sidebar height for more conversation rows while reserving space for other visible groups and the “more” row. The active conversation stays in the list.
+- **Resizable desktop sidebar.** Drag or use the keyboard to resize, double-click to reset, and keep the preferred width across restarts. The viewport constrains the effective width.
+- **Project icons.** Discover favicons and logos, search project images, or choose a local image. The sidebar, project selectors, and conversation header share the icon. Project image reads stay within the workspace and its file-size limits.
+- **Windows selection search.** On supported WebView2 versions, the native context menu adds a localized “Search with Google” entry for selected text. Choosing it opens the system browser with that selection as the query.
+
+### Timeline and inspection
+
+- **Shared activity presentation.** The native and combined timelines share activity folding. Tool calls, reasoning, and eligible narration are grouped under expandable rows. Running items stay visible and final replies have their own rows.
+- **More informative summaries.** Count file reads and edits by distinct path and summarize commands, searches, network calls, and failed steps. Failed steps remain inspectable in their group. The failure label uses red at 40% opacity in light themes and 38% in dark themes.
+- **Current-turn elapsed time.** The timer uses the opening message for the current turn. Follow-up messages in the same turn keep that start, and older histories with missing end markers use the current message boundary where possible.
+- **Scroll position.** The combined timeline can follow output and restore a visible item anchor. Loading older messages preserves reading position, and deliberately returning to the bottom resumes follow mode.
+- **Overlay scrollbars.** The native and combined timelines and the sidebar use overlay scrollbars that do not take width away from content.
+- **Sent-image preview.** Click a sent thumbnail to open a full-size image view with a close action and keyboard focus handling.
+- **Windows file links.** Markdown file links preserve drive letters, paths, and line references, including links that previously acquired an extra leading slash.
+- **Readable large edits.** Tool diffs use a supplied unified patch when available. For old and new text, the renderer strips the common prefix and suffix, runs a bounded line diff, and folds distant unchanged context. Small edits retain their actual addition and deletion counts. The changes drawer title stays on one line at narrow widths.
+
+### Native history and child sessions
+
+- **Refresh on open.** Opening an imported desktop conversation or a linked child reads the latest available native transcript while preserving read-only history access.
+- **Incremental Antigravity reads.** Per-file CLI log scans resume from their previous position. Database and WAL changes help detect fresher transcript data. If multiple stores contain the same session, the adapter prefers the more complete transcript.
+- **Filter preparation sessions.** Empty Antigravity sessions created for option discovery are excluded from the Verre index. A session with real conversation content can appear in history.
+- **Recover Codex history detail.** Codex projections and local logs restore supported historical images and collaboration events. Child actions such as spawn, wait, resume, input, and close use clearer labels.
+- **Stronger child links.** Prefer native IDs and explicit launch evidence. Prompt, workspace, and timing evidence helps when an ID is unavailable. This improves parallel Antigravity and targeted Pi CLI sub-agent links, including Windows command wrappers.
+- **Asynchronous child status.** Linked background work can show fresh running, failed, and settled states. Old unfinished records expire as live evidence.
+- **Group-aware badges.** Handoff members share unread and pending-approval badge accounting. Opening the group can clear its unread state, and restoring a desktop window from the tray reapplies the current badge.
+- **Approval and rollback handling.** Approval replies go through the adapter without waiting behind a send or option change that needs the reply. Native Codex rollback refreshes the transcript and options so later actions use the updated session state.
 
 ### LAN access and Android
 
-- **Opt-in direct LAN pairing.** The host can open a listener on its private IPv4 address and remember the setting across restarts. One-time pairing and host/origin checks still apply. LAN HTTP is unencrypted and intended for trusted local networks. [Remote setup](docs/remote.md).
-- **Android companion.** The system WebView opens the paired host's existing interface. It supports pairing links, a left-edge conversation drawer gesture, Android Back handling, and attachment selection. For direct LAN pairing, the app can remember the host's session with Android Keystore encryption scoped to that origin. [Android setup and build](apps/android/README.md).
+#### Host and pairing
 
-### Packaging and regression coverage
+- **Opt-in private IPv4 listener.** The core starts on loopback by default. The desktop can enable an additional HTTP listener on a private address. The setting survives restart while the address remains available. Disabling it closes the listener and disconnects sessions on that endpoint.
+- **Pairing checks.** LAN clients use a one-time pairing code and the normal host and origin checks. Host-only controls stay on the host. A regular HTTP browser keeps its pairing in the current tab.
+- **Transport choice.** LAN HTTP is unencrypted and intended for trusted networks. Tailscale Serve and user-managed HTTPS reverse proxies remain available. [Remote setup](docs/remote.md)
 
-- The desktop app uses the **Verre Handoff** product name and a separate application ID. Update checks point to the fork's releases, and the Android build derives its version from the Rust workspace.
-- The fork adds handoff and large-diff tests, native protocol fixture coverage, and desktop and mobile browser scenarios for the picker, timeline, projects, and sidebar. It also updates interface translations and README screenshots. The upstream scheduled ACP registry drift workflow and its script are omitted from this branch.
+#### Android companion
+
+- **System WebView.** Connect to an existing Verre host by pasting a pairing link or entering the address. The paired phone can browse conversations, send messages, and answer approval requests.
+- **Encrypted remembered pairing.** Android Keystore protects remembered LAN pairing credentials scoped to the host origin. The web client restores the credential on startup and clears it when rejected by the host.
+- **Phone navigation.** A left-edge gesture opens the conversation drawer. Back dismisses the keyboard or overlay, then follows page history. The root page provides reload, host selection, and exit actions.
+- **Single and multiple attachments.** The Android system picker returns a single file or a multiple-selection list. The wrapper validates each content URI and its read grant before returning the selection, and clears cancelled or invalid results. [Android setup and build](apps/android/README.md)
+
+### Build and regression coverage
+
+- **Fork identity.** The desktop uses the Verre Handoff product name and a separate app ID. Update checks point to the fork's Releases. Android derives its version from the Rust workspace.
+- **Behavior tests.** Added handoff tests for first transfer, switching back, deduplication, truncation, and recovery, plus large-file line diff tests. Native protocol and WebSocket fixtures exercise quota, approvals, session operations, child links, and LAN pairing.
+- **Browser and localization coverage.** Desktop and phone scenarios cover composer position, model and permission controls, combined activity, project scopes and icons, and sidebar sizing. Interface translations, supporting docs, and README screenshots were updated.
+- **CI difference.** The fork omits the upstream scheduled ACP registry drift workflow and its script. The repository's build and other checks remain configured.
+
+#### Overlap with newer upstream code
+
+| Area | This fork | Later upstream checked above |
+| --- | --- | --- |
+| Cross-agent conversations | In-place handoff with locally persisted session groups and delivery receipts | Independent native conversations |
+| Pi | Direct native RPC and branch-aware history | `pi-acp` preset |
+| Antigravity quota | Native `/usage` with model-pool summary in the composer | Also displays quota, using `agy usage --json` and offering an optional external feed |
+| Model settings | Agent defaults, per-model reasoning, and project permission overrides | Also improves native option memory and restores options for idle sessions |
+| Interface and remote access | Combined timeline, focused project sidebar, direct LAN pairing, and Android wrapper | Adds in-thread find, prefix search, start at sign-in, and first-time Tailscale guidance |
 
 ## Screenshots
 
