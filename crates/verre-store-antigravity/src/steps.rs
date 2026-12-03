@@ -400,7 +400,10 @@ impl Builder {
         }
         for att in m.msgs(9) {
             let uri = att.text(5).map(str::to_owned);
-            match image(att, 1, 6, USER_IMAGE_LIMIT) {
+            // Desktop stores attachment bytes in field 6, and the CLI uses field 2.
+            let inline =
+                image(att, 1, 6, USER_IMAGE_LIMIT).or_else(|| image(att, 1, 2, USER_IMAGE_LIMIT));
+            match inline {
                 Some(Ok((mime_type, data))) => content.push(ContentBlock::Image {
                     mime_type,
                     data: Some(data),

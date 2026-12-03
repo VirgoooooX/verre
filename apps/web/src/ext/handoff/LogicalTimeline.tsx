@@ -148,7 +148,11 @@ export function LogicalTimeline({ threadId, group, nativeView, isPrimary }: { th
     const lastNativeReplyOrdinal = nativeItems.findLast(
       (entry) => entry.type === "agent_message" && !entry.streaming,
     )?.ordinal;
-    const isLastTurn = lastNativeReplyOrdinal !== undefined && row.item.ordinal >= lastNativeReplyOrdinal;
+    const hasLaterNativeUser =
+      lastNativeReplyOrdinal !== undefined &&
+      nativeItems.some((entry) => entry.ordinal > lastNativeReplyOrdinal && entry.type === "user_message");
+    const isLastTurn =
+      !hasLaterNativeUser && lastNativeReplyOrdinal !== undefined && row.item.ordinal >= lastNativeReplyOrdinal;
     const plan = planForkFromItem({
       thread,
       nativeItems,

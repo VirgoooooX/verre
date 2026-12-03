@@ -370,7 +370,11 @@ fn rich_steps() -> Vec<StepRow> {
         .str(1, "image/png")
         .str(5, "C:/shot.png")
         .bytes(6, b"PNG");
-    let user = Enc::new().str(2, "fix it").msg(9, image);
+    let cli_image = Enc::new()
+        .str(1, "image/jpeg")
+        .str(5, "C:/shot.jpg")
+        .bytes(2, b"JPEG");
+    let user = Enc::new().str(2, "fix it").msg(9, image).msg(9, cli_image);
     let planner = Enc::new()
         .str(3, "thinking hard")
         .str(1, "On it.")
@@ -676,6 +680,14 @@ fn reads_every_step_kind() {
         ContentBlock::Image {
             mime_type: "image/png".into(),
             data: Some("UE5H".into()),
+            uri: None
+        }
+    );
+    assert_eq!(
+        content[2],
+        ContentBlock::Image {
+            mime_type: "image/jpeg".into(),
+            data: Some("SlBFRw==".into()),
             uri: None
         }
     );

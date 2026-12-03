@@ -252,6 +252,7 @@ interface RowModel {
   segments: Segment[];
   answers: ReturnType<typeof answersByTurn>;
   lastTurnEndId: string | null;
+  lastAnswerFooterId: string | null;
 }
 
 /** Folds every loaded item into rows once, so a row never depends on where the window starts. */
@@ -264,15 +265,29 @@ function buildRows(items: Item[], running: boolean, dockRequests: boolean): RowM
   );
   const preambles = foldedPreambleIds(visibleItems, running);
   const segments = segment(visibleItems, running, preambles);
+  const answers = answersByTurn(items, running, preambles);
   let lastTurnEndId: string | null = null;
+  let lastAnswerFooterId: string | null = null;
+  let sawTrailingUser = false;
   for (let index = segments.length - 1; index >= 0; index -= 1) {
     const entry = segments[index]!;
-    if (entry.kind === "item" && entry.item.type === "turn_end") {
+    if (entry.kind !== "item") continue;
+    if (!lastTurnEndId && entry.item.type === "turn_end") {
       lastTurnEndId = entry.item.id;
-      break;
     }
+    if (!lastAnswerFooterId && !sawTrailingUser) {
+      if (entry.item.type === "user_message") {
+        sawTrailingUser = true;
+      } else if (
+        entry.item.type === "turn_end" ||
+        (entry.item.type === "agent_message" && answers.fallbacks.has(entry.item.id))
+      ) {
+        lastAnswerFooterId = entry.item.id;
+      }
+    }
+    if (lastTurnEndId && (lastAnswerFooterId || sawTrailingUser)) break;
   }
-  return { segments, answers: answersByTurn(items, running, preambles), lastTurnEndId };
+  return { segments, answers, lastTurnEndId, lastAnswerFooterId };
 }
 
 function rowContaining(segments: Segment[], itemId: string) {
@@ -573,7 +588,7 @@ function TimelineRows({ rows, model, items, threadId }: { rows: Segment[]; model
   const loaded = useStore((s) => s.open[threadId]?.items) ?? items;
   const hasMore = useStore((s) => !!s.open[threadId]?.hasMore);
   const observed = useStore((s) => !!(s.threads[threadId] ?? s.open[threadId]?.summary)?.live) || running;
-  const { answers, lastTurnEndId } = model;
+  const { answers, lastTurnEndId, lastAnswerFooterId } = model;
   const segments = rows;
 
   const forkFromItem = (item: Item, isLastTurn: boolean): { onFork?: () => void; forkLabel?: string } => {
@@ -673,8 +688,9 @@ function TimelineRows({ rows, model, items, threadId }: { rows: Segment[]; model
             );
           }
           const isLastTurn = current.item.type === "turn_end" && current.item.id === lastTurnEndId;
+          const isLastForkTarget = current.item.id === lastAnswerFooterId;
           const item = current.item;
-          const fork = forkFromItem(item, isLastTurn);
+          const fork = forkFromItem(item, isLastForkTarget);
           const isUser = item.type === "user_message";
           const view = (
             <ItemView

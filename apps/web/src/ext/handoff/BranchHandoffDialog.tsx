@@ -65,25 +65,48 @@ export function BranchHandoffDialog({
     void actions.forkThread(plan.thread.id);
   };
 
+  const showWholeOption = plan.canForkWhole && plan.mode === "fork";
+  const titleKey = showWholeOption
+    ? "handoff.nativeMidForkUnavailableTitle"
+    : plan.mode === "edit"
+      ? "handoff.nativeEditUnavailableTitle"
+      : "handoff.nativeForkUnavailableTitle";
+
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogPopup className="max-w-md">
         <div className="flex min-h-0 flex-col gap-4 p-5">
-          <div className="flex flex-col gap-1.5 pe-8">
-            <DialogTitle>{t("handoff.nativeForkUnavailableTitle")}</DialogTitle>
-            <DialogDescription>{t("handoff.nativeForkUnavailableBody")}</DialogDescription>
+          <div className="flex flex-col gap-2 pe-8">
+            <DialogTitle>{t(titleKey)}</DialogTitle>
+            {showWholeOption ? (
+              <>
+                <DialogDescription>{t("handoff.nativeMidForkUnavailableBody")}</DialogDescription>
+                <ul className="flex flex-col gap-1.5 rounded-lg border border-border/70 bg-muted/40 px-3 py-2.5 text-xs leading-relaxed text-muted-foreground">
+                  <li>
+                    <span className="font-medium text-foreground">{t("handoff.branchFromHereAction")}</span>
+                    <span>{t("handoff.branchFromHereDesc")}</span>
+                  </li>
+                  <li>
+                    <span className="font-medium text-foreground">{t("handoff.forkWholeAction")}</span>
+                    <span>{t("handoff.forkWholeDesc")}</span>
+                  </li>
+                </ul>
+              </>
+            ) : (
+              <DialogDescription>{t("handoff.nativeForkUnavailableBody")}</DialogDescription>
+            )}
           </div>
           <div className="flex flex-wrap justify-end gap-2">
             <Button variant="ghost" onClick={onClose}>
               {t("common.cancel")}
             </Button>
-            {plan.canForkWhole && plan.mode === "fork" ? (
+            {showWholeOption ? (
               <Button variant="outline" onClick={forkWhole}>
-                {t("thread.fork")}
+                {t("handoff.forkWholeAction")}
               </Button>
             ) : null}
             <Button onClick={confirmHandoff}>
-              {t("handoff.nativeForkFallbackConfirm")}
+              {t(showWholeOption ? "handoff.branchFromHereAction" : "handoff.nativeForkFallbackConfirm")}
             </Button>
           </div>
         </div>
