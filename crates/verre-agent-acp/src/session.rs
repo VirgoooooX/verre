@@ -62,6 +62,7 @@ pub(crate) struct AcpSession {
     pub can_close: bool,
     /// The agent's own quota command, read again after each turn.
     quota: Option<(Arc<crate::quota::QuotaReader>, SpawnSpec)>,
+    context_stores: Option<[verre_store_antigravity::Store; 2]>,
     outbound: AsyncMutex<()>,
     responses: AsyncMutex<()>,
     state: Mutex<State>,
@@ -93,6 +94,15 @@ struct State {
     turn: Option<Turn>,
     timings: SettleTimings,
     usage: ThreadUsage,
+    stored_context: Option<StoredContext>,
+}
+
+#[derive(Default)]
+struct StoredContext {
+    model: Option<String>,
+    last_generation: Option<i64>,
+    after_generation: Option<i64>,
+    request: u64,
 }
 
 struct Turn {
@@ -183,6 +193,7 @@ impl AcpSession {
             kiro_steering: capabilities.kiro_steering,
             can_close: capabilities.close,
             quota: capabilities.quota.clone(),
+            context_stores: capabilities.context_stores.clone(),
             outbound: AsyncMutex::new(()),
             responses: AsyncMutex::new(()),
             initial_options: OnceLock::new(),
@@ -191,6 +202,10 @@ impl AcpSession {
                 sink,
                 replay: capture_replay.then(Replay::default),
                 antigravity,
+                stored_context: capabilities
+                    .context_stores
+                    .as_ref()
+                    .map(|_| StoredContext::default()),
                 instance: if capture_replay {
                     0
                 } else {
@@ -291,7 +306,7 @@ impl AcpSession {
             .await
     }
 
-    pub fn activate(&self, value: &Value, sink: EventSink) {
+    pub fn activate(self: &Arc<Self>, value: &Value, sink: EventSink) {
         self.initialize(value);
         let mut state = self.state.lock().unwrap();
         state.end_message();
@@ -305,6 +320,11 @@ impl AcpSession {
             state.emit(SessionEvent::Title(title.clone()));
         }
         state.emit(SessionEvent::Commands(state.commands.clone()));
+        if self.context_stores.is_some() {
+            state.emit(SessionEvent::Usage(state.usage.clone()));
+        }
+        drop(state);
+        self.refresh_context();
     }
 
     pub fn take_replay(&self) -> Transcript {
@@ -541,6 +561,7 @@ impl AcpSession {
             {
                 Self::finish_prompt(&mut state, StopReason::EndTurn);
                 drop(state);
+                session.refresh_context();
                 session.refresh_quota();
             }
         });
@@ -555,7 +576,7 @@ impl AcpSession {
             .is_some_and(|turn| turn.id == turn_id)
     }
 
-    fn complete_prompt(&self, turn_id: &str, reply: Reply) {
+    fn complete_prompt(self: &Arc<Self>, turn_id: &str, reply: Reply) {
         self.connection.observe_auth("session/prompt", &reply);
         let mut state = self.state.lock().unwrap();
         if state.turn.as_ref().is_none_or(|turn| turn.id != turn_id) {
@@ -611,7 +632,48 @@ impl AcpSession {
             state.emit(SessionEvent::TurnConfirmed { end_item_id });
         }
         drop(state);
+        self.refresh_context();
         self.refresh_quota();
+    }
+
+    pub(crate) fn refresh_context(self: &Arc<Self>) {
+        let Some(stores) = self.context_stores.clone() else {
+            return;
+        };
+        let (model, after_generation, request) = {
+            let mut state = self.state.lock().unwrap();
+            let Some(context) = &mut state.stored_context else {
+                return;
+            };
+            let Some(model) = context.model.clone() else {
+                return;
+            };
+            context.request += 1;
+            (model, context.after_generation, context.request)
+        };
+        let id = self.id.clone();
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let usage = tokio::task::spawn_blocking(move || {
+                stores
+                    .iter()
+                    .find_map(|store| store.latest_context(&id, &model, after_generation))
+            })
+            .await;
+            let (Ok(Some((generation, usage))), Some(session)) = (usage, weak.upgrade()) else {
+                return;
+            };
+            let mut state = session.state.lock().unwrap();
+            if state.closed {
+                return;
+            }
+            if let Some(context) = &mut state.stored_context {
+                if context.request == request {
+                    context.last_generation = Some(generation);
+                    state.set_stored_context(Some(&usage));
+                }
+            }
+        });
     }
 
     /// Reads the agent's quota again after a turn and reports it as this thread's usage.
@@ -1354,12 +1416,23 @@ impl State {
         self.emit(SessionEvent::Item(draft));
     }
 
-    fn emit_options(&self) {
+    fn emit_options(&mut self) {
         let options = self.options();
         let model = options
             .iter()
             .find(|option| option.category == ConfigCategory::Model)
             .map(|option| option.current_value.clone());
+        if let Some(context) = &mut self.stored_context {
+            if context.model != model {
+                let switched = context.model.is_some();
+                context.model.clone_from(&model);
+                context.request += 1;
+                if switched {
+                    context.after_generation = context.last_generation;
+                    self.set_stored_context(None);
+                }
+            }
+        }
         if model.is_some() {
             self.emit(SessionEvent::Model(model));
         }
@@ -1615,14 +1688,25 @@ impl State {
     }
 
     fn update_usage(&mut self, value: &Value) {
-        let usage = TokenUsage {
-            context_used: value["used"].as_u64(),
-            context_window: value["size"].as_u64(),
+        let mut usage = TokenUsage {
             input: value["inputTokens"].as_u64(),
             cached_input: value["cachedInputTokens"].as_u64(),
             output: value["outputTokens"].as_u64(),
             reasoning: value["reasoningTokens"].as_u64(),
+            ..TokenUsage::default()
         };
+        if self.stored_context.is_some() {
+            if usage == TokenUsage::default() {
+                return;
+            }
+            if let Some(context) = &self.usage.total {
+                usage.context_used = context.context_used;
+                usage.context_window = context.context_window;
+            }
+        } else {
+            usage.context_used = value["used"].as_u64();
+            usage.context_window = value["size"].as_u64();
+        }
         if usage == TokenUsage::default() {
             return;
         }
@@ -1632,6 +1716,29 @@ impl State {
             self.usage.last_turn = Some(usage);
         }
         self.emit(SessionEvent::Usage(self.usage.clone()));
+    }
+
+    fn set_stored_context(&mut self, context: Option<&TokenUsage>) {
+        let mut changed = false;
+        for snapshot in [&mut self.usage.total, &mut self.usage.last_turn] {
+            if context.is_some() || snapshot.is_some() {
+                let snapshot = snapshot.get_or_insert_with(TokenUsage::default);
+                let used = context.and_then(|usage| usage.context_used);
+                let window = context.and_then(|usage| usage.context_window);
+                changed |= snapshot.context_used != used || snapshot.context_window != window;
+                snapshot.context_used = used;
+                snapshot.context_window = window;
+            }
+        }
+        if context.is_none() {
+            if let Some(usage) = self.turn.as_mut().and_then(|turn| turn.usage.as_mut()) {
+                usage.context_used = None;
+                usage.context_window = None;
+            }
+        }
+        if changed {
+            self.emit(SessionEvent::Usage(self.usage.clone()));
+        }
     }
 }
 
@@ -1696,6 +1803,52 @@ mod tests {
             ..State::default()
         };
         (state, events)
+    }
+
+    #[test]
+    fn stored_context_replaces_acp_window_and_clears_on_model_switch() {
+        let (mut state, _) = autonomous_state();
+        state.stored_context = Some(StoredContext {
+            last_generation: Some(10),
+            ..StoredContext::default()
+        });
+        let options = |model| {
+            json!({
+                "models": {
+                    "currentModelId": model,
+                    "availableModels": [
+                        {"modelId":"gemini-4-hydrogen","name":"Gemini 4 Hydrogen"},
+                        {"modelId":"gemini-3.5-flash-lite","name":"Gemini 3.5 Flash Lite"}
+                    ]
+                }
+            })
+        };
+        state.config.update(&options("gemini-4-hydrogen"));
+        state.emit_options();
+        state.update_usage(&json!({"used": 0, "size": 1048576}));
+        assert!(state.usage.total.is_none());
+        state.set_stored_context(Some(&TokenUsage {
+            context_used: Some(24_000),
+            context_window: Some(512_000),
+            ..TokenUsage::default()
+        }));
+        state.update_usage(&json!({"used": 10, "size": 1048576, "inputTokens": 100}));
+        let snapshot = state.usage.total.as_ref().unwrap();
+        assert_eq!(snapshot.context_used, Some(24_000));
+        assert_eq!(snapshot.context_window, Some(512_000));
+        assert_eq!(snapshot.input, Some(100));
+
+        state.config.update(&options("gemini-3.5-flash-lite"));
+        state.emit_options();
+        assert_eq!(
+            state.stored_context.as_ref().unwrap().after_generation,
+            Some(10)
+        );
+        for snapshot in [&state.usage.last_turn, &state.usage.total] {
+            let snapshot = snapshot.as_ref().unwrap();
+            assert_eq!(snapshot.context_used, None);
+            assert_eq!(snapshot.context_window, None);
+        }
     }
 
     #[test]

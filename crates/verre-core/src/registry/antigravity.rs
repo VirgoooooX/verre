@@ -23,9 +23,11 @@ pub(crate) struct Antigravity {
 impl Antigravity {
     pub(crate) fn new(acp: AcpAgent, home: PathBuf) -> Self {
         let gemini = home.join(".gemini");
+        let desktop = gemini.join("antigravity");
+        let cli = gemini.join("antigravity-cli");
         Self {
-            acp,
-            roots: [gemini.join("antigravity"), gemini.join("antigravity-cli")],
+            acp: acp.with_antigravity_context([cli.clone(), desktop.clone()]),
+            roots: [desktop, cli],
             acp_records: Mutex::default(),
         }
     }

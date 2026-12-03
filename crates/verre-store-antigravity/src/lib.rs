@@ -14,7 +14,7 @@ use std::{
 
 use rusqlite::{Connection, OptionalExtension};
 use verre_agent_api::{AgentError, Result, SessionRecord, Transcript};
-use verre_proto::{rpc::ErrorCode, ThreadSource};
+use verre_proto::{rpc::ErrorCode, ThreadSource, TokenUsage};
 
 use crate::wire::{timestamp_ms, Msg};
 
@@ -82,6 +82,23 @@ fn valid_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn model_family(name: &str) -> String {
+    let mut words: Vec<_> = name
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    while words.last().is_some_and(|word| {
+        matches!(
+            word.as_str(),
+            "low" | "medium" | "high" | "xhigh" | "extra" | "thinking" | "tiered"
+        )
+    }) {
+        words.pop();
+    }
+    words.join("-")
 }
 
 fn mtime_ms(path: &Path) -> Option<i64> {
@@ -508,6 +525,49 @@ impl Store {
 
     fn conversation_path(&self, id: &str) -> PathBuf {
         self.root.join("conversations").join(format!("{id}.db"))
+    }
+
+    pub fn latest_context(
+        &self,
+        conversation_id: &str,
+        model: &str,
+        after_generation: Option<i64>,
+    ) -> Option<(i64, TokenUsage)> {
+        if !valid_id(conversation_id) {
+            return None;
+        }
+        let conn = sqlite::open_readonly(&self.conversation_path(conversation_id)).ok()?;
+        let (generation, data): (i64, Vec<u8>) = conn
+            .query_row(
+                "SELECT idx, data FROM gen_metadata ORDER BY idx DESC LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .ok()?;
+        if after_generation.is_some_and(|previous| generation <= previous) {
+            return None;
+        }
+        let chat = Msg(&data).msg(1)?;
+        let family = model_family(model);
+        if family.is_empty()
+            || ![chat.str(19), chat.str(21)]
+                .into_iter()
+                .flatten()
+                .any(|name| model_family(name) == family)
+        {
+            return None;
+        }
+        // ChatStartMetadata.context_window_metadata holds the effective compaction limit.
+        let context = chat.path(&[9, 10])?;
+        let window = context.uint(4).filter(|size| *size > 0)?;
+        Some((
+            generation,
+            TokenUsage {
+                context_used: Some(context.uint(1).unwrap_or(0)),
+                context_window: Some(window),
+                ..TokenUsage::default()
+            },
+        ))
     }
 
     /// All conversations whose file lives in this store, newest first. The summaries database

@@ -17,6 +17,52 @@ use crate::{steps::UNKNOWN_STEP_PREFIX, wire::enc::Enc, Store};
 const T0: i64 = 1_790_000_000_000;
 
 #[test]
+fn context_uses_the_latest_generation_for_the_selected_model() {
+    let root = TempDir::new("context");
+    let conversations = root.0.join("conversations");
+    fs::create_dir(&conversations).unwrap();
+    let path = conversations.join("sample.db");
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch("CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB)")
+        .unwrap();
+    let generation = |model, used, limit| {
+        Enc::new()
+            .msg(
+                1,
+                Enc::new().str(21, model).msg(
+                    9,
+                    Enc::new().msg(10, Enc::new().uint(1, used).uint(4, limit)),
+                ),
+            )
+            .build()
+    };
+    conn.execute(
+        "INSERT INTO gen_metadata VALUES (1, ?), (2, ?)",
+        params![
+            generation("Gemini 3.5 Flash Lite", 20_000, 128_000),
+            generation("Gemini 4 Hydrogen (High)", 24_000, 512_000),
+        ],
+    )
+    .unwrap();
+    drop(conn);
+    let store = Store::open(root.0.clone());
+    let before = snapshot(&root.0);
+    let (generation, usage) = store
+        .latest_context("sample", "gemini-4-hydrogen", Some(1))
+        .unwrap();
+    assert_eq!(generation, 2);
+    assert_eq!(usage.context_used, Some(24_000));
+    assert_eq!(usage.context_window, Some(512_000));
+    assert!(store
+        .latest_context("sample", "gemini-3.5-flash-lite", None)
+        .is_none());
+    assert!(store
+        .latest_context("sample", "gemini-4-hydrogen-medium", Some(2))
+        .is_none());
+    assert_eq!(snapshot(&root.0), before);
+}
+
+#[test]
 fn wal_without_shared_memory_is_busy_instead_of_stale() {
     let root = TempDir::new("busy-wal");
     let path = root.0.join("history.db");

@@ -45,6 +45,7 @@ pub struct AcpAgent {
     connection: Mutex<Weak<Connection>>,
     previous_method: Option<Arc<Mutex<Option<String>>>>,
     quota: Option<Arc<quota::QuotaReader>>,
+    context_stores: Option<[verre_store_antigravity::Store; 2]>,
 }
 
 struct Runtime {
@@ -76,6 +77,7 @@ pub(crate) struct Capabilities {
     delete: bool,
     fork: bool,
     quota: Option<(Arc<quota::QuotaReader>, SpawnSpec)>,
+    context_stores: Option<[verre_store_antigravity::Store; 2]>,
 }
 
 impl AcpAgent {
@@ -92,12 +94,18 @@ impl AcpAgent {
             directories: Mutex::new(HashMap::new()),
             connection: Mutex::new(Weak::new()),
             quota: None,
+            context_stores: None,
         }
     }
 
     pub fn antigravity() -> Self {
         Self::new("antigravity", "Antigravity", standard_spec("agy"))
             .with_quota(QuotaCommand::ANTIGRAVITY)
+    }
+
+    pub fn with_antigravity_context(mut self, roots: [PathBuf; 2]) -> Self {
+        self.context_stores = Some(roots.map(verre_store_antigravity::Store::open));
+        self
     }
 
     pub fn devin() -> Self {
@@ -204,6 +212,7 @@ impl AcpAgent {
                 delete: supports("delete"),
                 fork: supports("fork"),
                 quota: self.quota_spec().await,
+                context_stores: self.context_stores.clone(),
             },
             methods: array(&initial["authMethods"])
                 .filter_map(|method| {
@@ -972,6 +981,7 @@ impl Agent for AcpAgent {
         session.initialize(&result);
         runtime.connection.register(&id, &session)?;
         session.capture_initial_options();
+        session.refresh_context();
         self.remember(&id, &cwd);
         Ok(session)
     }
