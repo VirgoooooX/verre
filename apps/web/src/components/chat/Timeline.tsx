@@ -405,65 +405,89 @@ function GroupItems({ items, threadId }: { items: Item[]; threadId: string }) {
   );
 }
 
-function WorkGroup({ items, live, threadId }: { items: Item[]; live: boolean; threadId: string }) {
+function ActivitySpace({ rows, active = true, children, className, group, reply }: {
+  rows: number;
+  active?: boolean;
+  children: ReactNode;
+  className?: string;
+  group?: "live" | "done";
+  reply?: ItemOf<"agent_message">;
+}) {
+  const space = useRef<HTMLDivElement>(null);
+  const [peak, setPeak] = useState(2);
+  const reserve = active || (!!reply && peak > 2);
+  const reserved = reserve ? Math.max(peak, rows) : 2;
+  useLayoutEffect(() => {
+    const element = space.current;
+    if (element) {
+      const next = reserve && reply ? element.closest("[data-row-id]")?.nextElementSibling : null;
+      const replyHeight = next instanceof HTMLElement ? next.offsetHeight : 0;
+      element.style.minHeight = reserve ? `max(0px, calc(${reserved * 1.75}rem - ${replyHeight}px))` : "";
+    }
+    if (reserved !== peak) setPeak(reserved);
+  }, [reserve, reserved, peak, reply]);
+  return (
+    <div ref={space} data-work-group={group} className={className}>
+      {children}
+    </div>
+  );
+}
+
+function WorkGroup({ items, live, threadId, activeTail = false, waiting, reply }: {
+  items: Item[];
+  live: boolean;
+  threadId: string;
+  activeTail?: boolean;
+  waiting?: ReactNode;
+  reply?: ItemOf<"agent_message">;
+}) {
   const t = useT();
   const [open, setOpen] = useState(false);
+  const runningItems = live ? items.filter(isLive) : [];
+  const done = live ? items.filter((item) => !isLive(item)) : items;
+  const failures = items.filter((item) => item.type === "tool_call" && item.status === "failed").length;
+  const standalone = items.length === 1 && items[0]!.type !== "agent_message" && failures === 0;
   useFindReveal(
-    (itemId) => items.some((item, index) => item.id === itemId && (!live || index < items.length - 1)),
+    (itemId) => !standalone && done.some((item) => item.id === itemId),
     () => setOpen(true),
   );
-  const failures = items.filter((item) => item.type === "tool_call" && item.status === "failed").length;
-  if (items.length === 1 && items[0]!.type !== "agent_message" && failures === 0) {
-    return (
-      <div data-item-id={items[0]!.id}>
-        <ItemView item={items[0]!} threadId={threadId} />
-      </div>
-    );
-  }
-
   const failureLabel = failures > 0 ? (
     <span className="text-[#c80000]/40 dark:text-red-400/38">
       {t("group.failed", { n: failures })}
     </span>
   ) : null;
 
-  if (live) {
-    const runningItems = items.filter(isLive);
-    const activeItems = runningItems.length > 0 ? runningItems : [items.at(-1)!];
-    const activeIds = new Set(activeItems.map((item) => item.id));
-    const done = items.filter((item) => !activeIds.has(item.id));
-    return (
-      <div data-work-group="live">
-        {done.length > 0 ? (
-          <WorkLogRow
-            icon={<LayersIcon className="size-4" />}
-            expanded={open}
-            onToggle={() => setOpen(!open)}
-            label={<WorkSummaryLabel parts={[plural(t, done.length, "group.completedOne", "group.completed"), failureLabel]} />}
-          >
-            {open ? <GroupItems items={done} threadId={threadId} /> : null}
-          </WorkLogRow>
-        ) : null}
-        {activeItems.map((current) => (
-          <div key={current.id} data-item-id={current.id}>
-            <ItemView item={current} threadId={threadId} />
-          </div>
-        ))}
-      </div>
-    );
-  }
-
+  const visibleRows = standalone ? 1 : runningItems.length + Number(done.length > 0);
   return (
-    <div data-work-group="done">
-      <WorkLogRow
-        icon={<LayersIcon className="size-4" />}
-        expanded={open}
-        onToggle={() => setOpen(!open)}
-        label={<WorkSummaryLabel parts={[...workSummary(items, t), failureLabel]} />}
-      >
-        {open ? <GroupItems items={items} threadId={threadId} /> : null}
-      </WorkLogRow>
-    </div>
+    <ActivitySpace active={activeTail} rows={visibleRows + Number(!!waiting)} group={standalone ? undefined : live ? "live" : "done"} reply={reply}>
+      {standalone ? (
+        <div data-item-id={items[0]!.id}>
+          <ItemView item={items[0]!} threadId={threadId} />
+        </div>
+      ) : (
+        <>
+          {done.length > 0 ? (
+            <WorkLogRow
+              icon={<LayersIcon className="size-4" />}
+              expanded={open}
+              onToggle={() => setOpen(!open)}
+              label={<WorkSummaryLabel parts={[
+                ...(live ? [plural(t, done.length, "group.completedOne", "group.completed")] : workSummary(done, t)),
+                failureLabel,
+              ]} />}
+            >
+              {open ? <GroupItems items={done} threadId={threadId} /> : null}
+            </WorkLogRow>
+          ) : null}
+          {runningItems.map((current) => (
+            <div key={current.id} data-item-id={current.id}>
+              <ItemView item={current} threadId={threadId} />
+            </div>
+          ))}
+        </>
+      )}
+      {waiting}
+    </ActivitySpace>
   );
 }
 
@@ -476,12 +500,25 @@ function WorkSummaryLabel({ parts }: { parts: ReactNode[] }) {
   ));
 }
 
-export function TimelineActivity({ items, threadId, running, preambles }: { items: Item[]; threadId: string; running: boolean; preambles: Set<string> }) {
+export function TimelineActivity({ items, threadId, running, preambles, activeTail = false, reply }: {
+  items: Item[];
+  threadId: string;
+  running: boolean;
+  preambles: Set<string>;
+  activeTail?: boolean;
+  reply?: ItemOf<"agent_message">;
+}) {
   const segments = segment(items, running, preambles);
   return segments.map((entry, index) => (
     entry.kind === "group" ? (
       <div key={`group:${entry.id}`} className={spacing(segments[index - 1], entry)}>
-        <WorkGroup items={entry.items} live={entry.live} threadId={threadId} />
+        <WorkGroup
+          items={entry.items}
+          live={entry.live}
+          threadId={threadId}
+          activeTail={activeTail && index === segments.length - 1}
+          reply={index === segments.length - 1 ? reply : undefined}
+        />
       </div>
     ) : (
       <div key={entry.item.id} data-item-id={entry.item.id} className={spacing(segments[index - 1], entry)}>
@@ -498,12 +535,10 @@ function WorkingRow({ threadId, turnKey, seedTs }: { threadId: string; turnKey: 
   const [startedAt] = useState(() => resolveWorkingStart(threadId, turnKey, seedTs, remote));
   const elapsed = formatDuration(Math.max(0, now - startedAt));
   return (
-    <div className="mt-2">
-      <WorkLogRow
-        icon={<Spinner className="size-3.5" />}
-        label={<span className="live-tool-shine">{t("item.working", { duration: elapsed })}</span>}
-      />
-    </div>
+    <WorkLogRow
+      icon={<Spinner className="size-3.5" />}
+      label={<span className="live-tool-shine">{t("item.working", { duration: elapsed })}</span>}
+    />
   );
 }
 
@@ -616,7 +651,7 @@ function TimelineRows({ rows, model, items, threadId }: { rows: Segment[]; model
     [observed, items],
   );
 
-  const { turnKey, seedTs, hasVisibleLive } = useMemo(() => {
+  const { turnKey, seedTs, startOrdinal, turnHasActivity, hasVisibleLive } = useMemo(() => {
     const lastEndIdx = loaded.findLastIndex((item) => item.type === "turn_end");
     const lastEnd = loaded[lastEndIdx];
     const tail = loaded.slice(lastEndIdx + 1);
@@ -628,17 +663,29 @@ function TimelineRows({ rows, model, items, threadId }: { rows: Segment[]; model
     return {
       turnKey: opener?.id ?? lastEnd?.id ?? "init",
       seedTs: opener?.ts ?? null,
+      startOrdinal,
+      turnHasActivity: !!latestUser || tail.some((item) => item.type === "agent_message" || item.type === "reasoning" || item.type === "tool_call"),
       hasVisibleLive: items.some((item) => item.ordinal >= startOrdinal && isUnsettled(item)),
     };
   }, [items, loaded]);
 
-  const showWorkingRow = working && !hasVisibleLive && !compacting;
+  const waiting = working && turnHasActivity && !hasVisibleLive && !compacting
+    ? <WorkingRow key={`${threadId}:${turnKey}`} threadId={threadId} turnKey={turnKey} seedTs={seedTs} />
+    : null;
+  const lastRow = segments.at(-1);
+  const activityTail = running && !compacting && lastRow && last(lastRow).ordinal >= startOrdinal
+    && (lastRow.kind === "group" || lastRow.item.type === "tool_call") ? lastRow : undefined;
 
   return (
     <ThreadCwdContext value={cwd}>
       <UnobservedCallsContext value={unobservedBefore}>
         {segments.map((current, index) => {
           if (current.kind !== "item") {
+            const next = segments[index + 1];
+            const followedByFinalReply = index === segments.length - 2
+              || (index === segments.length - 3 && last(segments.at(-1)!).type === "turn_end");
+            const reply = followedByFinalReply && next?.kind === "item" && next.item.type === "agent_message"
+              ? next.item : undefined;
             return (
               <div
                 key={`group:${current.id}`}
@@ -646,7 +693,14 @@ function TimelineRows({ rows, model, items, threadId }: { rows: Segment[]; model
                 data-group-items={current.items.map((entry) => entry.id).join("\n")}
                 className={spacing(segments[index - 1], current)}
               >
-                <WorkGroup items={current.items} live={current.live} threadId={threadId} />
+                <WorkGroup
+                  items={current.items}
+                  live={current.live}
+                  threadId={threadId}
+                  activeTail={current === activityTail}
+                  waiting={current === activityTail ? waiting : null}
+                  reply={reply}
+                />
               </div>
             );
           }
@@ -654,18 +708,21 @@ function TimelineRows({ rows, model, items, threadId }: { rows: Segment[]; model
           const item = current.item;
           const fork = forkFromItem(item, isLastTurn);
           const isUser = item.type === "user_message";
+          const view = (
+            <ItemView
+              item={item}
+              threadId={threadId}
+              answerText={item.type === "turn_end" ? answers.ends.get(item.id) : undefined}
+              isLastTurn={isLastTurn}
+              onFork={item.type === "turn_end" ? fork.onFork : undefined}
+              forkLabel={item.type === "turn_end" ? fork.forkLabel : undefined}
+              onEdit={isUser && !busy ? () => editFromMessage(item) : undefined}
+              onRewindFiles={isUser && canRewind ? () => setHistoryEdit({ kind: "rewind", userMessageId: item.id }) : undefined}
+            />
+          );
           return (
             <div key={item.id} data-item-id={item.id} data-row-id={item.id} className={spacing(segments[index - 1], current)}>
-              <ItemView
-                item={item}
-                threadId={threadId}
-                answerText={item.type === "turn_end" ? answers.ends.get(item.id) : undefined}
-                isLastTurn={isLastTurn}
-                onFork={item.type === "turn_end" ? fork.onFork : undefined}
-                forkLabel={item.type === "turn_end" ? fork.forkLabel : undefined}
-                onEdit={isUser && !busy ? () => editFromMessage(item) : undefined}
-                onRewindFiles={isUser && canRewind ? () => setHistoryEdit({ kind: "rewind", userMessageId: item.id }) : undefined}
-              />
+              {current === activityTail ? <ActivitySpace rows={2}>{view}{waiting}</ActivitySpace> : view}
               {item.type === "agent_message" && answers.fallbacks.has(item.id) ? (
                 <div className="mt-1.5">
                   <AnswerFooter answerText={answers.fallbacks.get(item.id)!} onFork={fork.onFork} forkLabel={fork.forkLabel} />
@@ -675,7 +732,7 @@ function TimelineRows({ rows, model, items, threadId }: { rows: Segment[]; model
           );
         })}
       </UnobservedCallsContext>
-      {showWorkingRow ? <WorkingRow key={`${threadId}:${turnKey}`} threadId={threadId} turnKey={turnKey} seedTs={seedTs} /> : null}
+      {waiting && !activityTail ? <ActivitySpace rows={1} className="mt-2">{waiting}</ActivitySpace> : null}
       {historyEdit?.kind === "rewind" ? (
         <RewindFilesDialog
           threadId={threadId}
@@ -955,7 +1012,7 @@ function ScrollingTimeline({
 
   const pinToBottom = useCallback(() => {
     const scroller = scrollerRef.current;
-    if (!scroller) return;
+    if (!scroller || useStore.getState().open[threadId]?.holdScrollForSend) return;
     const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
     const prev = lastScrollRef.current;
     const userUp =
@@ -969,7 +1026,7 @@ function ScrollingTimeline({
     }
     writeScrollTop(scroller, scroller.scrollHeight);
     persistMemory(scroller, true);
-  }, [commitRelease, persistMemory, writeScrollTop]);
+  }, [commitRelease, persistMemory, threadId, writeScrollTop]);
 
   /** The only place the window returns to the tail: the reader explicitly came back to the latest
    * messages. Pinning and scrolling never trim, so loading older rows cannot be undone in a loop. */
@@ -1215,6 +1272,7 @@ function ScrollingTimeline({
     restoreTick,
     memory,
     thread?.hasMore,
+    thread?.holdScrollForSend,
     threadId,
     enterFollow,
     persistMemory,
@@ -1502,7 +1560,9 @@ function ScrollingTimeline({
             </div>
           ) : rows.length === 0 ? (
             thread.compacting ? null : thread.summary.status === "running" ? (
-              <WorkingRow key={`${threadId}:empty`} threadId={threadId} turnKey="empty" seedTs={null} />
+              <ActivitySpace rows={1} className="mt-2">
+                <WorkingRow key={`${threadId}:empty`} threadId={threadId} turnKey="empty" seedTs={null} />
+              </ActivitySpace>
             ) : (
               <div className="mx-auto max-w-md py-16 text-center text-sm text-muted-foreground">
                 {isCatalogStub(thread.summary) ? (

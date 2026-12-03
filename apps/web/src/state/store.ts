@@ -54,6 +54,7 @@ export interface OpenThread {
   queue: QueuedMessage[];
   compacting: boolean;
   scrollSignal: number;
+  holdScrollForSend?: boolean;
   loadingOlder: boolean;
 }
 
@@ -842,11 +843,42 @@ function applySnapshot(threadId: string, result: ThreadOpenResult) {
         queue: result.queue ?? [],
         compacting: result.compacting ?? false,
         scrollSignal: (previous?.scrollSignal ?? 0) + 1,
+        holdScrollForSend: previous?.holdScrollForSend,
         loadingOlder: false,
       },
     },
     threads: { ...get().threads, [threadId]: result.thread },
   });
+}
+
+function waitForOutgoingRow(threadId: string, before: OpenThread | undefined): Promise<boolean> {
+  const priorOrdinal = before?.items.at(-1)?.ordinal ?? -1;
+  const priorQueue = new Set(before?.queue.map((item) => item.id));
+  const isVisible = () => {
+    const thread = get().open[threadId];
+    return !!thread && (
+      (thread.items.findLast((item) => item.type === "user_message")?.ordinal ?? -1) > priorOrdinal ||
+      thread.queue.some((item) => !priorQueue.has(item.id))
+    );
+  };
+  if (isVisible()) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const finish = (visible: boolean) => {
+      window.clearTimeout(timeout);
+      unsubscribe();
+      resolve(visible);
+    };
+    const unsubscribe = useStore.subscribe(() => {
+      if (isVisible()) finish(true);
+    });
+    const timeout = window.setTimeout(() => finish(false), 500);
+  });
+}
+
+function holdOutgoingScroll(threadId: string, thread: OpenThread | undefined): boolean {
+  if (!thread || thread.summary.status === "running" || thread.summary.status === "awaiting_input") return false;
+  patchOpen(threadId, () => ({ holdScrollForSend: true }));
+  return true;
 }
 
 function threadCwd(threadId: string) {
@@ -1086,6 +1118,7 @@ export const actions = {
               queue: result.queue ?? [],
               compacting: result.compacting ?? false,
               scrollSignal: get().open[threadId]?.scrollSignal ?? 0,
+              holdScrollForSend: get().open[threadId]?.holdScrollForSend,
               loadingOlder: false,
             },
           },
@@ -1194,22 +1227,42 @@ export const actions = {
   },
 
   async send(threadId: string, content: ContentBlock[], draftKey = threadId) {
-    patchOpen(threadId, (thread) => ({ scrollSignal: thread.scrollSignal + 1 }));
-    await submitDraft(draftKey, threadId, (receipt) =>
-      client().request("threads.send", { threadId, content, ...receipt }),
-    );
+    const before = get().open[threadId];
+    const held = holdOutgoingScroll(threadId, before);
+    let visible = false;
+    try {
+      await submitDraft(draftKey, threadId, (receipt) =>
+        client().request("threads.send", { threadId, content, ...receipt }),
+      );
+      visible = await waitForOutgoingRow(threadId, before);
+    } finally {
+      if (held || visible) {
+        patchOpen(threadId, (thread) => ({
+          ...(held ? { holdScrollForSend: false } : {}),
+          scrollSignal: thread.scrollSignal + Number(visible),
+        }));
+      }
+    }
   },
 
   async handoffTurn(threadId: string, agentId: string, content: ContentBlock[], options: Record<string, string>) {
+    const before = get().open;
     const target = JSON.stringify(["handoff", threadId, agentId, Object.entries(options).sort()]);
-    const result = await submitDraft(threadId, target, (receipt) =>
-      client().request("handoff.turn", { threadId, agentId, content, options, ...receipt }),
-    );
-    mergeSummaries([result.thread]);
-    set({handoffGroups:{...get().handoffGroups,[result.group.anchor]:result.group}});
-    // Delivery already happened. A failed subscription must not cause a resend.
-    void actions.openThread(result.thread.id, true).catch((error) => toast.error(errorMessage(error)));
-    return result;
+    const active = get().handoffGroups[threadId]?.active ?? threadId;
+    const held = holdOutgoingScroll(active, before[active]);
+    try {
+      const result = await submitDraft(threadId, target, (receipt) =>
+        client().request("handoff.turn", { threadId, agentId, content, options, ...receipt }),
+      );
+      mergeSummaries([result.thread]);
+      set({handoffGroups:{...get().handoffGroups,[result.group.anchor]:result.group}});
+      // Delivery already happened. A failed subscription must not cause a resend.
+      void actions.openThread(result.thread.id, true).catch((error) => toast.error(errorMessage(error)));
+      await waitForOutgoingRow(result.thread.id, before[result.thread.id]);
+      return result;
+    } finally {
+      if (held) patchOpen(active, () => ({ holdScrollForSend: false }));
+    }
   },
 
   async forkThread(threadId: string, turnId?: string) {

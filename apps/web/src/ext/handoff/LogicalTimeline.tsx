@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import type { HandoffGroup } from "~/api/protocol";
 import type { ItemOf } from "~/api/types";
 import { useT } from "~/i18n";
@@ -64,6 +64,15 @@ export function LogicalTimeline({ threadId, group, nativeView, isPrimary }: { th
       ? -1 : items.findLast((item) => item.type === "turn_end")?.ordinal ?? -1,
   ])), [sessions]);
   const showCombined = !nativeView && members.length > 1 && !findThread;
+  const holdScrollForSend = open[group.active]?.holdScrollForSend;
+  const activeThread = useRef(group.active);
+  activeThread.current = group.active;
+  const pin = useCallback(() => {
+    const el = scroller.current;
+    if (!el || !following.current || useStore.getState().open[activeThread.current]?.holdScrollForSend) return;
+    el.scrollTop = el.scrollHeight;
+    position.current = { top: el.scrollTop, max: el.scrollHeight - el.clientHeight };
+  }, []);
   useLayoutEffect(() => {
     const el = scroller.current;
     const inner = content.current;
@@ -71,25 +80,24 @@ export function LogicalTimeline({ threadId, group, nativeView, isPrimary }: { th
     const memory = scrollMemory.get(group.anchor);
     following.current = !memory;
     restored.current = !memory;
-    const pin = () => {
-      if (!following.current) return;
-      el.scrollTop = el.scrollHeight;
-      position.current = { top: el.scrollTop, max: el.scrollHeight - el.clientHeight };
-    };
     pin();
     const observer = new ResizeObserver(pin);
     observer.observe(el);
     observer.observe(inner);
     return () => observer.disconnect();
-  }, [showCombined, group.anchor]);
+  }, [showCombined, group.anchor, pin]);
+
+  useLayoutEffect(() => {
+    if (showCombined && !holdScrollForSend) pin();
+  }, [showCombined, holdScrollForSend, pin]);
 
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (!el || restored.current) return;
+    if (!el || following.current) return;
     const memory = scrollMemory.get(group.anchor);
     if (!memory) return;
     const row = memory.anchor && findRowByItemId(el, memory.anchor.itemId);
-    if (!row && sessions.length < members.length) return;
+    if (!row && (restored.current || sessions.length < members.length)) return;
     el.scrollTop = row && memory.anchor
       ? el.scrollTop + row.getBoundingClientRect().top - el.getBoundingClientRect().top - memory.anchor.offset
       : memory.top;
@@ -247,6 +255,9 @@ export function LogicalTimeline({ threadId, group, nativeView, isPrimary }: { th
               const projected = item.type === "user_message" ? foldHandoff(item, members, group.markers) : null;
               const running = thread.status === "running" || thread.status === "awaiting_input";
               const threadPreambles = preambles.get(thread.id)!;
+              const next = blocks[index + 1]?.[0];
+              const reply = index === blocks.length - 2 && next?.thread.id === thread.id && next.item.type === "agent_message"
+                ? next.item : undefined;
               return (
                 <ThreadCwdContext.Provider key={id} value={thread.cwd}>
                   <div data-row-id={id} data-group-items={block.length > 1 ? block.map(rowId).join("\n") : undefined} className="flex flex-col gap-4">
@@ -276,7 +287,14 @@ export function LogicalTimeline({ threadId, group, nativeView, isPrimary }: { th
                       </>
                     ) : item.type === "notice" ? <NoticeRow item={item} /> :
                       <UnobservedCallsContext value={unobservedBefore.get(thread.id) ?? -1}>
-                        <TimelineActivity items={block.map((row) => row.item)} threadId={thread.id} running={running} preambles={threadPreambles} />
+                        <TimelineActivity
+                          items={block.map((row) => row.item)}
+                          threadId={thread.id}
+                          running={running}
+                          preambles={threadPreambles}
+                          activeTail={running && index === blocks.length - 1}
+                          reply={reply}
+                        />
                       </UnobservedCallsContext>}
                   </div>
                 </ThreadCwdContext.Provider>
