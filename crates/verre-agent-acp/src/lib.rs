@@ -126,6 +126,16 @@ impl AcpAgent {
         self
     }
 
+    async fn quota_spec(&self) -> Option<(Arc<quota::QuotaReader>, SpawnSpec)> {
+        let reader = self.quota.as_ref()?;
+        let spec = self.resolved_spec().ok()?;
+        let version = self.version.get_or_init(|| version(spec.clone())).await;
+        Some((
+            Arc::clone(reader),
+            reader.command_spec(spec, version.as_deref()),
+        ))
+    }
+
     pub async fn wire_log(&self) -> Option<Arc<WireLog>> {
         self.runtime
             .lock()
@@ -201,7 +211,7 @@ impl AcpAgent {
                 close: supports("close"),
                 delete: supports("delete"),
                 fork: supports("fork"),
-                quota: self.quota.clone().zip(self.resolved_spec().ok()),
+                quota: self.quota_spec().await,
                 context_stores: self.context_stores.clone(),
             },
             methods: array(&initial["authMethods"])
@@ -554,10 +564,8 @@ impl Agent for AcpAgent {
             _ => (AuthState::Unknown, None),
         };
         let quota = async {
-            match (&self.quota, &spec) {
-                (Some(reader), Ok(spec)) => reader.read(spec, QUOTA_MAX_AGE).await,
-                _ => None,
-            }
+            let (reader, spec) = self.quota_spec().await?;
+            reader.read(&spec, QUOTA_MAX_AGE).await
         };
         let (runtime, quota) = tokio::join!(self.runtime(None), quota);
         let (rate_limits, rate_limits_updated_at) =

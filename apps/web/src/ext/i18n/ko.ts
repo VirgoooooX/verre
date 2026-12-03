@@ -1,6 +1,7 @@
 import type { ExtMessageKey } from "./en";
 
 export const ko: Record<ExtMessageKey, string> = {
+  "sidebar.resize": "사이드바 너비 조절 (더블 클릭으로 초기화)",
   "project.icon": "프로젝트 아이콘",
   "project.iconAuto": "자동 검색",
   "project.iconLocal": "이미지 선택",

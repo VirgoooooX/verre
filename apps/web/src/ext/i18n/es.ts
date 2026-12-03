@@ -1,6 +1,7 @@
 import type { ExtMessageKey } from "./en";
 
 export const es: Record<ExtMessageKey, string> = {
+  "sidebar.resize": "Cambiar ancho de la barra lateral (doble clic para restablecer)",
   "project.icon": "Icono del proyecto",
   "project.iconAuto": "Automático",
   "project.iconLocal": "Elegir imagen",

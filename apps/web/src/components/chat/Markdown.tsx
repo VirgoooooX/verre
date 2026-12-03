@@ -93,7 +93,7 @@ function isRelativeFile(path: string) {
 /** An inline code span that names a local file or folder, with an optional `:line[:col]`. */
 function codePath(text: string, hasCwd: boolean): FileTarget | null {
   const raw = text.trim();
-  if (!raw || raw.length > 400 || /[\n<>"|*?`$]/.test(raw) || /^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) return null;
+  if (!raw || raw.length > 400 || /[\n<>"|*?`$]/.test(raw.replace(/^\\\\\?\\/, "")) || /^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) return null;
   const target = splitLine(raw);
   const path = target.path;
   if (WINDOWS_ABSOLUTE.test(path) || UNC_PATH.test(path)) return path.length > 3 && !/\s-/.test(path) ? target : null;
@@ -154,12 +154,12 @@ function resolveHome(path: string, home: string | undefined) {
 /** Converts an in-workspace path to a workspace-relative path for remote file previews. */
 function relativeToWorkspace(targetPath: string, cwd: string, home: string | undefined): string | null {
   if (!isAbsolutePath(targetPath)) return /[\\/]$/.test(targetPath) ? null : targetPath;
-  const norm = (value: string) => value.replace(/^\\\\\?\\/, "").replace(/\\/g, "/");
+  const norm = (value: string) => value.replace(/\\/g, "/").replace(/^\/\/\?\/UNC\//i, "//").replace(/^\/\/\?\//, "");
   const root = norm(cwd).replace(/\/+$/, "");
   const full = norm(resolveHome(targetPath, home));
   if (!root || full.endsWith("/")) return null;
   const prefix = `${root}/`;
-  const windows = WINDOWS_ABSOLUTE.test(root) || WINDOWS_ABSOLUTE.test(full);
+  const windows = WINDOWS_ABSOLUTE.test(root) || UNC_PATH.test(cwd) || WINDOWS_ABSOLUTE.test(full) || UNC_PATH.test(targetPath);
   const matched = windows ? full.toLowerCase().startsWith(prefix.toLowerCase()) : full.startsWith(prefix);
   if (!matched) return null;
   const relative = full.slice(prefix.length);

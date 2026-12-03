@@ -1,4 +1,5 @@
 export const en = {
+  "sidebar.resize": "Resize sidebar (double-click to reset)",
   "project.icon": "Project icon",
   "project.iconAuto": "Automatic",
   "project.iconLocal": "Choose image file",

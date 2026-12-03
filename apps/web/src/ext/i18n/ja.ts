@@ -1,6 +1,7 @@
 import type { ExtMessageKey } from "./en";
 
 export const ja: Record<ExtMessageKey, string> = {
+  "sidebar.resize": "サイドバーの幅を調整（ダブルクリックでリセット）",
   "project.icon": "プロジェクトアイコン",
   "project.iconAuto": "自動検出",
   "project.iconLocal": "画像を選択",

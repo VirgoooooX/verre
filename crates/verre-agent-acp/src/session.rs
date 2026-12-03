@@ -117,7 +117,13 @@ struct Turn {
     user_item_id: Option<String>,
     usage: Option<TokenUsage>,
     steering: Steering,
-    compaction_command: bool,
+    compaction_command: Option<CompactionCommand>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CompactionCommand {
+    AwaitingAdvertisement,
+    Running,
 }
 
 #[derive(Default)]
@@ -713,10 +719,8 @@ impl AcpSession {
         state.flush_user();
         state.end_message();
         state.clear_steering();
+        state.finish_compaction_command(reason);
         let turn = state.turn.as_ref().unwrap();
-        if turn.compaction_command {
-            state.emit(SessionEvent::compaction_progress(&turn.id, false));
-        }
         let end_item_id = format!("{}:end", turn.id);
         let draft = state.draft(
             end_item_id.clone(),
@@ -934,12 +938,10 @@ impl Session for AcpSession {
                     turn.user = Some(content);
                     turn.user_item_id = None;
                 } else {
-                    let compaction_command = matches!(content.as_slice(), [ContentBlock::Text { text }]
+                    let compaction_command =
+                        matches!(content.as_slice(), [ContentBlock::Text { text }]
                         if text.split_whitespace().next() == Some("/compact"))
-                        && state
-                            .commands
-                            .iter()
-                            .any(|command| command.name == "compact");
+                        .then_some(CompactionCommand::AwaitingAdvertisement);
                     state.turn = Some(Turn {
                         id: state.id("turn"),
                         since: Instant::now(),
@@ -956,9 +958,7 @@ impl Session for AcpSession {
                     });
                 }
                 state.flush_user();
-                if let Some(turn) = state.turn.as_ref().filter(|turn| turn.compaction_command) {
-                    state.emit(SessionEvent::compaction_progress(&turn.id, true));
-                }
+                state.start_compaction_command();
                 state.status_after_input(false);
                 (state.turn.as_ref().unwrap().id.clone(), None)
             }
@@ -1244,7 +1244,7 @@ impl State {
             user_item_id: None,
             usage: None,
             steering: Steering::default(),
-            compaction_command: false,
+            compaction_command: None,
         });
         self.status_after_input(false);
     }
@@ -1442,6 +1442,53 @@ impl State {
     fn set_commands(&mut self, commands: &Value) {
         self.commands = array(commands).filter_map(mapping::command).collect();
         self.emit(SessionEvent::Commands(self.commands.clone()));
+        self.start_compaction_command();
+    }
+
+    fn start_compaction_command(&mut self) {
+        let Some(turn) = self.turn.as_mut().filter(|turn| {
+            turn.compaction_command == Some(CompactionCommand::AwaitingAdvertisement)
+                && self
+                    .commands
+                    .iter()
+                    .any(|command| command.name == "compact")
+        }) else {
+            return;
+        };
+        turn.compaction_command = Some(CompactionCommand::Running);
+        let progress = SessionEvent::compaction_progress(&turn.id, true);
+        self.emit(progress);
+    }
+
+    fn stop_compaction_command(&mut self) -> Option<String> {
+        let turn = self.turn.as_mut()?;
+        if turn.compaction_command.take() != Some(CompactionCommand::Running) {
+            return None;
+        }
+        let id = turn.id.clone();
+        self.emit(SessionEvent::compaction_progress(&id, false));
+        Some(id)
+    }
+
+    fn finish_compaction_command(&mut self, reason: StopReason) {
+        let Some(id) = self.stop_compaction_command() else {
+            return;
+        };
+        let outcome = match reason {
+            StopReason::EndTurn => CompactionOutcome::Completed,
+            StopReason::Cancelled => CompactionOutcome::Cancelled,
+            StopReason::MaxTokens | StopReason::Refusal | StopReason::Error => {
+                CompactionOutcome::Failed
+            }
+        };
+        self.upsert(self.draft(
+            format!("{id}:compaction"),
+            ItemKind::Compaction {
+                outcome,
+                error: None,
+                detail: None,
+            },
+        ));
     }
 
     fn update_compaction(&mut self, update: &Value) {
@@ -1483,13 +1530,7 @@ impl State {
         if self.replay.is_none() {
             if let Some(active) = progress {
                 self.emit(SessionEvent::compaction_progress(id.as_str(), active));
-                if !active {
-                    if let Some(turn) = self.turn.as_mut().filter(|turn| turn.compaction_command) {
-                        let turn_id = turn.id.clone();
-                        turn.compaction_command = false;
-                        self.emit(SessionEvent::compaction_progress(turn_id, false));
-                    }
-                }
+                self.stop_compaction_command();
             }
         }
         if let Some(kind) = kind {
@@ -1538,6 +1579,11 @@ impl State {
             }
         } else {
             self.flush_user();
+            if role == Role::Agent
+                && !matches!(&block, ContentBlock::Text { text } if text.trim().is_empty())
+            {
+                self.stop_compaction_command();
+            }
             if let Some(turn) = &mut self.turn {
                 turn.user_item_id = None;
             }
@@ -1848,6 +1894,73 @@ mod tests {
             let snapshot = snapshot.as_ref().unwrap();
             assert_eq!(snapshot.context_used, None);
             assert_eq!(snapshot.context_window, None);
+        }
+    }
+
+    #[test]
+    fn advertised_compact_command_emits_an_outcome_without_native_events() {
+        for (reason, expected) in [
+            (StopReason::EndTurn, CompactionOutcome::Completed),
+            (StopReason::Cancelled, CompactionOutcome::Cancelled),
+            (StopReason::Error, CompactionOutcome::Failed),
+        ] {
+            let (mut state, mut events) = autonomous_state();
+            state.start_autonomous_turn();
+            let turn = state.turn.as_mut().unwrap();
+            turn.compaction_command = Some(CompactionCommand::AwaitingAdvertisement);
+            let id = turn.id.clone();
+            state.start_compaction_command();
+            assert!(!std::iter::from_fn(|| events.try_recv().ok())
+                .any(|event| { event == SessionEvent::compaction_progress(&id, true) }));
+            state.set_commands(&json!([{ "name": "compact" }]));
+            assert!(std::iter::from_fn(|| events.try_recv().ok())
+                .any(|event| { event == SessionEvent::compaction_progress(&id, true) }));
+            AcpSession::finish_prompt(&mut state, reason);
+            let events: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+            assert!(events.contains(&SessionEvent::compaction_progress(&id, false)));
+            assert!(events.iter().any(|event| matches!(event, SessionEvent::Item(draft)
+                if matches!(draft.kind, ItemKind::Compaction { outcome, .. } if outcome == expected))));
+        }
+    }
+
+    #[test]
+    fn compaction_command_does_not_duplicate_native_results_or_plain_replies() {
+        for native in [true, false] {
+            let (mut state, mut events) = autonomous_state();
+            state.start_autonomous_turn();
+            state.turn.as_mut().unwrap().compaction_command =
+                Some(CompactionCommand::AwaitingAdvertisement);
+            state.set_commands(&json!([{ "name": "compact" }]));
+            if native {
+                state.update_compaction(&json!({
+                    "sessionUpdate": "compaction_update", "compactionId": "native", "status": "completed"
+                }));
+            } else {
+                state.message(
+                    Role::Agent,
+                    &json!({ "content": { "type": "text", "text": "Could not compact." } }),
+                    "test",
+                );
+            }
+            AcpSession::finish_prompt(&mut state, StopReason::EndTurn);
+            let outcomes: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+                .filter_map(|event| match event {
+                    SessionEvent::Item(draft)
+                        if matches!(draft.kind, ItemKind::Compaction { .. }) =>
+                    {
+                        Some(draft.id)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                outcomes,
+                if native {
+                    vec!["compaction:native"]
+                } else {
+                    vec![]
+                }
+            );
         }
     }
 

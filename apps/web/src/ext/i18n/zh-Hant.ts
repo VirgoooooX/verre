@@ -1,6 +1,7 @@
 import type { ExtMessageKey } from "./en";
 
 export const zhHant: Record<ExtMessageKey, string> = {
+  "sidebar.resize": "拖曳調整側邊欄寬度，按兩下恢復預設",
   "project.icon": "專案圖示",
   "project.iconAuto": "自動探索",
   "project.iconLocal": "選擇檔案",

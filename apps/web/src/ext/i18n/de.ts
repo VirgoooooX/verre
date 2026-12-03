@@ -1,6 +1,7 @@
 import type { ExtMessageKey } from "./en";
 
 export const de: Record<ExtMessageKey, string> = {
+  "sidebar.resize": "Seitenleiste anpassen (Doppelklick zum Zurücksetzen)",
   "project.icon": "Projektsymbol",
   "project.iconAuto": "Automatisch",
   "project.iconLocal": "Bild auswählen",

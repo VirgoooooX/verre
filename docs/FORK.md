@@ -21,8 +21,8 @@ The fork follows a strict **"upstream-first, thin-seam"** policy: whenever upstr
 
 1. Fetch latest upstream tag or `main` commit and inspect `git log --oneline <last-upstream>..FETCH_HEAD`.
 2. **Audit overlaps first**: if upstream now ships a feature listed above, remove the fork's duplicate implementation and adopt upstream's version.
-3. Merge upstream and resolve conflicts on thin-seam hook points.
-4. Regenerate bindings and run full verification:
+3. Merge the upstream commit into a sync branch so Git records its ancestry. Review auto-merged files as well as conflicts, especially tests and extension hooks.
+4. Regenerate bindings and run full verification, then update the recorded baseline:
    ```sh
    cargo test -p verre-proto
    pnpm --dir apps/web check:i18n

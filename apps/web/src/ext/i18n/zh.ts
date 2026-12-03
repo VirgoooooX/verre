@@ -1,6 +1,7 @@
 import type { ExtMessageKey } from "./en";
 
 export const zh: Record<ExtMessageKey, string> = {
+  "sidebar.resize": "拖动调整侧边栏宽度，双击恢复默认",
   "project.icon": "项目图标",
   "project.iconAuto": "自动发现",
   "project.iconLocal": "选择文件",

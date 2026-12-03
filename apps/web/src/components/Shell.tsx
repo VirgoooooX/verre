@@ -1,11 +1,12 @@
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { CircleAlertIcon, CircleCheckIcon, InfoIcon, PanelLeftIcon, PanelLeftOpenIcon, WifiOffIcon, XIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
+import { DesktopSidebar } from "~/ext/ui/DesktopSidebar";
 import { useT } from "~/i18n";
 import { getDesktopChrome, setPreviewWindowWidth } from "~/lib/desktopChrome";
 import { samePath } from "~/lib/format";
 import { cn, isMac } from "~/lib/utils";
-import { clampSidebarWidth, SIDEBAR_DEFAULT, SIDEBAR_MIN, setSidebarCollapsed, setSidebarWidth, setUiZoom, usePrefs } from "~/state/prefs";
+import { setUiZoom, usePrefs } from "~/state/prefs";
 import { actions, useStore } from "~/state/store";
 import { dismiss, toast, useToasts } from "~/state/toast";
 import { CommandPalette } from "./CommandPalette";
@@ -145,14 +146,9 @@ function overlayOpen() {
 }
 
 export function Shell() {
-  const t = useT();
   const route = useStore((s) => s.route);
   const filePreviewOpen = useStore((s) => s.route.view === "thread" && s.rightDrawer?.kind === "preview");
   const collapsed = useSidebarCollapsed();
-  const savedWidth = usePrefs((s) => s.sidebarWidth);
-  const [dragWidth, setDragWidth] = useState<number | null>(null);
-  const [previewCollapse, setPreviewCollapse] = useState(false);
-  const dragRef = useRef<{ x: number; width: number } | null>(null);
   const shellRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -284,80 +280,12 @@ export function Shell() {
     return () => window.removeEventListener("verre:android-back", onAndroidBack);
   }, []);
 
-  const effectiveCollapsed = collapsed || previewCollapse;
-  const sidebarWidth = dragWidth ?? savedWidth;
-  const onSidebarPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || collapsed) return;
-    event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    dragRef.current = { x: event.clientX, width: sidebarWidth };
-    setDragWidth(sidebarWidth);
-    setPreviewCollapse(false);
-  };
-  const onSidebarPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
-    const start = dragRef.current;
-    if (!start) return;
-    const raw = start.width + (event.clientX - start.x);
-    if (raw < SIDEBAR_MIN - 48) {
-      setPreviewCollapse(true);
-    } else {
-      setPreviewCollapse(false);
-      setDragWidth(clampSidebarWidth(raw));
-    }
-  };
-  const onSidebarPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (!dragRef.current) return;
-    dragRef.current = null;
-    event.currentTarget.releasePointerCapture(event.pointerId);
-    if (previewCollapse) {
-      setPreviewCollapse(false);
-      setDragWidth(null);
-      setSidebarCollapsed(true);
-      return;
-    }
-    if (dragWidth !== null) setSidebarWidth(dragWidth);
-    setDragWidth(null);
-  };
-
   return (
     <div
       ref={shellRef}
-      className={cn(
-        "relative top-[var(--verre-viewport-top,0px)] flex h-[calc(var(--verre-viewport-height,100dvh)-env(safe-area-inset-top))] min-h-0 w-full",
-        dragWidth !== null && "select-none",
-      )}
+      className="relative top-[var(--verre-viewport-top,0px)] flex h-[calc(var(--verre-viewport-height,100dvh)-env(safe-area-inset-top))] min-h-0 w-full"
     >
-      <aside
-        data-app-sidebar
-        data-collapsed={effectiveCollapsed || undefined}
-        inert={effectiveCollapsed}
-        style={effectiveCollapsed ? undefined : { width: sidebarWidth }}
-        className={cn(
-          "relative hidden h-full shrink-0 overflow-hidden border-sidebar-border bg-sidebar text-sidebar-foreground md:block",
-          dragWidth === null && "transition-[width,border-color] duration-200 ease-out",
-          effectiveCollapsed ? "w-0 border-r-0" : "border-r",
-        )}
-      >
-        <div className="h-full" style={{ width: sidebarWidth }}>
-          <SidebarContent />
-        </div>
-        {!collapsed ? (
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label={t("drawer.resize")}
-            onPointerDown={onSidebarPointerDown}
-            onPointerMove={onSidebarPointerMove}
-            onPointerUp={onSidebarPointerUp}
-            onPointerCancel={onSidebarPointerUp}
-            onDoubleClick={() => setSidebarWidth(SIDEBAR_DEFAULT)}
-            className={cn(
-              "absolute inset-y-0 -right-0.5 z-20 hidden w-1.5 cursor-col-resize transition-colors hover:bg-ring/40 md:block",
-              dragWidth !== null && "bg-ring/50",
-            )}
-          />
-        ) : null}
-      </aside>
+      <DesktopSidebar collapsed={collapsed} />
       <MobileSidebar />
       <main className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">
         {route.view === "thread" ? (
