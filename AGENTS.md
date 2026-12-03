@@ -4,6 +4,8 @@ Verre is a lightweight, clean, unified entry point for native coding agents alre
 
 Read `docs/ARCHITECTURE.md` before changing the core, `docs/API.md` before touching the UI protocol, and `docs/DESIGN.md` before adding features or changing the UI.
 
+For fork customizations and upstream syncs, read `docs/FORK.md` first: keep fork-only code isolated under `ext/` (and `apps/android/`) with thin hooks in upstream files, drop overlapping fork code whenever upstream implements it, and follow the sync checklist there.
+
 ## Product rules (never break these)
 
 1. **Zero injection.** What the user typed is what the agent receives. Never add system prompts, developer instructions, skills, MCP servers, tools, wrapper text, or replayed history. Model, mode, and thinking-level choices are passed only through the agent's own switches, and only when the user changed them. (Client-side input helpers like voice transcription or draft restore fill the composer visibly before sending.)
