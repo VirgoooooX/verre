@@ -700,13 +700,13 @@ impl Rpc {
     }
 }
 
-pub(super) struct PiAgent {
+pub(crate) struct PiAgent {
     spec: Option<SpawnSpec>,
     root: PathBuf,
     sessions: Mutex<Vec<Weak<PiSession>>>,
 }
 impl PiAgent {
-    pub(super) fn new(spec: Option<SpawnSpec>, root: PathBuf) -> Self {
+    pub(crate) fn new(spec: Option<SpawnSpec>, root: PathBuf) -> Self {
         Self {
             spec,
             root,

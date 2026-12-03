@@ -3,12 +3,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use verre_agent_api::AgentError;
 use verre_proto::rpc::ErrorCode;
 
+mod ext;
 pub mod files;
-mod handoff;
 mod history;
 pub mod home;
 mod links;
-mod project_icons;
 mod rate_limits;
 pub mod registry;
 pub mod server;

@@ -24,8 +24,6 @@ const WARM_IDLE: Duration = Duration::from_secs(60);
 pub(crate) mod antigravity;
 #[cfg(any(feature = "claude", feature = "acp", feature = "pi"))]
 mod detection;
-#[cfg(feature = "pi")]
-mod pi;
 
 #[derive(Default)]
 pub struct Registry {
@@ -536,7 +534,7 @@ fn built_ins(_settings: &Settings) -> Vec<Arc<dyn Agent>> {
                 }
             })
             .or_else(detection::pi);
-        agents.push(Arc::new(pi::PiAgent::new(
+        agents.push(Arc::new(crate::ext::pi::PiAgent::new(
             binary.map(|path| launch_spec(path, config)),
             pi_root(_settings),
         )));

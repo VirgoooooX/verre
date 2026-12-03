@@ -40,7 +40,7 @@ pub(crate) struct State {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub handoff_active: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub handoff_deliveries: BTreeMap<String, crate::handoff::Delivery>,
+    pub handoff_deliveries: BTreeMap<String, crate::ext::handoff::Delivery>,
     pub projects: BTreeMap<String, ProjectOverlay>,
     pub options: BTreeMap<String, AgentOptionsResult>,
     pub prefs: BTreeMap<String, serde_json::Value>,

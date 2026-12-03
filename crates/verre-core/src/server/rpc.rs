@@ -191,67 +191,6 @@ async fn call(
             client.desktop()?;
             output(core.authenticate(parse(params)?).await?)
         }
-        "agents.codexUsageLimits" => {
-            core.check_agent_enabled("codex")?;
-            let registry = core.registry();
-            let agent = registry.get("codex")?;
-            output(agent.codex_usage_limits().await?)
-        }
-        "threads.compact" => {
-            #[derive(serde::Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Params {
-                thread_id: String,
-                #[serde(default)]
-                instructions: String,
-            }
-            let params: Params = parse(params)?;
-            let core = Arc::clone(core);
-            tokio::spawn(async move {
-                let _guard = core.handoff_operations.lock().await;
-                let group = crate::handoff::group(&core, &params.thread_id);
-                if group.active != params.thread_id {
-                    return Err(bad_request("Select the active session first"));
-                }
-                core.thread(&params.thread_id)
-                    .await?
-                    .compact(params.instructions.trim())
-                    .await
-            })
-            .await
-            .map_err(internal)??;
-            output(Empty {})
-        }
-        "threads.codexCommand" => {
-            #[derive(serde::Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Params {
-                thread_id: String,
-                command: String,
-                #[serde(default)]
-                argument: String,
-                #[serde(default)]
-                confirmed: bool,
-            }
-            let params: Params = parse(params)?;
-            if params.command == "feedback" && !params.confirmed {
-                return Err(bad_request("Explicit log-upload confirmation is required"));
-            }
-            if !matches!(params.command.as_str(), "feedback" | "goal") {
-                return Err(bad_request("Unknown native command"));
-            }
-            let _guard = core.handoff_operations.lock().await;
-            let group = crate::handoff::group(core, &params.thread_id);
-            if group.active != params.thread_id {
-                return Err(bad_request("Select the active Codex session first"));
-            }
-            let thread = core.thread(&params.thread_id).await?;
-            output(
-                thread
-                    .codex_command(&params.command, &params.argument)
-                    .await?,
-            )
-        }
         "agents.options" => {
             let mut params: AgentOptionsParams = parse(params)?;
             if client.remote() {
@@ -280,42 +219,6 @@ async fn call(
             empty()
         }
         "projects.update" => output(core.update_project(parse(params)?)?),
-        "projects.icon" | "projects.images" => {
-            #[derive(serde::Deserialize)]
-            struct Params {
-                path: String,
-                file: Option<String>,
-                query: Option<String>,
-            }
-            let params: Params = parse(params)?;
-            let project = core
-                .projects()?
-                .into_iter()
-                .find(|p| p.path == params.path)
-                .ok_or_else(|| bad_request("Unknown project"))?;
-            let root = files::directory(Path::new(&project.path))?;
-            if method == "projects.images" {
-                output(
-                    tokio::task::spawn_blocking(move || {
-                        crate::project_icons::images(&root, &params.query.unwrap_or_default())
-                    })
-                    .await
-                    .map_err(internal)?,
-                )
-            } else {
-                output(
-                    tokio::task::spawn_blocking(move || match params.file {
-                        Some(file) => crate::project_icons::read(&root, &file).map(Some),
-                        None => Ok(crate::project_icons::resolve(
-                            &root,
-                            project.icon.as_deref(),
-                        )),
-                    })
-                    .await
-                    .map_err(internal)??,
-                )
-            }
-        }
         "threads.list" => output(core.threads(parse(params)?)?),
         "threads.active" => output(core.active_threads()?),
         "threads.open" => {
@@ -333,70 +236,6 @@ async fn call(
             let params: ThreadItemsParams = parse(params)?;
             let thread = core.thread(&params.thread_id).await?;
             output(thread.items(params.before, params.limit))
-        }
-        "handoff.groups" => output(crate::handoff::groups(core)),
-        "handoff.group" => {
-            let params: ThreadIdParams = parse(params)?;
-            core.thread(&params.thread_id).await?;
-            output(crate::handoff::group(core, &params.thread_id))
-        }
-        "handoff.turn" => {
-            let params: crate::handoff::TurnParams = parse(params)?;
-            let recover_only = params.recover_only.unwrap_or_default();
-            let key = client_message_key(client, params.client_message_id.clone(), recover_only)?
-                .ok_or_else(|| bad_request("A client message ID is required"))?;
-            // Check the existing project's path before allowing remote dispatch.
-            if client.remote() && !recover_only {
-                let summary = core
-                    .thread(&params.thread_id)
-                    .await?
-                    .snapshot(Some(1))
-                    .thread;
-                let cwd = summary
-                    .cwd
-                    .ok_or_else(|| bad_request("No conversation workspace"))?;
-                checked_cwd(state, &cwd)?;
-            }
-            let key = serde_json::to_string(&key).map_err(internal)?;
-            let core = core.clone();
-            let result =
-                tokio::spawn(async move { crate::handoff::turn(&core, params, key).await })
-                    .await
-                    .map_err(internal)??;
-            let thread = state.core.thread(&result.thread.id).await?;
-            connection.subscribe(result.thread.id.clone(), thread, 0);
-            output(result)
-        }
-        "handoff.link" => {
-            #[derive(serde::Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct LinkParams {
-                source_id: String,
-                target_id: String,
-            }
-            let params: LinkParams = parse(params)?;
-            let source = core
-                .thread(&params.source_id)
-                .await?
-                .snapshot(Some(1))
-                .thread;
-            let target = core
-                .thread(&params.target_id)
-                .await?
-                .snapshot(Some(1))
-                .thread;
-            if source.id == target.id
-                || source.agent_id == target.agent_id
-                || source.cwd != target.cwd
-            {
-                return Err(bad_request(
-                    "Handoff requires different agents in the same workspace",
-                ));
-            }
-            let members = core.home.change_state(|state| {
-                crate::handoff::link(&mut state.handoff_groups, &source, &target)
-            })??;
-            output(serde_json::json!({ "members": members }))
         }
         "threads.find" => {
             let params: ThreadFindParams = parse(params)?;
@@ -718,10 +557,29 @@ async fn call(
             core.voice_warmup();
             empty()
         }
-        _ => Err(AgentError::new(
-            ErrorCode::NotFound,
-            format!("Unknown RPC method: {method}"),
-        )),
+        _ => {
+            if let Some(result) = crate::ext::rpc::dispatch(
+                core,
+                client.remote(),
+                client.device_key(),
+                method,
+                params,
+            )
+            .await
+            {
+                let reply = result?;
+                if let Some(thread_id) = reply.subscribe_thread {
+                    let thread = state.core.thread(&thread_id).await?;
+                    connection.subscribe(thread_id, thread, 0);
+                }
+                Ok(reply.value)
+            } else {
+                Err(AgentError::new(
+                    ErrorCode::NotFound,
+                    format!("Unknown RPC method: {method}"),
+                ))
+            }
+        }
     }
 }
 
