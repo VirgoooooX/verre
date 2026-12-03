@@ -9,7 +9,7 @@ import { getPrefs, savePrefs, usePrefs } from "~/state/prefs";
 import { actions, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
-import { ProjectIcon } from "../ProjectIcon";
+import { ProjectIcon } from "~/ext/project/ProjectIcon";
 import { SignInMethods } from "../SignIn";
 import { FolderBrowser } from "../FolderBrowser";
 import { MobileSidebarButton } from "../Shell";
@@ -17,7 +17,7 @@ import { isQuickChatPath, isScratchOrTempPath } from "../sidebar/Sidebar";
 import { Menu, MenuGroupLabel, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "../ui/overlay";
 import { useHeaderChromeClass, useWindowDragProps } from "../WindowChrome";
 import { Composer } from "./Composer";
-import { prependBranchContext } from "./handoff";
+import { prependBranchContext } from "~/ext/handoff/handoff";
 import { ProjectPicker, projectActivityAt } from "./ProjectPicker";
 import { composerControlClass } from "./OptionPicker";
 

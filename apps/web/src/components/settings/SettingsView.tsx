@@ -89,7 +89,7 @@ import { ThemeGallery } from "./ThemeStudio";
 import { FontPicker } from "./FontPicker";
 import { useNow } from "../hooks";
 import { Button } from "../ui/button";
-import { OverlayScrollArea } from "../ui/OverlayScrollArea";
+import { OverlayScrollArea } from "~/ext/ui/OverlayScrollArea";
 import {
   Dialog,
   DialogDescription,

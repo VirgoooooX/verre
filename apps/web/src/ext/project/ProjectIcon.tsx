@@ -7,10 +7,10 @@ import { cn } from "~/lib/utils";
 import { useStore } from "~/state/store";
 import { useT } from "~/i18n";
 import { errorMessage,toast } from "~/state/toast";
-import { ProjectMonogram } from "./ProjectMonogram";
-import { Dialog,DialogPopup,DialogTitle,DialogDescription } from "./ui/overlay";
-import { Button } from "./ui/button";
-import { Spinner } from "./ui/primitives";
+import { ProjectMonogram } from "~/components/ProjectMonogram";
+import { Dialog,DialogPopup,DialogTitle,DialogDescription } from "~/components/ui/overlay";
+import { Button } from "~/components/ui/button";
+import { Spinner } from "~/components/ui/primitives";
 
 const cache=new Map<string,{data:string|null,until:number}>();
 const pending=new Map<string,Promise<string|null>>();

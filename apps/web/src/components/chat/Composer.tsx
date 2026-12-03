@@ -10,11 +10,11 @@ import { type DraftAttachment, actions, emptyDraft, nextAttachmentId, useStore }
 import { errorMessage, toast } from "~/state/toast";
 import { Dialog, DialogDescription, DialogPopup, DialogTitle, Menu, MenuItem, MenuItemHint, MenuPopup, MenuTrigger, Tip } from "../ui/overlay";
 import { Button } from "../ui/button";
-import { OverlayScrollArea } from "../ui/OverlayScrollArea";
+import { OverlayScrollArea } from "~/ext/ui/OverlayScrollArea";
 import { Spinner } from "../ui/primitives";
 import { composerControlClass } from "./OptionPicker";
-import { HarnessModelPicker } from "./HarnessModelPicker";
-import { ComposerUsage } from "./ComposerUsage";
+import { HarnessModelPicker } from "~/ext/model-picker/HarnessModelPicker";
+import { ComposerUsage } from "~/ext/model-picker/ComposerUsage";
 import { rateLimitSource } from "./RateLimits";
 import { VoiceButton } from "./VoiceButton";
 

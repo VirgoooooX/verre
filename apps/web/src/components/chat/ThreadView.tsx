@@ -43,13 +43,13 @@ import { Badge, Spinner } from "../ui/primitives";
 import { useHeaderChromeClass, useWindowDragProps } from "../WindowChrome";
 import { RpcFailure } from "~/api/protocol";
 import { Composer } from "./Composer";
-import { ProjectIcon } from "../ProjectIcon";
+import { ProjectIcon } from "~/ext/project/ProjectIcon";
 import { RequestItem } from "./Items";
 import { SignInCard } from "./NewThread";
 import { prepare } from "./OptionPicker";
 import { sourceLabel } from "./sourceLabel";
 import { isPendingRequest } from "./Timeline";
-import { LogicalTimeline } from "./LogicalTimeline";
+import { LogicalTimeline } from "~/ext/handoff/LogicalTimeline";
 
 let expandChildrenOnLoad = new URLSearchParams(location.search).get("expand") === "children";
 

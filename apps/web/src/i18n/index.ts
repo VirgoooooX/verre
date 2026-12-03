@@ -8,21 +8,24 @@ import {
   resolvedLanguage,
   usePrefs,
 } from "~/state/prefs";
-import { en, type MessageKey } from "./en";
+import { en as baseEn, type MessageKey as BaseMessageKey } from "./en";
+import { en as extEn, type ExtMessageKey } from "../ext/i18n/en";
 
 export { htmlLangTag, LOCALE_LABELS, LOCALES, normalizeLocale, type Locale };
+export type MessageKey = BaseMessageKey | ExtMessageKey;
 export type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
 
 type Dictionary = Record<MessageKey, string>;
+const en: Dictionary = { ...baseEn, ...extEn };
 
 const loaders: Record<Exclude<Locale, "en">, () => Promise<Dictionary>> = {
-  zh: () => import("./zh").then((m) => m.zh),
-  "zh-Hant": () => import("./zh-Hant").then((m) => m.zhHant),
-  ja: () => import("./ja").then((m) => m.ja),
-  ko: () => import("./ko").then((m) => m.ko),
-  es: () => import("./es").then((m) => m.es),
-  de: () => import("./de").then((m) => m.de),
-  fr: () => import("./fr").then((m) => m.fr),
+  zh: () => Promise.all([import("./zh"), import("../ext/i18n/zh")]).then(([b, e]) => ({ ...b.zh, ...e.zh })),
+  "zh-Hant": () => Promise.all([import("./zh-Hant"), import("../ext/i18n/zh-Hant")]).then(([b, e]) => ({ ...b.zhHant, ...e.zhHant })),
+  ja: () => Promise.all([import("./ja"), import("../ext/i18n/ja")]).then(([b, e]) => ({ ...b.ja, ...e.ja })),
+  ko: () => Promise.all([import("./ko"), import("../ext/i18n/ko")]).then(([b, e]) => ({ ...b.ko, ...e.ko })),
+  es: () => Promise.all([import("./es"), import("../ext/i18n/es")]).then(([b, e]) => ({ ...b.es, ...e.es })),
+  de: () => Promise.all([import("./de"), import("../ext/i18n/de")]).then(([b, e]) => ({ ...b.de, ...e.de })),
+  fr: () => Promise.all([import("./fr"), import("../ext/i18n/fr")]).then(([b, e]) => ({ ...b.fr, ...e.fr })),
 };
 
 const loaded: Partial<Record<Locale, Dictionary>> = { en };
@@ -120,5 +123,3 @@ export function useT(): Translate {
     [lang, dictVersion],
   );
 }
-
-export type { MessageKey };

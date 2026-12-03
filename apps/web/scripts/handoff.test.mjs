@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildBranchContext, buildHandoffDraft, prependBranchContext } from "../src/components/chat/handoff.ts";
+import { buildBranchContext, buildHandoffDraft, prependBranchContext } from "../src/ext/handoff/handoff.ts";
 
 const source = { id: "codex:one", agentId: "codex", title: "Task", cwd: "L:/work" };
 const target = { id: "pi:two", agentId: "pi", title: "Task", cwd: "L:/work" };
@@ -65,7 +65,7 @@ test("duplicate rows are deduplicated and reasoning is not transmitted", () => {
   assert.equal([...draft.text.matchAll(/887766/g)].length, 1);
 });
 
-import { logicalRows, foldHandoff } from "../src/components/chat/logicalRows.ts";
+import { logicalRows, foldHandoff } from "../src/ext/handoff/logicalRows.ts";
 
 test("logical timeline merges native sessions in chronological order", () => {
   const rows = logicalRows([

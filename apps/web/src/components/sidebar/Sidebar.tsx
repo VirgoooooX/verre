@@ -41,14 +41,14 @@ import { type SidebarScope, setSidebarGroupOpen, setSidebarScope, setSidebarProj
 import { actions, compareActive, hasUnseenFailure, isActiveRootThread, isCatalogStub, needsThreadAttention, useIsLocalDesktop, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
-import { ProjectIcon, ProjectIconDialog } from "../ProjectIcon";
+import { ProjectIcon, ProjectIconDialog } from "~/ext/project/ProjectIcon";
 import { UsageOverviewButton } from "../chat/RateLimits";
 import { FolderBrowser } from "../FolderBrowser";
 import { useNow } from "../hooks";
 import { RenameDialog } from "../RenameDialog";
 import { projectActivityAt } from "../chat/ProjectPicker";
 import { Button } from "../ui/button";
-import { OverlayScrollArea } from "../ui/OverlayScrollArea";
+import { OverlayScrollArea } from "~/ext/ui/OverlayScrollArea";
 import {
   ContextMenu,
   Dialog,

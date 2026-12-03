@@ -5,10 +5,10 @@ import { cn } from "~/lib/utils";
 import { useT } from "~/i18n";
 import { getPrefs, savePrefs, usePrefs } from "~/state/prefs";
 import { toast } from "~/state/toast";
-import { AgentIcon } from "../AgentIcon";
-import { Menu, MenuGroupLabel, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger, Popover, PopoverPopup, PopoverTrigger } from "../ui/overlay";
-import { Spinner } from "../ui/primitives";
-import { composerControlClass, isDangerChoice, prepare } from "./OptionPicker";
+import { AgentIcon } from "~/components/AgentIcon";
+import { Menu, MenuGroupLabel, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger, Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/overlay";
+import { Spinner } from "~/components/ui/primitives";
+import { composerControlClass, isDangerChoice, prepare } from "~/components/chat/OptionPicker";
 
 export type FavoriteModel = { agentId: string; value: string; label: string };
 type Props = {

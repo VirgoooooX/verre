@@ -1,7 +1,7 @@
 mod autostart;
 mod core;
+mod ext;
 mod fonts;
-mod preview_window;
 mod updater;
 
 use std::error::Error;
@@ -94,9 +94,9 @@ pub fn run() -> Result<()> {
             list_font_families,
             launch_at_login,
             set_launch_at_login,
-            preview_window::set_preview_window_width
+            ext::preview_window::set_preview_window_width
         ])
-        .manage(preview_window::Expansion::default())
+        .manage(ext::preview_window::Expansion::default())
         .plugin(
             tauri_plugin_opener::Builder::new()
                 .open_js_links_on_click(false)
@@ -304,7 +304,7 @@ fn core_window(
     {
         watch_window_maximized(&window);
         allow_loopback_microphone(&window, allowed_mic_origin);
-        add_selection_search(&window);
+        ext::selection_search::attach(&window, system_lang());
     }
     if let Some(mut theme) = handle.theme_rx {
         let window = window.clone();
@@ -470,80 +470,6 @@ fn watch_window_close(window: &WebviewWindow, core: Weak<Core>) {
                 let _ = w.hide();
             }
         }
-    });
-}
-
-#[cfg(target_os = "windows")]
-fn add_selection_search(window: &WebviewWindow) {
-    use webview2_com::Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2Environment9, ICoreWebView2_11, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
-    };
-    use webview2_com::{
-        take_pwstr, ContextMenuRequestedEventHandler, CustomItemSelectedEventHandler,
-    };
-    use windows_core::{w, Interface, BOOL, PWSTR};
-
-    let app = window.app_handle().clone();
-    let language = system_lang();
-    let _ = window.with_webview(move |webview| unsafe {
-        let Ok(core) = webview.controller().CoreWebView2() else {
-            return;
-        };
-        let Ok(menu_api) = core.cast::<ICoreWebView2_11>() else {
-            return;
-        };
-        let Ok(environment) = webview.environment().cast::<ICoreWebView2Environment9>() else {
-            return;
-        };
-        let label = match language {
-            "zh" => w!("用 Google 搜索"),
-            "zh-Hant" => w!("使用 Google 搜尋"),
-            "ja" => w!("Google で検索"),
-            "ko" => w!("Google에서 검색"),
-            "es" => w!("Buscar en Google"),
-            "de" => w!("Mit Google suchen"),
-            "fr" => w!("Rechercher sur Google"),
-            _ => w!("Search with Google"),
-        };
-        let handler = ContextMenuRequestedEventHandler::create(Box::new(move |_, args| {
-            let Some(args) = args else {
-                return Ok(());
-            };
-            let target = args.ContextMenuTarget()?;
-            let mut selected = BOOL::default();
-            target.HasSelection(&mut selected)?;
-            if !selected.as_bool() {
-                return Ok(());
-            }
-            let mut raw_text = PWSTR::null();
-            target.SelectionText(&mut raw_text)?;
-            let text = take_pwstr(raw_text);
-            let query = text.trim();
-            if query.is_empty() {
-                return Ok(());
-            }
-
-            let mut url = Url::parse("https://www.google.com/search").expect("valid Google URL");
-            url.query_pairs_mut().append_pair("q", query);
-            let item = environment.CreateContextMenuItem(
-                label,
-                None,
-                COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
-            )?;
-            let app = app.clone();
-            let on_select = CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
-                open_external(&app, &url);
-                Ok(())
-            }));
-            let mut token = 0;
-            item.add_CustomItemSelected(&on_select, &mut token)?;
-            let items = args.MenuItems()?;
-            let mut count = 0;
-            items.Count(&mut count)?;
-            items.InsertValueAtIndex(count, &item)
-        }));
-        let mut token = 0;
-        let _ = menu_api.add_ContextMenuRequested(&handler, &mut token);
     });
 }
 
@@ -893,7 +819,7 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
-fn open_external(app: &AppHandle, url: &Url) {
+pub(crate) fn open_external(app: &AppHandle, url: &Url) {
     if matches!(url.scheme(), "javascript" | "data" | "vbscript" | "file") {
         return;
     }

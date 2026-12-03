@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { diffStats, lineDiff } from "../src/components/chat/lineDiff.ts";
+import { diffStats, lineDiff } from "../src/ext/diff/lineDiff.ts";
 
 test("large file small middle edit produces exact stats instead of whole-file rewrite", () => {
   const base = Array.from({ length: 3000 }, (_, i) => `line ${i + 1}`);

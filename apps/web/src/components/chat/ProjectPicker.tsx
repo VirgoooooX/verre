@@ -6,7 +6,7 @@ import { useT } from "~/i18n";
 import { basename, samePath, tildePath } from "~/lib/format";
 import { cn } from "~/lib/utils";
 import { useStore } from "~/state/store";
-import { ProjectIcon } from "../ProjectIcon";
+import { ProjectIcon } from "~/ext/project/ProjectIcon";
 import { composerControlClass } from "./OptionPicker";
 
 const DAY = 86_400_000;

@@ -5,7 +5,7 @@ import { cn } from "~/lib/utils";
 import { relativeToCwd } from "~/lib/format";
 import { OpenFileButton } from "../OpenFileButton";
 import { useHighlighter } from "./highlight";
-import { diffLines, diffStats } from "./lineDiff";
+import { diffLines, diffStats } from "~/ext/diff/lineDiff";
 import { useThreadCwd } from "./threadContext";
 
 export { diffStats };

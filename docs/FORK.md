@@ -8,13 +8,13 @@ The fork follows a strict **"upstream-first, thin-seam"** policy: whenever upstr
 
 | Area | Summary | Primary Locations |
 | --- | --- | --- |
-| **Cross-agent handoff** | Switch native agents in one conversation with stable route, native session reuse, context budget, delta dedup, durable receipts, and branch/edit from turn | `crates/verre-core/src/handoff.rs`, `apps/web/src/components/chat/LogicalTimeline.tsx`, `handoff.ts`, `docs/harness-handoff.md` |
+| **Cross-agent handoff** | Switch native agents in one conversation with stable route, native session reuse, context budget, delta dedup, durable receipts, and branch/edit from turn | `crates/verre-core/src/handoff.rs`, `apps/web/src/ext/handoff/`, `docs/harness-handoff.md` |
 | **Pi native RPC** | Direct `pi --mode rpc` adapter with local session/branch history, fork, clone, and manual compaction | `crates/verre-core/src/registry/pi.rs`, `pi/history.rs` |
-| **Unified model picker & favorites** | Combined harness/model/reasoning/policy picker, cross-agent favorite models, model family icons, and model-pool quota summary in the composer | `apps/web/src/components/chat/HarnessModelPicker.tsx`, `ComposerUsage.tsx`, `assets/model-icons/` |
+| **Unified model picker & favorites** | Combined harness/model/reasoning/policy picker, cross-agent favorite models, model family icons, and model-pool quota summary in the composer | `apps/web/src/ext/model-picker/`, `apps/web/src/assets/model-icons/` |
 | **Host defaults & project permissions** | Per-agent default model/options, per-model reasoning defaults, and per-project permission overrides stored in `config.json` | `crates/verre-proto/src/rpc.rs`, `crates/verre-core/src/service.rs`, `SettingsView.tsx` |
-| **Projects & desktop UX** | Persistent sidebar project filter, project-scoped CommandPalette search, project icons, overlay scrollbars, full-size sent image preview, large-file line diff, Windows file-link normalization | `crates/verre-core/src/project_icons.rs`, `ProjectIcon.tsx`, `OverlayScrollArea.tsx`, `lineDiff.ts` |
+| **Projects & desktop UX** | Persistent sidebar project filter, project-scoped CommandPalette search, project icons, overlay scrollbars, full-size sent image preview, large-file line diff, Windows file-link normalization | `crates/verre-core/src/project_icons.rs`, `apps/web/src/ext/{project,ui,diff,i18n}/` |
 | **Native agent & history enhancements** | Codex native skill catalog & slash commands (`/goal`, `/feedback`, `/plan`, `/usage-limits`, `/compact`), native compaction progress, Antigravity native store context usage & empty-preparation filtering, live async sub-agent status, on-open history refresh | `crates/verre-agent-codex/`, `crates/verre-agent-acp/`, `crates/verre-store-antigravity/`, `crates/verre-core/src/history.rs`, `links.rs` |
-| **Desktop & Android shells** | Preview window auto-expansion, Windows WebView2 selection Google search, tray badge restore, standalone Android WebView wrapper | `apps/desktop/src-tauri/src/`, `apps/android/` |
+| **Desktop & Android shells** | Preview window auto-expansion, Windows WebView2 selection Google search, tray badge restore, standalone Android WebView wrapper | `apps/desktop/src-tauri/src/ext/`, `apps/android/` |
 | **Fork identity** | App name `Verre Handoff`, desktop identifier, release updater repo | `Cargo.toml`, `apps/desktop/src-tauri/tauri.conf.json`, `updater.rs` |
 
 ## Upstream Sync Checklist

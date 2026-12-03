@@ -3,15 +3,15 @@ use std::sync::Mutex;
 use tauri::{PhysicalPosition, PhysicalSize, State, WebviewWindow};
 
 #[derive(Default)]
-pub(super) struct Expansion(Mutex<Option<(u32, u32)>>);
+pub(crate) struct Expansion(Mutex<Option<(u32, u32)>>);
 
 #[tauri::command]
-pub(super) fn set_preview_window_width(
+pub(crate) fn set_preview_window_width(
     window: WebviewWindow,
     expansion: State<'_, Expansion>,
     extra: u32,
 ) -> Result<(), String> {
-    super::require_local_window(&window)?;
+    crate::require_local_window(&window)?;
     let mut saved = expansion.0.lock().map_err(|error| error.to_string())?;
     apply_width(&window, &mut saved, extra).map_err(|error| error.to_string())
 }

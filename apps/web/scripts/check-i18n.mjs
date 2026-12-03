@@ -101,38 +101,49 @@ function placeholders(text) {
 }
 
 const errors = [];
-const base = readLocale(join(dir, "en.ts"));
-if (base.duplicates.length) errors.push(`en.ts: duplicate keys: ${base.duplicates.join(", ")}`);
-for (const [key, value] of base.map) {
-  if (!value.trim()) errors.push(`en.ts: empty value for "${key}"`);
+function checkDir(targetDir, label) {
+  const targetFiles = readdirSync(targetDir)
+    .filter((name) => name.endsWith(".ts") && name !== "index.ts")
+    .sort((a, b) => (a === "en.ts" ? -1 : b === "en.ts" ? 1 : a.localeCompare(b)));
+  if (!targetFiles.includes("en.ts")) {
+    errors.push(`${label}: missing base locale file en.ts`);
+    return { size: 0, names: [] };
+  }
+  const base = readLocale(join(targetDir, "en.ts"));
+  if (base.duplicates.length) errors.push(`${label}/en.ts: duplicate keys: ${base.duplicates.join(", ")}`);
+  for (const [key, value] of base.map) {
+    if (!value.trim()) errors.push(`${label}/en.ts: empty value for "${key}"`);
+  }
+  for (const file of targetFiles) {
+    if (file === "en.ts") continue;
+    const locale = readLocale(join(targetDir, file));
+    if (locale.duplicates.length) errors.push(`${label}/${file}: duplicate keys: ${locale.duplicates.join(", ")}`);
+    for (const key of base.map.keys()) {
+      if (!locale.map.has(key)) {
+        errors.push(`${label}/${file}: missing key "${key}"`);
+        continue;
+      }
+      const value = locale.map.get(key);
+      if (!value.trim()) errors.push(`${label}/${file}: empty value for "${key}"`);
+      const expected = placeholders(base.map.get(key));
+      const actual = placeholders(value);
+      if (JSON.stringify(expected) !== JSON.stringify(actual)) {
+        errors.push(`${label}/${file}: placeholder mismatch for "${key}" (expected [${expected.join(", ")}], got [${actual.join(", ")}])`);
+      }
+    }
+    for (const key of locale.map.keys()) {
+      if (!base.map.has(key)) errors.push(`${label}/${file}: extra key "${key}" not present in en.ts`);
+    }
+  }
+  return { size: base.map.size, names: targetFiles.map((file) => file.replace(/\.ts$/, "")) };
 }
 
-for (const file of files) {
-  if (file === "en.ts") continue;
-  const locale = readLocale(join(dir, file));
-  if (locale.duplicates.length) errors.push(`${file}: duplicate keys: ${locale.duplicates.join(", ")}`);
-  for (const key of base.map.keys()) {
-    if (!locale.map.has(key)) {
-      errors.push(`${file}: missing key "${key}"`);
-      continue;
-    }
-    const value = locale.map.get(key);
-    if (!value.trim()) errors.push(`${file}: empty value for "${key}"`);
-    const expected = placeholders(base.map.get(key));
-    const actual = placeholders(value);
-    if (JSON.stringify(expected) !== JSON.stringify(actual)) {
-      errors.push(`${file}: placeholder mismatch for "${key}" (expected [${expected.join(", ")}], got [${actual.join(", ")}])`);
-    }
-  }
-  for (const key of locale.map.keys()) {
-    if (!base.map.has(key)) errors.push(`${file}: extra key "${key}" not present in en.ts`);
-  }
-}
+const baseRes = checkDir(dir, "i18n");
+const extRes = checkDir(join(dir, "../ext/i18n"), "ext/i18n");
 
 if (errors.length) {
   for (const err of errors) console.error(err);
   process.exit(1);
 }
 
-const names = files.map((file) => file.replace(/\.ts$/, ""));
-console.log(`i18n check passed: ${base.map.size} keys across [${names.join(", ")}]`);
+console.log(`i18n check passed: ${baseRes.size} base + ${extRes.size} ext keys across [${baseRes.names.join(", ")}]`);

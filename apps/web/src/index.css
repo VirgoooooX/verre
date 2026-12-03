@@ -578,7 +578,6 @@ html[data-code-wrap="true"] .code-wrap-line {
   border-collapse: collapse;
   overflow-wrap: normal;
   font-size: var(--chat-code-size, 0.9em);
-  overflow-wrap: break-word;
 }
 .chat-math-inline {
   position: relative;
@@ -628,9 +627,6 @@ html[data-code-wrap="true"] .code-wrap-line {
 }
 .chat-markdown td code {
   white-space: nowrap;
-}
-.chat-markdown :is(th, td):first-child {
-  min-inline-size: 6em;
 }
 .chat-markdown tr:last-child td {
   border-bottom: 0;

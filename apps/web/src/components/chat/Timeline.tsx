@@ -8,11 +8,11 @@ import { errorMessage, toast } from "~/state/toast";
 import { useNow } from "../hooks";
 import { Button } from "../ui/button";
 import { Dialog, DialogDescription, DialogPopup, DialogTitle } from "../ui/overlay";
-import { OverlayScrollArea } from "../ui/OverlayScrollArea";
+import { OverlayScrollArea } from "~/ext/ui/OverlayScrollArea";
 import { Spinner } from "../ui/primitives";
 import { ThreadCwdContext, UnobservedCallsContext } from "./threadContext";
 import { AnswerFooter, AgentMessage, CompactionProgressRow, CompactionRow, NoticeRow, PlanCard, Reasoning, RequestItem, ToolCallRow, TurnEnd, UserMessage } from "./Items";
-import { buildBranchContext } from "./handoff";
+import { buildBranchContext } from "~/ext/handoff/handoff";
 import { stripRefTagsToMarkdown } from "./math";
 import { diffStats } from "./ToolDetails";
 import {

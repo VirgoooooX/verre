@@ -5,15 +5,15 @@ import { useT } from "~/i18n";
 import { actions, useStore } from "~/state/store";
 import { toast } from "~/state/toast";
 
-import { AgentIcon } from "../AgentIcon";
-import { Button } from "../ui/button";
-import { OverlayScrollArea } from "../ui/OverlayScrollArea";
-import { AgentMessage, AnswerFooter, CompactionProgressRow, NoticeRow, UserMessage } from "./Items";
+import { AgentIcon } from "~/components/AgentIcon";
+import { Button } from "~/components/ui/button";
+import { OverlayScrollArea } from "~/ext/ui/OverlayScrollArea";
+import { AgentMessage, AnswerFooter, CompactionProgressRow, NoticeRow, UserMessage } from "~/components/chat/Items";
 import { buildBranchContext } from "./handoff";
-import { foldedPreambleIds, Timeline, TimelineActivity } from "./Timeline";
-import { ThreadCwdContext, UnobservedCallsContext } from "./threadContext";
+import { foldedPreambleIds, Timeline, TimelineActivity } from "~/components/chat/Timeline";
+import { ThreadCwdContext, UnobservedCallsContext } from "~/components/chat/threadContext";
 import { foldHandoff, isTimelineActivity, logicalRows, type LogicalRow } from "./logicalRows";
-import { captureVisibleAnchor, findRowByItemId, isTimelineScrollTarget, type VisibleAnchor } from "./timelineScroll";
+import { captureVisibleAnchor, findRowByItemId, isTimelineScrollTarget, type VisibleAnchor } from "~/components/chat/timelineScroll";
 
 const scrollMemory = new Map<string, { top: number; anchor: VisibleAnchor | null }>();
 

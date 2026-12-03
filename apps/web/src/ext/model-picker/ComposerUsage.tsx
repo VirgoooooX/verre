@@ -3,10 +3,10 @@ import type { AgentInfo, RateLimit, ThreadUsage } from "~/api/types";
 import { useT } from "~/i18n";
 import { formatTokens } from "~/lib/format";
 import { usePrefs } from "~/state/prefs";
-import { useNow } from "../hooks";
-import { Popover, PopoverPopup, PopoverTrigger } from "../ui/overlay";
-import { composerControlClass } from "./OptionPicker";
-import { rateLimitSource, limitLevel, resetLabel, shortLimitLabel, shownPercent, snapshotAge, remainingPercent, usedPercent, UsageHairline, usageValueClass } from "./RateLimits";
+import { useNow } from "~/components/hooks";
+import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/overlay";
+import { composerControlClass } from "~/components/chat/OptionPicker";
+import { rateLimitSource, limitLevel, resetLabel, shortLimitLabel, shownPercent, snapshotAge, remainingPercent, usedPercent, UsageHairline, usageValueClass } from "~/components/chat/RateLimits";
 
 function splitLimitLabel(label: string): { group: string | null; window: string } {
   const match = /^(.+?)\s*\(([^)]+)\)$/.exec(label.trim());
