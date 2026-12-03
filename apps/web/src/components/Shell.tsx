@@ -147,15 +147,15 @@ function overlayOpen() {
 
 export function Shell() {
   const route = useStore((s) => s.route);
-  const filePreviewOpen = useStore((s) => s.route.view === "thread" && s.rightDrawer?.kind === "preview");
+  const rightDrawerOpen = useStore((s) => s.route.view === "thread" && s.rightDrawer !== null);
   const collapsed = useSidebarCollapsed();
   const shellRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!filePreviewOpen || !window.matchMedia("(min-width: 48rem)").matches) return;
+    if (!rightDrawerOpen || !window.matchMedia("(min-width: 48rem)").matches) return;
     setPreviewWindowWidth(usePrefs.getState().drawerWidth);
     return () => setPreviewWindowWidth(0);
-  }, [filePreviewOpen]);
+  }, [rightDrawerOpen]);
 
   useEffect(() => {
     const viewport = window.visualViewport;
