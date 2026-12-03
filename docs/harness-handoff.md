@@ -9,19 +9,21 @@ The application keeps a stable conversation route and draft key (the group's anc
 3. Enter a normal instruction and press Send. The server creates or resumes the target native session, constructs the necessary context, and records delivery metadata.
 4. Switch back in the same window to reuse the earlier native session. For a read-only source, a new writable native continuation is linked while preserving the original historical member.
 5. Type / at the start of the input to select a native skill or command. If the catalog is not loaded, the composer requests it. Codex skills use native typed skill input; Pi and ACP use the commands advertised by their native protocol.
-6. The combined timeline folds server-created handoff wrappers, shows a transfer separator, and displays expandable tool activity and reasoning from the linked sessions. Use **View native session** in the conversation menu to inspect original messages, then **View combined conversation** to return. Linked sessions are grouped in the sidebar when their anchor is loaded.
+6. The combined timeline folds server-created handoff wrappers, shows a transfer separator, and displays expandable tool activity and reasoning from the linked sessions. Use **View native session** in the conversation menu to inspect the active session's original messages, then **View combined conversation** to return. Both views share scrolling and older-message pagination. Find in conversation searches linked histories from the combined view. Linked sessions are grouped in the sidebar when their anchor is loaded.
+7. Fork or edit from an earlier message. The available actions depend on the source agent's native capabilities. When both a native fork and a branch with combined context are available, the dialog lets you choose their scope. A branch with context opens a draft and transfers bounded context when you send it.
 
 ## Implementation
 
 - Regular sends forward the composed message as entered. Context transfer applies when the user sends a request after an explicit agent switch or from a branch or edit initiated at a prior turn. The branch composer shows the source conversation's title and lets the user remove its context before sending.
 - `handoff.turn`: server-directed dispatch from an explicitly submitted user request.
 - `handoff.group` / `handoff.groups`: persistent anchor, members, active native session and transfer markers.
+- `handoff.find` searches linked native histories, including unloaded messages. `handoff.branchContext` builds context through the selected item, including it for a fork and excluding it for an edit.
 - Durable pending and accepted delivery receipts in Verre's state; retries with the same request ID do not automatically send again. Ambiguous errors are reported, not retried automatically.
 - The full/delta selection uses stable native item IDs and content digests; previously delivered entries are excluded when the delivery marker still exists in the target transcript. The latest and earliest unsent user requests, recent replies and recent activity receive priority.
 - Visible user/assistant text and concise activity can transfer. Activity includes changed paths, command outcomes and interrupted turns. Raw tool payloads, hidden reasoning and historical attachments are not transferred. Heuristic filtering removes lines likely to contain credentials; it is not a complete secret scanner.
 - The budget uses reported context usage when available and a conservative fallback otherwise. It reserves space for the current message and attachments. Omitted entries are not marked delivered.
 - No automatic background agent delegation, system prompt rewriting, injected MCP server or edits to native databases.
-- Direct Pi RPC: `registry/pi.rs` and `registry/pi/history.rs`. Pi reads its own settings, models, authentication, extensions, MCP and session files.
+- The [direct Pi RPC adapter](../crates/verre-core/src/ext/pi.rs) and its [history reader](../crates/verre-core/src/ext/pi/history.rs) live under `ext/`. Pi reads its own settings, models, authentication, extensions, MCP and session files.
 - Antigravity slash catalog: ACP `available_commands_update`; the option preparation path gives the asynchronous update a bounded opportunity to arrive.
 - Codex slash catalog: `skills/list`; a recognized skill is represented as native `SkillUserInput` with the catalog-provided name and path. This does not emulate Desktop-only controls or all plugin UI.
 

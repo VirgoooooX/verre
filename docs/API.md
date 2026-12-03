@@ -31,6 +31,8 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `app.ping` | `Empty` | `Empty` | Checks that an authenticated connection can still receive replies. |
 | `agents.list` | `Empty` | `AgentsResult` | Cached detection. |
 | `agents.refresh` | `Empty` | `AgentsResult` | Re-detect binaries, versions and auth state, and refresh official rate limits where available. |
+| `agents.checkUpdates` | `{ force? }` | `Record<string, AgentUpdateInfo>` | Checks for updates to installed agent CLIs. `force: true` refreshes cached version lookups. |
+| `agents.update` | `{ agentId }` | `AgentUpdateResult` | Local host only. Updates a supported installed CLI through its detected installation channel. Returns `busy` when that agent has a thread running or awaiting input. |
 | `agents.authenticate` | `AuthenticateParams` | `AuthenticateResult` | Runs the agent's own sign-in method. A result with a URL or code requires a follow-up step. The local client checks the agent's sign-in status when the window regains focus. |
 | `agents.options` | `AgentOptionsParams` | `AgentOptionsResult` | Native options and slash commands for a new thread. `defaults` contains configured Verre overrides, separate from the native option values. A response with `needsSession: true` may contain partial options. An explicit `prepare: true` refreshes the options and may prepare the session that the next start will use. |
 | `projects.list` | `Empty` | `ProjectsResult` | Includes hidden projects. Missing directories sort last. |

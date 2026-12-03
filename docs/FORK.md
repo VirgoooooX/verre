@@ -1,28 +1,39 @@
-# Verre Handoff — Fork Changes & Upstream Sync
+# Verre Handoff fork guide
 
-**Verre Handoff** is a fork of [EveningStudy/verre](https://github.com/EveningStudy/verre), currently aligned with upstream `main` at [`fac296f`](https://github.com/EveningStudy/verre/commit/fac296f691906ed01707b9c315255852d57c4512).
+Verre Handoff extends [EveningStudy/verre](https://github.com/EveningStudy/verre) with cross-agent conversations and integrations for locally installed agents. The last merged upstream commit is [`fac296f`](https://github.com/EveningStudy/verre/commit/fac296f691906ed01707b9c315255852d57c4512), recorded by merge `fc9cf4e`.
 
-The fork follows a strict **"upstream-first, thin-seam"** policy: whenever upstream implements an overlapping feature (such as LAN access, resume remote access at launch, native Antigravity `agy usage --json` quota, desktop resizable sidebar, or stale-search guards), the fork drops its duplicate implementation and adopts upstream's version.
+Adopt upstream implementations when they cover the fork's needs. LAN access, resuming remote access at launch, Antigravity quota via `agy usage --json`, the resizable desktop sidebar, and stale-search guards already use upstream implementations.
 
-## Active Fork Customizations
+## Fork-owned code
 
-| Area | Summary | Primary Locations |
-| --- | --- | --- |
-| **Cross-agent handoff** | Switch native agents in one conversation with stable route, native session reuse, context budget, delta dedup, durable receipts, and branch/edit from turn | `crates/verre-core/src/ext/handoff.rs`, `ext/rpc.rs`, `apps/web/src/ext/handoff/`, `docs/harness-handoff.md` |
-| **Pi native RPC** | Direct `pi --mode rpc` adapter with local session/branch history, fork, clone, and manual compaction | `crates/verre-core/src/ext/pi.rs`, `ext/pi/history.rs` |
-| **Unified model picker & favorites** | Combined harness/model/reasoning/policy picker, cross-agent favorite models, model family icons, and model-pool quota summary in the composer | `apps/web/src/ext/model-picker/`, `apps/web/src/assets/model-icons/` |
-| **Host defaults & project permissions** | Per-agent default model/options, per-model reasoning defaults, and per-project permission overrides stored in `config.json` | `crates/verre-proto/src/rpc.rs`, `crates/verre-core/src/ext/service_ext.rs`, `SettingsView.tsx` |
-| **Projects & desktop UX** | Persistent sidebar project filter, project-scoped CommandPalette search, project icons, overlay scrollbars, full-size sent image preview, large-file line diff, Windows file-link normalization | `crates/verre-core/src/ext/project_icons.rs`, `apps/web/src/ext/{project,ui,diff,i18n}/` |
-| **Native agent & history enhancements** | Codex native skill catalog & slash commands (`/goal`, `/feedback`, `/plan`, `/usage-limits`, `/compact`), native compaction progress, Antigravity native store context usage & empty-preparation filtering, live async sub-agent status, on-open history refresh | `crates/verre-agent-codex/`, `crates/verre-agent-acp/`, `crates/verre-store-antigravity/`, `crates/verre-core/src/history.rs`, `links.rs` |
-| **Desktop & Android shells** | Preview window auto-expansion, Windows WebView2 selection Google search, tray badge restore, standalone Android WebView wrapper | `apps/desktop/src-tauri/src/ext/`, `apps/android/` |
-| **Fork identity** | App name `Verre Handoff`, desktop identifier, release updater repo | `Cargo.toml`, `apps/desktop/src-tauri/tauri.conf.json`, `updater.rs` |
+Keep fork-specific behavior in the nearest `ext/` directory. Put code that both native and Handoff views use at their shared entry point, with adapters for details that only Handoff needs. Keep native protocol mapping and history decoding in the owning adapter or store crate.
 
-## Upstream Sync Checklist
+| Area | Owner and behavior |
+| --- | --- |
+| Conversation handoff | [Core handoff](../crates/verre-core/src/ext/handoff.rs) owns the stable conversation anchor, native session reuse, bounded context and delivery receipts. The [web Handoff extension](../apps/web/src/ext/handoff/) projects linked sessions and provides branch and edit choices. See the [Handoff guide](harness-handoff.md). |
+| Pi | The [native Pi adapter](../crates/verre-core/src/ext/pi.rs) uses `pi --mode rpc` and reads [native history](../crates/verre-core/src/ext/pi/history.rs). It supports native branching, cloning and compaction. |
+| Models and settings | The [model picker](../apps/web/src/ext/model-picker/) combines harness, model, reasoning and permission choices with favorites and quota pools. [Core settings extensions](../crates/verre-core/src/ext/service_ext.rs) apply host defaults, per-model reasoning defaults and project permission overrides. |
+| Agent updates | [Agent update management](../crates/verre-core/src/ext/agent_updates.rs) checks installed versions and detects installation channels. A local user can request an update through npm or the native updater for a supported install. Running threads and threads awaiting input block the update. Desktop-managed and unknown installs get guidance for updating outside Verre. |
+| Projects and previews | The fork adds a persistent sidebar project filter, project-scoped search, [project icons](../apps/web/src/ext/project/), [overlay scrollbars](../apps/web/src/ext/ui/), full-size sent-image preview, [large-file line diffs](../apps/web/src/ext/diff/lineDiff.ts), and [file-link handling](../apps/web/src/components/chat/Markdown.tsx) for Windows paths and remote preview inside the workspace. |
+| Native capabilities and history | The [Codex adapter](../crates/verre-agent-codex/) exposes native skills and slash commands. Native compaction progress, live sub-agent status and history refresh cross adapter and core boundaries. The [Antigravity registry integration](../crates/verre-core/src/registry/antigravity.rs) and [native store](../crates/verre-store-antigravity/) cover context usage, empty preparation sessions and historical images. |
+| Desktop and Android | The [desktop extension](../apps/desktop/src-tauri/src/ext/) owns native drawer resizing, window-size persistence and Windows WebView2 selection search. The [Android wrapper](../apps/android/README.md) connects to the host web UI and owns Android pairing and file picking. |
+| Fork identity and app updates | The app name and identifier live in [Tauri config](../apps/desktop/src-tauri/tauri.conf.json). Keep the [desktop updater](../apps/desktop/src-tauri/src/updater.rs) and [core release lookup](../crates/verre-core/src/updater.rs) pointed at the fork's release feed. These update Verre itself. |
 
-1. Fetch latest upstream tag or `main` commit and inspect `git log --oneline <last-upstream>..FETCH_HEAD`.
-2. **Audit overlaps first**: if upstream now ships a feature listed above, remove the fork's duplicate implementation and adopt upstream's version.
-3. Merge the upstream commit into a sync branch so Git records its ancestry. Review auto-merged files as well as conflicts, especially tests and extension hooks.
-4. Regenerate bindings and run full verification, then update the recorded baseline:
+## Shared code to review during a merge
+
+- **Conversation timeline.** [Timeline](../apps/web/src/components/chat/Timeline.tsx) renders native and combined conversations. It owns scrolling, loading older messages near the top, preserving the visible message, find navigation and request layout. [LogicalTimeline](../apps/web/src/ext/handoff/LogicalTimeline.tsx) supplies combined history, the source session for each item and its branch actions. Keep scrolling and rendering fixes in the shared timeline. Check [the thread view](../apps/web/src/components/chat/ThreadView.tsx), [in-thread find](../apps/web/src/components/chat/threadFind.tsx) and [the store](../apps/web/src/state/store.ts) when upstream changes history or navigation.
+- **Branching and search.** Preserve the distinction between a native fork and a new draft with bounded context through the selected point. Combined-history find and branch context use `handoff.find` and `handoff.branchContext` in [the extension RPC dispatcher](../crates/verre-core/src/ext/rpc.rs). The combined projection keeps each item's native session identity for navigation and actions.
+- **Desktop drawer and geometry.** [The drawer hook](../apps/web/src/ext/ui/useDrawerExpansion.ts) coordinates layout changes with [native resizing](../apps/desktop/src-tauri/src/ext/preview_window.rs) for the desktop right drawer. [Window-size persistence](../apps/desktop/src-tauri/src/ext/window_size.rs) uses the normal window width when the drawer temporarily expands it. Review the hooks in `Shell.tsx`, `RightDrawer.tsx`, `desktopChrome.ts` and Tauri's `lib.rs` together. The shell also restores the tray badge when the window is shown.
+- **RPC and settings.** Fork RPC handlers live in [the core extension dispatcher](../crates/verre-core/src/ext/rpc.rs), with web shapes in [protocol.ts](../apps/web/src/api/protocol.ts). Shared wire types live in [verre-proto](../crates/verre-proto/), with generated TypeScript bindings. Review [SettingsView](../apps/web/src/components/settings/SettingsView.tsx) and the store when merging changes to model defaults, project permissions or agent updates. Preserve the host-only gate on `agents.update`.
+
+The [native-runtime rule](../AGENTS.md#product-rules-never-break-these) forbids downloading agent binaries. Whether that rule permits user-requested upgrades of existing installs via npm or the agent's own updater remains open.
+
+## Upstream sync checklist
+
+1. Fetch the selected upstream tag or `main` commit and review `git log --oneline <last-upstream>..FETCH_HEAD`. Use `git diff <last-upstream> HEAD` to locate the current fork changes that intersect those commits.
+2. Replace overlapping fork code with upstream's implementation where it covers the same behavior. Remove redundant hooks and tests, and keep regression coverage for behavior the fork still adds.
+3. Merge the selected commit into a sync branch so Git records its ancestry. Review automatic merges as well as conflicts, especially in the shared code above. Check the fork's package identity and both Verre release lookups.
+4. Regenerate the protocol bindings and run the checks below. Review the generated diff alongside the Rust types and web protocol declarations.
    ```sh
    cargo test -p verre-proto
    pnpm --dir apps/web check:i18n
@@ -34,3 +45,5 @@ The fork follows a strict **"upstream-first, thin-seam"** policy: whenever upstr
    cargo clippy --workspace --all-targets -- -D warnings
    cargo test --workspace
    ```
+5. Smoke-test affected shared surfaces. For history changes, check both native and combined timelines for pagination, find, scroll anchoring and branch choices. For desktop changes, check opening and closing the drawer, preserving the normal window size across restarts and operation in a constrained window. For agent update changes, check the local and paired-client paths, active-session handling and manual-update guidance. Check pairing, reconnect and file selection with the Android wrapper if the merge touches those paths.
+6. Record the merged upstream commit and the merge commit at the top of this guide.
