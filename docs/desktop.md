@@ -109,7 +109,7 @@ pnpm dlx @tauri-apps/cli icon icon.png -o src-tauri/icons
 
 Run the [Release workflow](../.github/workflows/release.yml) in the fork’s
 Actions tab with an existing tag matching the project version. It verifies the
-tag, builds Windows, macOS and Linux packages, and attaches them to a draft in
+tag, builds Windows, macOS, Linux and Android packages, and attaches them to a draft in
 [the fork’s Releases](https://github.com/VirgoooooX/verre/releases). Publish the
 draft when the release notes and downloads are ready.
 

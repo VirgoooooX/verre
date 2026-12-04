@@ -223,13 +223,18 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: xvfb-run -a node .github/scripts/smoke-appimage.mjs apps/desktop/src-tauri/target/desktop/release/bundle/appimage/*.AppImage
 
-      - name: Verify macOS bundle signature
+      - name: Verify macOS bundle layout and signature
         if: runner.os == 'macOS'
         env:
           DISTRIBUTION_SIGNED: ${{ steps.signing.outputs.apple }}
         run: |
           bundles=apps/desktop/src-tauri/target/desktop/release/bundle
           app="$bundles/macos/Verre X.app"
+          plist="$app/Contents/Info.plist"
+          test "$(plutil -extract CFBundleIdentifier raw "$plist")" = io.github.virgooooox.verre
+          test "$(plutil -extract CFBundleShortVersionString raw "$plist")" = "${RELEASE_TAG#v}"
+          executable=$(plutil -extract CFBundleExecutable raw "$plist")
+          test -x "$app/Contents/MacOS/$executable"
           codesign --verify --strict "$app"
           if [ "$DISTRIBUTION_SIGNED" = true ]; then
             codesign --verify --strict "$bundles"/dmg/*.dmg
@@ -363,8 +368,67 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+  android:
+    name: Android APK
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+          cache-dependency-path: apps/android/**/gradle-wrapper.properties
+
+      - name: Build release APK
+        working-directory: apps/android
+        run: ./gradlew --no-daemon :app:assembleRelease
+
+      - name: Sign and verify release APK
+        shell: bash
+        env:
+          ANDROID_RELEASE_KEYSTORE: ${{ secrets.ANDROID_RELEASE_KEYSTORE }}
+          ANDROID_RELEASE_PASSWORD: ${{ secrets.ANDROID_RELEASE_PASSWORD }}
+          ANDROID_RELEASE_CERT_SHA256: ${{ vars.ANDROID_RELEASE_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          : "${ANDROID_RELEASE_KEYSTORE:?Configure the existing Android release keystore}"
+          : "${ANDROID_RELEASE_PASSWORD:?Configure the Android release keystore password}"
+          : "${ANDROID_RELEASE_CERT_SHA256:?Configure the existing Android signing certificate digest}"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          unsigned=apps/android/app/build/outputs/apk/release/app-release-unsigned.apk
+          apk="dist-release/Verre-X-${RELEASE_TAG#v}-android.apk"
+          mkdir -p dist-release
+          umask 077
+          scratch=$(mktemp -d)
+          trap 'rm -f -- "$scratch/keystore.p12" "$scratch/aligned.apk"; rmdir -- "$scratch"' EXIT
+          printf '%s' "$ANDROID_RELEASE_KEYSTORE" | base64 --decode > "$scratch/keystore.p12"
+          unset ANDROID_RELEASE_KEYSTORE
+          "$tools/zipalign" -f -P 16 4 "$unsigned" "$scratch/aligned.apk"
+          "$tools/apksigner" sign --ks "$scratch/keystore.p12" --ks-type PKCS12 \
+            --ks-pass env:ANDROID_RELEASE_PASSWORD --out "$apk" "$scratch/aligned.apk"
+          cert=$("$tools/apksigner" verify --print-certs "$apk" | awk '/^Signer #1 certificate SHA-256 digest:/ { print $NF }')
+          test "$cert" = "$ANDROID_RELEASE_CERT_SHA256"
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          badging=$("$tools/aapt" dump badging "$apk")
+          grep -F "package: name='io.github.virgooooox.verre'" <<< "$badging"
+          grep -F "versionName='${RELEASE_TAG#v}'" <<< "$badging" >/dev/null
+
+      - name: Upload Android release asset
+        uses: actions/upload-artifact@v6
+        with:
+          name: release-android
+          path: dist-release/*.apk
+          if-no-files-found: error
+          overwrite: true
+
   draft:
-    needs: [verify, build]
+    needs: [verify, build, android]
     runs-on: ubuntu-latest
     concurrency:
       group: draft-release-${{ inputs.tag }}
@@ -385,16 +449,17 @@ jobs:
           GH_REPO: ${{ github.repository }}
           UPDATER_EXPECTED: ${{ needs.build.outputs.updater }}
         run: |
+          test -s "dist-release/Verre-X-${RELEASE_TAG#v}-android.apk"
           sigs=$(find dist-release -maxdepth 1 -name '*.sig' -type f -size +0c | wc -l)
           count=$(find dist-release -maxdepth 1 -name '*' -type f -size +0c | wc -l)
           if [ "$UPDATER_EXPECTED" = "true" ]; then
-            if [ "$sigs" -ne 4 ] || [ "$count" -ne 17 ]; then
-              printf 'Expected 17 signed release assets with 4 signatures, found count=%s sigs=%s\n' "$count" "$sigs" >&2
+            if [ "$sigs" -ne 4 ] || [ "$count" -ne 18 ]; then
+              printf 'Expected 18 release assets with 4 signatures, found count=%s sigs=%s\n' "$count" "$sigs" >&2
               exit 1
             fi
           else
-            if [ "$sigs" -ne 0 ] || [ "$count" -ne 11 ]; then
-              printf 'Expected 11 unsigned release assets, found count=%s sigs=%s\n' "$count" "$sigs" >&2
+            if [ "$sigs" -ne 0 ] || [ "$count" -ne 12 ]; then
+              printf 'Expected 12 release assets without desktop updater signatures, found count=%s sigs=%s\n' "$count" "$sigs" >&2
               exit 1
             fi
           fi
@@ -434,6 +499,7 @@ jobs:
             }
           }
           const winExe = `Verre-X-${version}-windows-x64-setup.exe`;
+          const androidApk = `Verre-X-${version}-android.apk`;
           const macArm = `Verre-X-${version}-macos-arm64.dmg`;
           const macX64 = `Verre-X-${version}-macos-x64.dmg`;
           const linDeb = `Verre-X-${version}-linux-x64.deb`;
@@ -447,6 +513,7 @@ jobs:
             "",
             "| Platform | Download |",
             "|---|---|",
+            `| **Android** | [${androidApk}](${urlOf(androidApk)}) |`,
             `| **Windows (x64)** | [${winExe}](${urlOf(winExe)}) |`,
             `| **macOS (Apple Silicon)** | [${macArm}](${urlOf(macArm)}) |`,
             `| **macOS (Intel)** | [${macX64}](${urlOf(macX64)}) |`,

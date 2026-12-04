@@ -617,12 +617,8 @@ fn classify_install(agent_id: &str, binary_path: Option<&str>) -> InstallClassif
         }
         "antigravity" => {
             if let (Some(bin), Some(norm)) = (path, normalized.as_deref()) {
-                let file_name = bin
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .map(str::to_ascii_lowercase)
-                    .unwrap_or_default();
-                let is_agy = matches!(file_name.as_str(), "agy" | "agy.exe" | "agy.cmd");
+                let file_name = norm.rsplit('/').next().unwrap_or_default();
+                let is_agy = matches!(file_name, "agy" | "agy.exe" | "agy.cmd");
                 let is_desktop =
                     norm.contains(".app/contents/") && !norm.contains("antigravity-cli");
                 if is_agy && !is_desktop {
@@ -1000,9 +996,15 @@ mod tests {
             })
         );
 
-        let agy = classify_install("antigravity", Some(r"C:\Users\lonel\.local\bin\agy.exe"));
-        assert_eq!(agy.source, InstallSource::SelfManaged);
-        assert!(matches!(agy.plan, Some(UpdatePlan::SelfManaged { .. })));
+        for binary in [
+            r"C:\Users\developer\.local\bin\agy.exe",
+            "/home/developer/.local/bin/agy",
+            "/Users/developer/.local/bin/agy",
+        ] {
+            let agy = classify_install("antigravity", Some(binary));
+            assert_eq!(agy.source, InstallSource::SelfManaged, "{binary}");
+            assert!(matches!(agy.plan, Some(UpdatePlan::SelfManaged { .. })));
+        }
     }
 
     #[test]

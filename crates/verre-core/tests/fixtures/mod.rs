@@ -467,7 +467,8 @@ impl Session for FakeSession {
     }
 
     async fn interrupt(&self) -> Result<()> {
-        self.end("interrupt", StopReason::Cancelled);
+        let attempt = self.prompts.lock().unwrap().len();
+        self.end(&format!("interrupt-{attempt}"), StopReason::Cancelled);
         Ok(())
     }
 

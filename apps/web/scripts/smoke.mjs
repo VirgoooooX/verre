@@ -453,27 +453,18 @@ try {
   await textOnScreen("Resume after releasing");
   await click('button[aria-label="Stop"]');
   await waitFor(() => evaluate(`!document.querySelector('button[aria-label="Stop"]')`), "resumed turn cancelled");
-  const edits = () => evaluate(`document.querySelectorAll('button[aria-label="Edit from here"]').length`);
-  const editable = await edits();
-  await evaluate(`[...document.querySelectorAll('button[aria-label="Edit from here"]')].at(-1).click()`);
-  await textOnScreen("Edit from this message?");
-  await click('[role="dialog"] button', "Edit");
-  await textOnScreen("Wait for the agent's background processes before editing history");
-  await click('[role="dialog"] button', "Cancel");
-  await click('button[aria-label="More actions"]');
-  await click('[role="menuitem"]', "Release agent process");
-  await click('[role="dialog"] button', "Release and end them");
-  await waitFor(() => evaluate(`!document.querySelector('[role="dialog"]')`), "released before editing");
-  await evaluate(`[...document.querySelectorAll('button[aria-label="Edit from here"]')].at(-1).click()`);
-  await click('[role="dialog"] button', "Edit");
-  await waitFor(() => evaluate(`document.querySelector("textarea[data-composer]").value === "Resume after releasing"`), "the edited message in the composer");
-  await waitFor(async () => (await edits()) === editable - 1, "the edited message to leave the conversation");
-  await waitFor(() => evaluate(`document.activeElement?.matches("textarea[data-composer]")`), "composer focus after editing");
+  const editButton = 'button[aria-label="Edit in new branch"]';
+  const edits = () => evaluate(`document.querySelectorAll(${JSON.stringify(editButton)}).length`);
+  const editable = await waitFor(edits, "editable messages after the resumed turn stops");
+  await evaluate(`[...document.querySelectorAll(${JSON.stringify(editButton)})].at(-1).click()`);
+  await textOnScreen("Cannot natively rewind and edit here");
+  await click('[role="dialog"] button', "New conversation with context");
+  await waitFor(() => evaluate(`location.pathname === "/new" && document.querySelector("textarea[data-composer]")?.value === "Resume after releasing"`),
+    "the edited message in a new draft");
+  await send("Page.navigate", { url: new URL("/t/fake%3Alive?lang=en", endpoint).href });
+  await textOnScreen("Resume after releasing");
   await textOnScreen("Follow-up while approval is pending");
-  await press("Enter", 13);
-  await waitFor(async () => (await edits()) === editable || evaluate(`Boolean(document.querySelector('button[aria-label="Stop"]'))`), "the edited message to be sent");
-  await click('button[aria-label="Stop"]');
-  await waitFor(() => evaluate(`!document.querySelector('button[aria-label="Stop"]')`), "edited turn cancelled");
+  await waitFor(async () => (await edits()) === editable, "the original conversation survives branching");
   // Live idle threads must still expose the hover archive action and undo cleanly.
   await waitFor(
     () => evaluate(`Boolean(document.querySelector('header [aria-label="Live"]')) && !document.querySelector('button[aria-label="Stop"]')`),

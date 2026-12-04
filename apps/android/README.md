@@ -25,3 +25,10 @@ With Android SDK 36 and a Gradle-compatible JDK installed, run
 (`./gradlew :app:assembleDebug` on Linux or macOS).
 
 The installable debug APK is at `app/build/outputs/apk/debug/app-debug.apk`.
+
+The fork's [Release workflow](../../.github/workflows/release.yml) attaches a
+signed APK to each release draft. It uses the existing PKCS#12 signing key in
+the `ANDROID_RELEASE_KEYSTORE` (base64) and `ANDROID_RELEASE_PASSWORD` GitHub
+Actions secrets. Set the `ANDROID_RELEASE_CERT_SHA256` repository variable to
+the original release certificate's lowercase SHA-256 digest. The workflow
+checks the certificate before uploading the APK.
