@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="apps/desktop/icon.svg" width="80" height="80" alt="Verre icon">
+  <img src="apps/desktop/icon.svg" width="80" height="80" alt="Verre X icon">
 </p>
 
-<h1 align="center">Verre Handoff</h1>
+<h1 align="center">Verre X</h1>
 
 <p align="center">
   <em>Fork of <a href="https://github.com/EveningStudy/verre">EveningStudy/verre</a> · <a href="docs/FORK.md"><strong>Fork changes &amp; upstream sync</strong></a></em>
@@ -31,17 +31,17 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/en/hero.webp" width="100%" alt="Verre with T3 Chat dark theme showing a Codex thread">
+  <img src="docs/images/en/hero.webp" width="100%" alt="Verre X with T3 Chat dark theme showing a Codex thread">
 </p>
 
-**Verre** (French for "glass") is a lightweight native UI for **22 built-in coding agents** — including **Claude Code**, **Codex**, **Cursor**, **Antigravity**, **Gemini CLI**, **DeepSeek Harness**, **Grok**, **GitHub Copilot**, **OpenCode**, **Cline**, **CodeBuddy / WorkBuddy**, **Kiro**, **Devin**, and **Pi** — plus any [Agent Client Protocol](https://agentclientprotocol.com) (ACP) tool, styled after [T3 Code](https://github.com/pingdotgg/t3code).
+**Verre X** is a lightweight native UI for **22 built-in coding agents** — including **Claude Code**, **Codex**, **Cursor**, **Antigravity**, **Gemini CLI**, **DeepSeek Harness**, **Grok**, **GitHub Copilot**, **OpenCode**, **Cline**, **CodeBuddy / WorkBuddy**, **Kiro**, **Devin**, and **Pi** — plus any [Agent Client Protocol](https://agentclientprotocol.com) (ACP) tool, styled after [T3 Code](https://github.com/pingdotgg/t3code).
 
-## Why Verre
+## Why Verre X
 
 - **Transparent like glass.** Prompts go straight to the official agent binary untouched — no injected system instructions, wrappers, tools, or MCP servers. `CLAUDE.md`, `config.toml`, hooks, skills, custom gateways, and rate limits work just like the terminal, and any thread's raw wire log lets you inspect every frame.
 - **Light native stack.** One Rust core (~14 MB binary) and OS WebView (~40 MB idle RAM, zero Electron or Node), with read-only Git diffs, 10 built-in & custom themes, and 8 UI languages.
-- **Zero footprint, clean exit.** Verre writes only inside `~/.verre` (`VERRE_HOME` overrides), reads other tools' stores read-only, leaves projects untouched, and terminates its managed child tree on exit. Remove the app and `~/.verre` to uninstall completely.
-- **One sidebar across tools.** Browse local sessions from Verre, vendor desktop apps, and CLIs, search full transcripts across English and CJK, and jump straight into linked child sessions (such as Claude Code calling `codex exec`).
+- **Zero footprint, clean exit.** Verre X writes only inside `~/.verre` (`VERRE_HOME` overrides), reads other tools' stores read-only, leaves projects untouched, and terminates its managed child tree on exit. Remove the app and `~/.verre` to uninstall completely.
+- **One sidebar across tools.** Browse local sessions from Verre X, vendor desktop apps, and CLIs, search full transcripts across English and CJK, and jump straight into linked child sessions (such as Claude Code calling `codex exec`).
 - **Private remote access.** Pair a phone or browser over Tailscale Serve, your own HTTPS reverse proxy, or the local network, handle approvals on the move, and steer running turns.
 
 ## Screenshots
@@ -75,7 +75,7 @@
 
 ## Supported agents
 
-Verre launches each agent's official CLI interface directly with your existing configuration and sign-in:
+Verre X launches each agent's official CLI interface directly with your existing configuration and sign-in:
 
 | Agent | Protocol | What keeps working |
 |---|---|---|
@@ -92,10 +92,10 @@ Download desktop installers or the headless `verre` CLI from [Releases](https://
 - **macOS:** Apple Silicon & Intel `.dmg` / `.app`, plus `verre` CLI.
 - **Linux:** `.deb` and `.AppImage` (x86_64), plus `verre` CLI.
 
-Builds are signed for Verre's built-in updater, not yet with commercial OS code-signing certificates:
+Builds are signed for Verre X's built-in updater, not yet with commercial OS code-signing certificates:
 
 - **Windows SmartScreen:** click **More info** → **Run anyway**.
-- **macOS Gatekeeper:** if blocked as unverified, run `xattr -cr /Applications/Verre.app`.
+- **macOS Gatekeeper:** if blocked as unverified, run `xattr -cr /Applications/Verre\ X.app`.
 
 ### Headless server
 

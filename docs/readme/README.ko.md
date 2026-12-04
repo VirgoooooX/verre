@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="../../apps/desktop/icon.svg" width="80" height="80" alt="Verre 아이콘">
+  <img src="../../apps/desktop/icon.svg" width="80" height="80" alt="Verre X 아이콘">
 </p>
 
-<h1 align="center">Verre</h1>
+<h1 align="center">Verre X</h1>
 
 <p align="center">
   내 컴퓨터에 이미 설치된 코딩 에이전트를 하나의 가볍고 깔끔한 창에서.
@@ -27,17 +27,17 @@
 </p>
 
 <p align="center">
-  <img src="../images/ko/hero.webp" width="100%" alt="T3 Chat 다크 테마에서 Codex 스레드를 표시하는 Verre">
+  <img src="../images/ko/hero.webp" width="100%" alt="T3 Chat 다크 테마에서 Codex 스레드를 표시하는 Verre X">
 </p>
 
-**Verre**(프랑스어로 ‘유리’, 발음 vair)는 **Claude Code**, **Codex**, **Cursor**, **Antigravity**, **Gemini CLI**, **DeepSeek Harness**, **Grok**, **GitHub Copilot**, **OpenCode**, **Cline**, **CodeBuddy / WorkBuddy**, **Kiro**, **Devin**, **Pi** 등 **22개 기본 내장 코딩 에이전트**와 모든 [Agent Client Protocol](https://agentclientprotocol.com)(ACP) 도구를 위한 가벼운 네이티브 UI입니다. 인터페이스는 [T3 Code](https://github.com/pingdotgg/t3code)를 참고했습니다.
+**Verre X**(프랑스어로 ‘유리’, 발음 vair)는 **Claude Code**, **Codex**, **Cursor**, **Antigravity**, **Gemini CLI**, **DeepSeek Harness**, **Grok**, **GitHub Copilot**, **OpenCode**, **Cline**, **CodeBuddy / WorkBuddy**, **Kiro**, **Devin**, **Pi** 등 **22개 기본 내장 코딩 에이전트**와 모든 [Agent Client Protocol](https://agentclientprotocol.com)(ACP) 도구를 위한 가벼운 네이티브 UI입니다. 인터페이스는 [T3 Code](https://github.com/pingdotgg/t3code)를 참고했습니다.
 
-## 왜 이름이 ‘유리(Verre)’인가요?
+## 왜 이름이 Verre X인가요?
 
 - **유리처럼 투명한 전달.** 입력한 프롬프트가 공식 에이전트 바이너리에 그대로 전달됩니다. 시스템 프롬프트나 래퍼, 추가 MCP 서버를 주입하지 않으므로 `CLAUDE.md`, `config.toml`, hooks, skills, 사용자 지정 게이트웨이와 사용량 한도가 터미널과 똑같이 동작하며 원본 로그 패널에서 모든 프레임을 직접 확인할 수 있습니다.
 - **가벼운 네이티브 스택.** 단일 Rust 코어(약 14 MB)와 OS 기본 WebView(유휴 RAM 약 40 MB, Electron/Node 없음) 위에 읽기 전용 Git diff, 10가지 기본/사용자 지정 테마, 8개 언어 UI를 담았습니다.
 - **흔적 없이, 깔끔한 종료.** Verre는 오직 `~/.verre`(`VERRE_HOME`으로 변경 가능)에만 기록하고 다른 도구의 저장소는 읽기 전용으로만 엽니다. 작업 폴더를 건드리지 않으며 종료 시 자식 프로세스 트리까지 모두 정리합니다. 앱과 `~/.verre`만 삭제하면 완전히 제거됩니다.
-- **도구를 아우르는 하나의 사이드바.** Verre, 공식 데스크톱 앱, CLI의 로컬 기록을 한곳에서 탐색하고 영어·한중일 전체 검색과 에이전트 간 하위 세션(예: Claude Code가 실행한 `codex exec`) 이동을 지원합니다.
+- **도구를 아우르는 하나의 사이드바.** Verre X, 공식 데스크톱 앱, CLI의 로컬 기록을 한곳에서 탐색하고 영어·한중일 전체 검색과 에이전트 간 하위 세션(예: Claude Code가 실행한 `codex exec`) 이동을 지원합니다.
 - **비공개 원격 액세스.** Tailscale Serve, 직접 구성한 HTTPS 리버스 프록시 또는 로컬 네트워크로 스마트폰이나 브라우저를 페어링해 이동 중에도 승인 요청을 처리하고 실행 중인 턴에 개입할 수 있습니다.
 
 ## 스크린샷
@@ -91,7 +91,7 @@ Verre는 각 에이전트의 공식 CLI 인터페이스를 기존 설정과 로�
 앱 내 자동 업데이트 서명은 적용되어 있으나, 상용 OS 코드 서명 인증서는 아직 적용되지 않았습니다:
 
 - **Windows SmartScreen:** **추가 정보** → **실행**을 클릭하세요.
-- **macOS Gatekeeper:** 확인되지 않은 개발자로 차단되면 `xattr -cr /Applications/Verre.app`을 실행하세요.
+- **macOS Gatekeeper:** 확인되지 않은 개발자로 차단되면 `xattr -cr /Applications/Verre\ X.app`을 실행하세요.
 
 ### 헤드리스 서버
 

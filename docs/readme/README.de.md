@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="../../apps/desktop/icon.svg" width="80" height="80" alt="Verre-Icon">
+  <img src="../../apps/desktop/icon.svg" width="80" height="80" alt="Verre X-Icon">
 </p>
 
-<h1 align="center">Verre</h1>
+<h1 align="center">Verre X</h1>
 
 <p align="center">
   Ein schnelles, aufgeräumtes Fenster für alle Coding-Agenten auf deinem Rechner.
@@ -27,17 +27,17 @@
 </p>
 
 <p align="center">
-  <img src="../images/de/hero.webp" width="100%" alt="Verre im dunklen T3-Chat-Theme mit einem Codex-Thread">
+  <img src="../images/de/hero.webp" width="100%" alt="Verre X im dunklen T3-Chat-Theme mit einem Codex-Thread">
 </p>
 
-**Verre** (französisch für „Glas“, ausgesprochen „vair“) ist eine schlanke native Oberfläche für **22 integrierte Coding-Agenten** – darunter **Claude Code**, **Codex**, **Cursor**, **Antigravity**, **Gemini CLI**, **DeepSeek Harness**, **Grok**, **GitHub Copilot**, **OpenCode**, **Cline**, **CodeBuddy / WorkBuddy**, **Kiro**, **Devin** und **Pi** – sowie jedes [Agent Client Protocol](https://agentclientprotocol.com) (ACP)-Tool, angelehnt an [T3 Code](https://github.com/pingdotgg/t3code).
+**Verre X** ist eine schlanke native Oberfläche für **22 integrierte Coding-Agenten** – darunter **Claude Code**, **Codex**, **Cursor**, **Antigravity**, **Gemini CLI**, **DeepSeek Harness**, **Grok**, **GitHub Copilot**, **OpenCode**, **Cline**, **CodeBuddy / WorkBuddy**, **Kiro**, **Devin** und **Pi** – sowie jedes [Agent Client Protocol](https://agentclientprotocol.com) (ACP)-Tool, angelehnt an [T3 Code](https://github.com/pingdotgg/t3code).
 
-## Warum Verre
+## Warum Verre X
 
 - **Durchsichtig wie Glas.** Eingaben gehen unverändert an das offizielle Binary – keine System-Prompts, keine Wrapper, keine extra MCP-Server. `CLAUDE.md`, `config.toml`, Hooks, Skills, eigene Gateways und Limits verhalten sich exakt wie im Terminal, und jedes Rohprotokoll zeigt jeden Frame live.
 - **Leichtes natives Fundament.** Ein Rust-Prozess (~14 MB Binary) plus System-WebView (~40 MB Ruhe-RAM, kein Electron oder Node), mit schreibgeschützten Git-Diffs, 10 integrierten & eigenen Themes, optionaler Offline-Spracheingabe und 8 UI-Sprachen.
-- **Keine Spuren, sauberes Ende.** Verre schreibt nur nach `~/.verre` (`VERRE_HOME` überschreibt den Pfad), liest fremde Stores strikt schreibgeschützt, lässt Projekte unberührt und beendet beim Schließen seine komplette Kindprozess-Hierarchie. App und `~/.verre` löschen genügt zum Deinstallieren.
-- **Eine Seitenleiste für alle Tools.** Durchsuche lokale Sitzungen aus Verre, offiziellen Desktop-Apps und CLIs in Englisch und CJK und springe direkt in verknüpfte Subsitzungen (etwa wenn Claude Code `codex exec` startet).
+- **Keine Spuren, sauberes Ende.** Verre X schreibt nur nach `~/.verre` (`VERRE_HOME` überschreibt den Pfad), liest fremde Stores strikt schreibgeschützt, lässt Projekte unberührt und beendet beim Schließen seine komplette Kindprozess-Hierarchie. App und `~/.verre` löschen genügt zum Deinstallieren.
+- **Eine Seitenleiste für alle Tools.** Durchsuche lokale Sitzungen aus Verre X, offiziellen Desktop-Apps und CLIs in Englisch und CJK und springe direkt in verknüpfte Subsitzungen (etwa wenn Claude Code `codex exec` startet).
 - **Privater Fernzugriff.** Kopple Smartphone oder Browser per Tailscale Serve, eigenem HTTPS-Reverse-Proxy oder im lokalen Netzwerk, gib Befehle unterwegs frei und steuere laufende Züge nach.
 
 ## Screenshots
@@ -71,7 +71,7 @@
 
 ## Unterstützte Agenten
 
-Verre startet direkt das offizielle CLI-Protokoll des jeweiligen Agenten mit deiner vorhandenen Konfiguration und Anmeldung:
+Verre X startet direkt das offizielle CLI-Protokoll des jeweiligen Agenten mit deiner vorhandenen Konfiguration und Anmeldung:
 
 | Agent | Protokoll | Was erhalten bleibt |
 |---|---|---|
@@ -91,7 +91,7 @@ Desktop-Installer oder das fensterlose `verre`-CLI gibt es unter [Releases](http
 Die Builds sind für den integrierten Updater signiert, tragen aber noch keine kommerziellen OS-Code-Signing-Zertifikate:
 
 - **Windows SmartScreen:** **Weitere Informationen** → **Trotzdem ausführen** wählen.
-- **macOS Gatekeeper:** Falls macOS die App blockiert, `xattr -cr /Applications/Verre.app` ausführen.
+- **macOS Gatekeeper:** Falls macOS die App blockiert, `xattr -cr /Applications/Verre\ X.app` ausführen.
 
 ### Server ohne Fenster (Headless)
 

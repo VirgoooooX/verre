@@ -128,7 +128,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Enable macOS signing and notarization (optional)
-        # Tauri signs Verre.app and the DMG. With notarization credentials it staples the ticket to Verre.app.
+        # Tauri signs Verre X.app and the DMG. With notarization credentials it staples the ticket to Verre X.app.
         #   APPLE_CERTIFICATE            base64-encoded .p12 Developer ID cert
         #   APPLE_CERTIFICATE_PASSWORD   .p12 password
         #   APPLE_SIGNING_IDENTITY       e.g. "Developer ID Application: Name (TEAMID)"
@@ -209,7 +209,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           VERRE_UPDATER_PUBKEY: ${{ secrets.VERRE_UPDATER_PUBKEY }}
         run: |
-          $tauriArgs = @("build")
+          $tauriArgs = @("build", "--ci")
           if ($env:RUNNER_OS -eq "Windows") { $tauriArgs += @("--bundles", "nsis") }
           if ($env:VERRE_WINDOWS_SIGNING_CONFIG) { $tauriArgs += @("--config", $env:VERRE_WINDOWS_SIGNING_CONFIG) }
           if ($env:VERRE_UPDATER_CONFIG) { $tauriArgs += @("--config", $env:VERRE_UPDATER_CONFIG) }
@@ -229,7 +229,7 @@ jobs:
           DISTRIBUTION_SIGNED: ${{ steps.signing.outputs.apple }}
         run: |
           bundles=apps/desktop/src-tauri/target/desktop/release/bundle
-          app="$bundles/macos/Verre.app"
+          app="$bundles/macos/Verre X.app"
           codesign --verify --strict "$app"
           if [ "$DISTRIBUTION_SIGNED" = true ]; then
             codesign --verify --strict "$bundles"/dmg/*.dmg
@@ -261,15 +261,27 @@ jobs:
           $installDir = Join-Path $env:RUNNER_TEMP "verre-nsis-smoke"
           $app = Join-Path $installDir "verre-desktop.exe"
           $uninstaller = Join-Path $installDir "uninstall.exe"
-          $registration = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Verre"
-          if ((Test-Path -LiteralPath $installDir) -or (Test-Path -LiteralPath $registration)) {
+          $registration = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Verre Handoff"
+          $duplicate = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Verre X"
+          if ((Test-Path -LiteralPath $installDir) -or (Test-Path -LiteralPath $registration) -or (Test-Path -LiteralPath $duplicate)) {
             throw "Windows installer verification requires a fresh install location"
           }
           try {
             $install = Start-Process -FilePath $installer -ArgumentList "/S", "/NS", "/D=$installDir" -WindowStyle Hidden -Wait -PassThru
             if ($install.ExitCode -ne 0 -or !(Test-Path -LiteralPath $app -PathType Leaf) -or
-                !(Test-Path -LiteralPath $uninstaller -PathType Leaf) -or !(Test-Path -LiteralPath $registration)) {
+                !(Test-Path -LiteralPath $uninstaller -PathType Leaf) -or
+                (Get-ItemPropertyValue -LiteralPath $registration -Name DisplayName -ErrorAction SilentlyContinue) -ne 'Verre X') {
               throw "Windows installation failed with exit code $($install.ExitCode)"
+            }
+            $location = Get-ItemPropertyValue -LiteralPath $registration -Name InstallLocation
+            Set-ItemProperty -LiteralPath $registration -Name DisplayName -Value 'Verre Handoff'
+            Set-ItemProperty -LiteralPath $registration -Name DisplayVersion -Value '0.5.14'
+            $upgrade = Start-Process -FilePath $installer -ArgumentList "/S", "/NS", "/UPDATE" -WindowStyle Hidden -Wait -PassThru
+            $installed = Get-ItemProperty -LiteralPath $registration
+            if ($upgrade.ExitCode -ne 0 -or $installed.DisplayName -ne 'Verre X' -or
+                $installed.DisplayVersion -ne $env:RELEASE_TAG.TrimStart('v') -or $installed.InstallLocation -ne $location -or
+                (Test-Path -LiteralPath $duplicate)) {
+              throw "Verre Handoff upgrade failed with exit code $($upgrade.ExitCode)"
             }
             if ($env:VERRE_WINDOWS_SIGNING_THUMBPRINT) {
               foreach ($file in @($installer, $app, $uninstaller, "target\release\verre.exe")) {
@@ -311,28 +323,28 @@ jobs:
           case "$RUNNER_OS" in
             Windows)
               ext=".exe"
-              copy_as "Verre-$VERSION-windows-x64-setup.exe" "$B"/nsis/*.exe
+              copy_as "Verre-X-$VERSION-windows-x64-setup.exe" "$B"/nsis/*.exe
               set -- "$B"/nsis/*.exe.sig
               if [ "$#" -eq 1 ] && [ -s "$1" ]; then
-                cp -- "$1" "dist-release/Verre-$VERSION-windows-x64-setup.exe.sig"
+                cp -- "$1" "dist-release/Verre-X-$VERSION-windows-x64-setup.exe.sig"
               fi
               ;;
             macOS)
-              copy_as "Verre-$VERSION-$ASSET_TARGET.dmg" "$B"/dmg/*.dmg
-              ditto -c -k --keepParent "$B/macos/Verre.app" "dist-release/verre-portable-$ASSET_TARGET.zip"
+              copy_as "Verre-X-$VERSION-$ASSET_TARGET.dmg" "$B"/dmg/*.dmg
+              ditto -c -k --keepParent "$B/macos/Verre X.app" "dist-release/verre-x-portable-$ASSET_TARGET.zip"
               set -- "$B"/macos/*.app.tar.gz
               if [ "$#" -eq 1 ] && [ -s "$1" ] && [ -s "$1.sig" ]; then
-                cp -- "$1" "dist-release/verre-updater-$ASSET_TARGET.app.tar.gz"
-                cp -- "$1.sig" "dist-release/verre-updater-$ASSET_TARGET.app.tar.gz.sig"
+                cp -- "$1" "dist-release/verre-x-updater-$ASSET_TARGET.app.tar.gz"
+                cp -- "$1.sig" "dist-release/verre-x-updater-$ASSET_TARGET.app.tar.gz.sig"
               fi
               ;;
             Linux)
-              copy_as "Verre-$VERSION-linux-x64.AppImage" "$B"/appimage/*.AppImage
+              copy_as "Verre-X-$VERSION-linux-x64.AppImage" "$B"/appimage/*.AppImage
               set -- "$B"/appimage/*.AppImage.sig
               if [ "$#" -eq 1 ] && [ -s "$1" ]; then
-                cp -- "$1" "dist-release/Verre-$VERSION-linux-x64.AppImage.sig"
+                cp -- "$1" "dist-release/Verre-X-$VERSION-linux-x64.AppImage.sig"
               fi
-              copy_as "Verre-$VERSION-linux-x64.deb" "$B"/deb/*.deb
+              copy_as "Verre-X-$VERSION-linux-x64.deb" "$B"/deb/*.deb
               ;;
             *)
               printf 'Unexpected runner OS: %s\n' "$RUNNER_OS" >&2
@@ -340,7 +352,7 @@ jobs:
               ;;
           esac
           test -s "target/release/verre$ext"
-          cp "target/release/verre$ext" "dist-release/verre-cli-$ASSET_TARGET$ext"
+          cp "target/release/verre$ext" "dist-release/verre-x-cli-$ASSET_TARGET$ext"
           ls -la dist-release
 
       - name: Upload platform release artifacts
@@ -410,10 +422,10 @@ jobs:
               version,
               pub_date: new Date().toISOString(),
               platforms: {
-                "windows-x86_64": pick(/^Verre-.*-windows-x64-setup\.exe$/),
-                "darwin-aarch64": pick(/^verre-updater-macos-arm64\.app\.tar\.gz$/),
-                "darwin-x86_64": pick(/^verre-updater-macos-x64\.app\.tar\.gz$/),
-                "linux-x86_64": pick(/^Verre-.*-linux-x64\.AppImage$/),
+                "windows-x86_64": pick(/^Verre-X-.*-windows-x64-setup\.exe$/),
+                "darwin-aarch64": pick(/^verre-x-updater-macos-arm64\.app\.tar\.gz$/),
+                "darwin-x86_64": pick(/^verre-x-updater-macos-x64\.app\.tar\.gz$/),
+                "linux-x86_64": pick(/^Verre-X-.*-linux-x64\.AppImage$/),
               },
             };
             fs.writeFileSync(path.join(dir, "latest.json"), JSON.stringify(manifest, null, 2) + "\n");
@@ -421,15 +433,15 @@ jobs:
               if (name.endsWith(".sig")) fs.unlinkSync(path.join(dir, name));
             }
           }
-          const winExe = `Verre-${version}-windows-x64-setup.exe`;
-          const macArm = `Verre-${version}-macos-arm64.dmg`;
-          const macX64 = `Verre-${version}-macos-x64.dmg`;
-          const linDeb = `Verre-${version}-linux-x64.deb`;
-          const linApp = `Verre-${version}-linux-x64.AppImage`;
+          const winExe = `Verre-X-${version}-windows-x64-setup.exe`;
+          const macArm = `Verre-X-${version}-macos-arm64.dmg`;
+          const macX64 = `Verre-X-${version}-macos-x64.dmg`;
+          const linDeb = `Verre-X-${version}-linux-x64.deb`;
+          const linApp = `Verre-X-${version}-linux-x64.AppImage`;
           const body = [
             "## What's changed",
             "",
-            "<!-- List the user-visible changes here before publishing. Verre shows this section in Settings > About when the update is offered. -->",
+            "<!-- List the user-visible changes here before publishing. Verre X shows this section in Settings > About when the update is offered. -->",
             "",
             "## Downloads",
             "",
@@ -444,10 +456,10 @@ jobs:
             "<details>",
             "<summary>Headless CLI &amp; portable archives</summary>",
             "",
-            `- **Windows CLI:** [verre-cli-windows-x64.exe](${urlOf("verre-cli-windows-x64.exe")})`,
-            `- **macOS CLI (Apple Silicon / Intel):** [verre-cli-macos-arm64](${urlOf("verre-cli-macos-arm64")}) · [verre-cli-macos-x64](${urlOf("verre-cli-macos-x64")})`,
-            `- **Linux CLI (x64):** [verre-cli-linux-x64](${urlOf("verre-cli-linux-x64")})`,
-            `- **macOS portable \`.app\` zips:** [verre-portable-macos-arm64.zip](${urlOf("verre-portable-macos-arm64.zip")}) · [verre-portable-macos-x64.zip](${urlOf("verre-portable-macos-x64.zip")})`,
+            `- **Windows CLI:** [verre-x-cli-windows-x64.exe](${urlOf("verre-x-cli-windows-x64.exe")})`,
+            `- **macOS CLI (Apple Silicon / Intel):** [verre-x-cli-macos-arm64](${urlOf("verre-x-cli-macos-arm64")}) · [verre-x-cli-macos-x64](${urlOf("verre-x-cli-macos-x64")})`,
+            `- **Linux CLI (x64):** [verre-x-cli-linux-x64](${urlOf("verre-x-cli-linux-x64")})`,
+            `- **macOS portable \`.app\` zips:** [verre-x-portable-macos-arm64.zip](${urlOf("verre-x-portable-macos-arm64.zip")}) · [verre-x-portable-macos-x64.zip](${urlOf("verre-x-portable-macos-x64.zip")})`,
             "",
             "</details>",
             "",
@@ -460,7 +472,7 @@ jobs:
         with:
           draft: true
           tag_name: ${{ env.RELEASE_TAG }}
-          name: Verre ${{ env.RELEASE_TAG }}
+          name: Verre X ${{ env.RELEASE_TAG }}
           body_path: release-body.md
           fail_on_unmatched_files: true
           files: dist-release/*

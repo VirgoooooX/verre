@@ -298,7 +298,7 @@ try {
     await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
     await send("Page.navigate", { url: remoteNewThread.href });
     await click("button", "Connect");
-    await textOnScreen("Sign-in runs on the computer running Verre.");
+    await textOnScreen("Sign-in runs on the computer running Verre X.");
     assert.equal(await evaluate(`[...document.querySelectorAll("button")].some((button) => button.innerText.trim() === "Fake device code")`), false);
     await evaluate(`(() => {
       const transmit = WebSocket.prototype.send;
@@ -323,7 +323,7 @@ try {
   const { targetId: providerTab } = await send("Target.createTarget", { url: "about:blank" }, null);
   const provider = await send("Target.attachToTarget", { targetId: providerTab, flatten: true }, null);
   await send("Page.bringToFront", {}, provider.sessionId);
-  await waitFor(() => evaluate("!document.hasFocus()"), "left Verre to complete sign-in");
+  await waitFor(() => evaluate("!document.hasFocus()"), "left Verre X to complete sign-in");
   const completed = once(lines, "line", { signal: AbortSignal.timeout(5000) });
   fixture.stdin.write("complete-sign-in\n");
   assert.deepEqual(await completed, ["sign-in completed"]);
@@ -336,7 +336,7 @@ try {
     await visiblePoint(harnessPicker);
     await send("Page.navigate", { url: `${remoteProxy.origin}/settings/remote?lang=en` });
     await tap("button", "Revoke");
-    await textOnScreen("Connect to Verre");
+    await textOnScreen("Connect to Verre X");
     await send("Target.closeTarget", { targetId: remoteSignIn.targetId }, null);
     sessionId = localSession;
     await send("Page.bringToFront");
@@ -706,7 +706,7 @@ try {
     await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
     pairingUrl.searchParams.set("lang", "en");
     await send("Page.navigate", { url: pairingUrl.href });
-    await textOnScreen("Connect to Verre");
+    await textOnScreen("Connect to Verre X");
     assert(await evaluate("isSecureContext"));
     assert.equal(await evaluate("document.querySelector('#pair-code').value"), code);
     assert.equal(await evaluate("location.hash"), "");
@@ -877,7 +877,7 @@ try {
     await waitFor(() => evaluate(`document.querySelector("textarea")?.value === ${JSON.stringify(undelivered)}`),
       "unconfirmed new-thread draft restored after reload");
     await click('button[aria-label="Send"]');
-    await textOnScreen("Verre could not confirm delivery.");
+    await textOnScreen("Verre X could not confirm delivery.");
     await visiblePoint("button", "Send anyway");
     assert.equal(await evaluate("location.pathname"), "/new");
     assert.equal(await evaluate('document.querySelector("textarea")?.value'), undelivered);
@@ -898,7 +898,7 @@ try {
     await waitFor(() => evaluate(`document.querySelector("textarea")?.value === ${JSON.stringify(verbatimResend)}`),
       "unconfirmed follow-up draft restored after reload");
     await click('button[aria-label="Send"]');
-    await textOnScreen("Verre could not confirm delivery.");
+    await textOnScreen("Verre X could not confirm delivery.");
     await click("button", "Send anyway");
     await waitFor(() => evaluate(`document.querySelector("textarea")?.value === ""`), "verbatim resend submitted");
     await textOnScreen(verbatimResend);
@@ -949,7 +949,7 @@ try {
     await textOnScreen("No devices paired yet.");
     sessionId = reopened.sessionId;
     await send("Page.bringToFront");
-    await textOnScreen("Connect to Verre");
+    await textOnScreen("Connect to Verre X");
     assert.equal(await evaluate('localStorage.getItem("verre:remote-session")'), null, "revocation clears the remembered session");
     assert.equal(await evaluate('Object.keys(sessionStorage).some((key) => key.startsWith("verre:remote-drafts:"))'),
       false, "revocation clears the pairing's saved drafts");
@@ -971,7 +971,7 @@ try {
     await textOnScreen("Browser regression prompt");
     await send("Target.closeTarget", { targetId: temporary.targetId }, null);
     await openRemoteTab();
-    await textOnScreen("Connect to Verre");
+    await textOnScreen("Connect to Verre X");
 
     sessionId = hostSession;
     await send("Page.bringToFront");

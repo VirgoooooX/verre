@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="../../apps/desktop/icon.svg" width="80" height="80" alt="Icono de Verre">
+  <img src="../../apps/desktop/icon.svg" width="80" height="80" alt="Icono de Verre X">
 </p>
 
-<h1 align="center">Verre</h1>
+<h1 align="center">Verre X</h1>
 
 <p align="center">
   Una ventana rápida y limpia para cada agente de código en tu equipo.
@@ -27,17 +27,17 @@
 </p>
 
 <p align="center">
-  <img src="../images/es/hero.webp" width="100%" alt="Verre con el tema oscuro T3 Chat mostrando un hilo de Codex">
+  <img src="../images/es/hero.webp" width="100%" alt="Verre X con el tema oscuro T3 Chat mostrando un hilo de Codex">
 </p>
 
-**Verre** («vidrio» en francés) es una interfaz nativa ligera para **22 agentes de código integrados** —entre ellos **Claude Code**, **Codex**, **Cursor**, **Antigravity**, **Gemini CLI**, **DeepSeek Harness**, **Grok**, **GitHub Copilot**, **OpenCode**, **Cline**, **CodeBuddy / WorkBuddy**, **Kiro**, **Devin** y **Pi**— además de cualquier herramienta compatible con el [Agent Client Protocol](https://agentclientprotocol.com) (ACP), con diseño inspirado en [T3 Code](https://github.com/pingdotgg/t3code).
+**Verre X** es una interfaz nativa ligera para **22 agentes de código integrados** —entre ellos **Claude Code**, **Codex**, **Cursor**, **Antigravity**, **Gemini CLI**, **DeepSeek Harness**, **Grok**, **GitHub Copilot**, **OpenCode**, **Cline**, **CodeBuddy / WorkBuddy**, **Kiro**, **Devin** y **Pi**— además de cualquier herramienta compatible con el [Agent Client Protocol](https://agentclientprotocol.com) (ACP), con diseño inspirado en [T3 Code](https://github.com/pingdotgg/t3code).
 
-## Por qué Verre
+## Por qué Verre X
 
 - **Transparente como el vidrio.** Lo que escribes llega intacto al binario oficial: sin prompts del sistema añadidos, sin envoltorios ni servidores MCP extra. Tu `CLAUDE.md`, `config.toml`, hooks, skills, pasarelas y límites de uso funcionan igual que en la terminal, con registro sin procesar visible en cada hilo.
 - **Ligero de verdad.** Un solo núcleo en Rust (~14 MB) y la WebView del sistema (~40 MB de RAM en reposo, sin Electron ni Node), con diffs Git de solo lectura, 10 temas integrados y personalizados, voz sin conexión opcional e interfaz en 8 idiomas.
 - **Cero rastro, salida limpia.** Solo escribe en `~/.verre` (`VERRE_HOME` lo cambia), abre las bases de otros agentes en modo solo lectura, deja tus proyectos intactos y detiene todos sus subprocesos al cerrar. Para desinstalarlo, borra la app y `~/.verre`.
-- **Una barra lateral para todo.** Explora sesiones locales de Verre, apps oficiales y CLIs, busca en inglés y CJK, y salta directo a sesiones secundarias lanzadas por otro agente (como Claude Code ejecutando `codex exec`).
+- **Una barra lateral para todo.** Explora sesiones locales de Verre X, apps oficiales y CLIs, busca en inglés y CJK, y salta directo a sesiones secundarias lanzadas por otro agente (como Claude Code ejecutando `codex exec`).
 - **Acceso remoto privado.** Empareja un teléfono o navegador mediante Tailscale Serve, tu propio proxy inverso HTTPS o la red local, aprueba permisos desde cualquier lugar e interviene en turnos activos.
 
 ## Capturas de pantalla
@@ -71,7 +71,7 @@
 
 ## Agentes compatibles
 
-Verre inicia directamente la interfaz CLI oficial de cada agente conservando tu configuración y sesión actuales:
+Verre X inicia directamente la interfaz CLI oficial de cada agente conservando tu configuración y sesión actuales:
 
 | Agente | Protocolo | Qué se conserva |
 |---|---|---|
@@ -88,10 +88,10 @@ Descarga los instaladores de escritorio o el binario `verre` CLI desde [Releases
 - **macOS:** `.dmg` / `.app` para Apple Silicon e Intel, más CLI `verre`.
 - **Linux:** `.deb` y `.AppImage` (x86_64), más CLI `verre`.
 
-Las compilaciones incluyen firma para el actualizador interno de Verre, pero aún no tienen certificados comerciales de firma de sistema operativo:
+Las compilaciones incluyen firma para el actualizador interno de Verre X, pero aún no tienen certificados comerciales de firma de sistema operativo:
 
 - **Windows SmartScreen:** haz clic en **Más información** → **Ejecutar de todas formas**.
-- **macOS Gatekeeper:** si macOS bloquea la app, ejecuta `xattr -cr /Applications/Verre.app`.
+- **macOS Gatekeeper:** si macOS bloquea la app, ejecuta `xattr -cr /Applications/Verre\ X.app`.
 
 ### Servidor sin interfaz gráfica
 

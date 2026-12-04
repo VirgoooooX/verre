@@ -3,7 +3,7 @@ use auto_launch::{AutoLaunch, AutoLaunchBuilder};
 /// Passed by the login entry so a login launch starts in the tray instead of opening the window.
 pub(crate) const LOGIN_ARG: &str = "--autostart";
 
-/// Must stay the bundle's product name: the NSIS uninstaller deletes the Run value by that name.
+/// Keep the existing login item across the rename. The NSIS uninstaller removes this legacy entry.
 const ENTRY_NAME: &str = "Verre";
 
 pub(crate) fn launched_at_login() -> bool {

@@ -46,7 +46,7 @@ fn require_local_window(window: &WebviewWindow) -> std::result::Result<(), Strin
     if window.label() != MAIN_WINDOW
         || !allowed.is_some_and(|origin| origin.0 == url.origin().ascii_serialization())
     {
-        return Err("Only available in the local Verre window".into());
+        return Err("Only available in the local Verre X window".into());
     }
     Ok(())
 }
@@ -429,7 +429,7 @@ fn window_builder<'app>(
     tag: Option<&str>,
 ) -> WebviewWindowBuilder<'app, Wry, AppHandle> {
     let builder = WebviewWindowBuilder::new(app, MAIN_WINDOW, url)
-        .title(instance_title("Verre", tag))
+        .title(instance_title("Verre X", tag))
         .inner_size(window_size::DEFAULT_WIDTH, window_size::DEFAULT_HEIGHT)
         .min_inner_size(window_size::MIN_WIDTH, window_size::MIN_HEIGHT)
         .center();
@@ -617,14 +617,14 @@ fn system_lang() -> &'static str {
 
 fn tray_labels(lang: &str, tag: Option<&str>) -> (String, String) {
     match lang {
-        "zh" => (instance_title("打开 Verre", tag), "退出".into()),
-        "zh-Hant" => (instance_title("開啟 Verre", tag), "結束".into()),
-        "ja" => (instance_title("Verre を開く", tag), "終了".into()),
-        "ko" => (instance_title("Verre 열기", tag), "종료".into()),
-        "es" => (instance_title("Abrir Verre", tag), "Salir".into()),
-        "de" => (instance_title("Verre öffnen", tag), "Beenden".into()),
-        "fr" => (instance_title("Ouvrir Verre", tag), "Quitter".into()),
-        _ => (instance_title("Open Verre", tag), "Quit".into()),
+        "zh" => (instance_title("打开 Verre X", tag), "退出".into()),
+        "zh-Hant" => (instance_title("開啟 Verre X", tag), "結束".into()),
+        "ja" => (instance_title("Verre X を開く", tag), "終了".into()),
+        "ko" => (instance_title("Verre X 열기", tag), "종료".into()),
+        "es" => (instance_title("Abrir Verre X", tag), "Salir".into()),
+        "de" => (instance_title("Verre X öffnen", tag), "Beenden".into()),
+        "fr" => (instance_title("Ouvrir Verre X", tag), "Quitter".into()),
+        _ => (instance_title("Open Verre X", tag), "Quit".into()),
     }
 }
 
@@ -805,16 +805,19 @@ mod tests {
         let tag = instance_tag(false, None, Some(OsStr::new("verre-desktop-new build!_2")));
         assert_eq!(tag.as_deref(), Some("verre-desktop-new-build-_2"));
         assert_eq!(
-            instance_title("Verre", tag.as_deref()),
-            "Verre (new-build-_2)"
+            instance_title("Verre X", tag.as_deref()),
+            "Verre X (new-build-_2)"
         );
         assert_eq!(
-            instance_title("Open Verre", Some("verre-dev")),
-            "Open Verre (dev)"
+            instance_title("Open Verre X", Some("verre-dev")),
+            "Open Verre X (dev)"
         );
-        assert_eq!(instance_title("Verre", Some("preview")), "Verre (preview)");
-        assert_eq!(instance_title("Verre", None), "Verre");
-        assert_eq!(instance_title("Open Verre", None), "Open Verre");
+        assert_eq!(
+            instance_title("Verre X", Some("preview")),
+            "Verre X (preview)"
+        );
+        assert_eq!(instance_title("Verre X", None), "Verre X");
+        assert_eq!(instance_title("Open Verre X", None), "Open Verre X");
     }
 
     #[test]
@@ -845,35 +848,35 @@ mod tests {
 
         assert_eq!(
             tray_labels("zh", Some("verre-dev")),
-            ("打开 Verre (dev)".into(), "退出".into())
+            ("打开 Verre X (dev)".into(), "退出".into())
         );
         assert_eq!(
             tray_labels("zh-Hant", None),
-            ("開啟 Verre".into(), "結束".into())
+            ("開啟 Verre X".into(), "結束".into())
         );
         assert_eq!(
             tray_labels("ja", None),
-            ("Verre を開く".into(), "終了".into())
+            ("Verre X を開く".into(), "終了".into())
         );
         assert_eq!(
             tray_labels("ko", None),
-            ("Verre 열기".into(), "종료".into())
+            ("Verre X 열기".into(), "종료".into())
         );
         assert_eq!(
             tray_labels("es", None),
-            ("Abrir Verre".into(), "Salir".into())
+            ("Abrir Verre X".into(), "Salir".into())
         );
         assert_eq!(
             tray_labels("de", None),
-            ("Verre öffnen".into(), "Beenden".into())
+            ("Verre X öffnen".into(), "Beenden".into())
         );
         assert_eq!(
             tray_labels("fr", None),
-            ("Ouvrir Verre".into(), "Quitter".into())
+            ("Ouvrir Verre X".into(), "Quitter".into())
         );
         assert_eq!(
             tray_labels("en", None),
-            ("Open Verre".into(), "Quit".into())
+            ("Open Verre X".into(), "Quit".into())
         );
         assert!(render_badge_icon(0).is_none());
         let single = render_badge_icon(3).unwrap();

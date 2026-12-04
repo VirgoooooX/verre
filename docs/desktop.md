@@ -1,7 +1,7 @@
 # Desktop shell (`apps/desktop`)
 
-A Tauri 2 application named Verre (`io.github.eveningstudy.verre`). The shell owns the
-window, the tray icon and single-instance behaviour; the Verre core serves the
+A Tauri 2 application named Verre X (`io.github.virgooooox.verre`). The shell owns the
+window, the tray icon and single-instance behaviour; the Verre X core serves the
 UI over `http://127.0.0.1:<port>` and the window loads that URL. There is no
 JavaScript frontend of its own — `frontend/` is only a placeholder page shown
 before the core URL is known or when the core fails to start.
@@ -18,15 +18,15 @@ VERRE_DESKTOP_URL=http://127.0.0.1:8080 cargo run -p verre-desktop
 
 With the embedded core, turn on **Keep running when the window closes** under
 **Settings → General → Running in the background**. The setting takes effect immediately and is saved
-as `closeToTray` in the Verre data directory's `config.json`. **Start at sign-in**
+as `closeToTray` in the Verre X data directory's `config.json`. **Start at sign-in**
 next to it registers a login entry for the current user that launches the binary
 with `--autostart` (Windows `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`,
 macOS `~/Library/LaunchAgents/Verre.plist`, Linux `~/.config/autostart/Verre.desktop`;
-the entry is named `Verre`, which the Windows uninstaller also removes). Such a launch
-creates the window hidden, so Verre waits in the tray. The switch reads the system's
+the entry keeps its original `Verre` name across upgrades). Such a launch
+creates the window hidden, so Verre X waits in the tray. The switch reads the system's
 entry each time, so removing it in Task Manager or System Settings shows up as off.
-The tray's **Open Verre** action restores the window, and **Quit** stops the core
-and exits the application. On macOS, opening Verre again from the Dock also
+The tray's **Open Verre X** action restores the window, and **Quit** stops the core
+and exits the application. On macOS, opening Verre X again from the Dock also
 restores its window while the core continues running. The window closes
 normally in development URL mode.
 
@@ -56,12 +56,13 @@ NSIS on Windows, `.app` + `.dmg` on macOS, AppImage + deb on Linux.
 
 - MSVC toolchain (`rustup target add x86_64-pc-windows-msvc`) and the WebView2
   runtime (present on Windows 11; the NSIS installer bootstraps it).
-- Output: `src-tauri/target/desktop/release/bundle/nsis/Verre_*.exe`.
+- Output: `src-tauri/target/desktop/release/bundle/nsis/Verre X_*.exe`.
+- The installer detects an existing Verre Handoff installation and defaults to its directory. It displays Verre X in Installed apps.
 
 ### macOS
 
 - `xcode-select --install` for the toolchain; nothing else is needed.
-- Output: `bundle/macos/Verre.app` and `bundle/dmg/Verre_*.dmg`.
+- Output: `bundle/macos/Verre X.app` and `bundle/dmg/Verre X_*.dmg`.
 
 ### Linux
 
@@ -82,7 +83,7 @@ the resulting AppImage on distros without FUSE 3.
 The Linux release workflow builds on Ubuntu 24.04 and launches the resulting AppImage before uploading it. To check the native window, Python ACP handshake, default file opener, and listener shutdown, run:
 
 ```sh
-APPIMAGE_EXTRACT_AND_RUN=1 xvfb-run -a node .github/scripts/smoke-appimage.mjs path/to/Verre.AppImage
+APPIMAGE_EXTRACT_AND_RUN=1 xvfb-run -a node .github/scripts/smoke-appimage.mjs "path/to/Verre X.AppImage"
 ```
 
 ## GitHub release
@@ -103,3 +104,19 @@ About shows it, without the download table, when the update is offered.
 pnpm dlx @resvg/resvg-js-cli --fit-width 1024 icon.svg icon.png
 pnpm dlx @tauri-apps/cli icon icon.png -o src-tauri/icons
 ```
+
+## Fork releases
+
+Run the [Release workflow](../.github/workflows/release.yml) in the fork’s
+Actions tab with an existing tag matching the project version. It verifies the
+tag, builds Windows, macOS and Linux packages, and attaches them to a draft in
+[the fork’s Releases](https://github.com/VirgoooooX/verre/releases). Publish the
+draft when the release notes and downloads are ready.
+
+The built-in updater reads the signed `latest.json` asset from the same Releases
+page. Configure `TAURI_SIGNING_PRIVATE_KEY` and `VERRE_UPDATER_PUBKEY` with the
+existing updater key pair to serve builds to clients that already trust it.
+The workflow uses `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if the key requires one.
+Without updater signing, the app links to Releases for manual installation.
+Windows Authenticode is configured separately through
+`WINDOWS_CODESIGN_PFX` and `WINDOWS_CODESIGN_PASSWORD`.

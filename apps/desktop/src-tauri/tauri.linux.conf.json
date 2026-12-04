@@ -1,6 +1,12 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
-    "targets": ["appimage", "deb"]
+    "targets": ["appimage", "deb"],
+    "linux": {
+      "deb": {
+        "conflicts": ["verre-handoff"],
+        "replaces": ["verre-handoff"]
+      }
+    }
   }
 }

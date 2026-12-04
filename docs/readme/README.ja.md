@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="../../apps/desktop/icon.svg" width="80" height="80" alt="Verre アイコン">
+  <img src="../../apps/desktop/icon.svg" width="80" height="80" alt="Verre X アイコン">
 </p>
 
-<h1 align="center">Verre</h1>
+<h1 align="center">Verre X</h1>
 
 <p align="center">
   手元のマシンに導入済みのコーディングエージェントを、ひとつの軽快なウィンドウで。
@@ -27,17 +27,17 @@
 </p>
 
 <p align="center">
-  <img src="../images/ja/hero.webp" width="100%" alt="T3 Chat ダークテーマで Codex スレッドを表示している Verre">
+  <img src="../images/ja/hero.webp" width="100%" alt="T3 Chat ダークテーマで Codex スレッドを表示している Verre X">
 </p>
 
-**Verre**（フランス語で「ガラス」、発音は vair）は、**22 の組み込みコーディングエージェント**（**Claude Code**、**Codex**、**Cursor**、**Antigravity**、**Gemini CLI**、**DeepSeek Harness**、**Grok**、**GitHub Copilot**、**OpenCode**、**Cline**、**CodeBuddy / WorkBuddy**、**Kiro**、**Devin**、**Pi** など）とあらゆる [Agent Client Protocol](https://agentclientprotocol.com)（ACP）ツールに対応した軽量ネイティブ UI です。[T3 Code](https://github.com/pingdotgg/t3code) をベースに設計されています。
+**Verre X**は、**22 の組み込みコーディングエージェント**（**Claude Code**、**Codex**、**Cursor**、**Antigravity**、**Gemini CLI**、**DeepSeek Harness**、**Grok**、**GitHub Copilot**、**OpenCode**、**Cline**、**CodeBuddy / WorkBuddy**、**Kiro**、**Devin**、**Pi** など）とあらゆる [Agent Client Protocol](https://agentclientprotocol.com)（ACP）ツールに対応した軽量ネイティブ UI です。[T3 Code](https://github.com/pingdotgg/t3code) をベースに設計されています。
 
-## なぜ「ガラス（Verre）」なのか
+## なぜ「ガラス（Verre X）」なのか
 
 - **ガラスのように透過。** 入力したテキストを公式バイナリへそのまま届けます。システムプロンプトやラッパー、余計な MCP サーバーは一切注入せず、`CLAUDE.md`・`config.toml`・hooks・skills・独自ゲートウェイやレート制限も端末どおりに動き、生ログパネルで全フレームを確認できます。
 - **軽量ネイティブ構成。** 単一 Rust コア（約 14 MB）と OS 標準 WebView（待機時約 40 MB、Electron / Node 不使用）で動作し、読み取り専用 Git 差分、10 種のテーマ、8 言語 UI を備えています。
-- **痕跡ゼロ・後腐れなし。** Verre が書くのは `~/.verre`（`VERRE_HOME` で変更可）だけ。他ツールの履歴 DB は読み取り専用で開き、プロジェクトを汚さず、終了時は子プロセスツリーもすべて停止します。アンインストールはアプリと `~/.verre` を消すだけです。
-- **ツール横断の単一サイドバー。** Verre や各社公式アプリ・CLI のローカル履歴をまとめて表示し、英語・CJK の全文検索や、Claude Code が起動した `codex exec` のような子セッションへのジャンプも行えます。
+- **痕跡ゼロ・後腐れなし。** Verre X が書くのは `~/.verre`（`VERRE_HOME` で変更可）だけ。他ツールの履歴 DB は読み取り専用で開き、プロジェクトを汚さず、終了時は子プロセスツリーもすべて停止します。アンインストールはアプリと `~/.verre` を消すだけです。
+- **ツール横断の単一サイドバー。** Verre X や各社公式アプリ・CLI のローカル履歴をまとめて表示し、英語・CJK の全文検索や、Claude Code が起動した `codex exec` のような子セッションへのジャンプも行えます。
 - **プライベートなリモート操作。** Tailscale Serve、自前の HTTPS リバースプロキシ、またはローカルネットワーク経由でスマートフォンやブラウザーをペアリング可能。移動中でも承認や割り込み送信ができます。
 
 ## スクリーンショット
@@ -71,7 +71,7 @@
 
 ## 対応エージェント
 
-Verre は各エージェントの公式プロトコルを既存の設定・認証のまま直接起動します：
+Verre X は各エージェントの公式プロトコルを既存の設定・認証のまま直接起動します：
 
 | エージェント | プロトコル | 維持されるローカル設定 |
 |---|---|---|
@@ -91,7 +91,7 @@ Verre は各エージェントの公式プロトコルを既存の設定・認�
 バイナリにはアプリ内アップデーター用の署名のみが付与されており、商用の OS コード署名証明書はまだ組み込まれていません：
 
 - **Windows SmartScreen:** **詳細情報** → **実行** を選択してください。
-- **macOS Gatekeeper:** 未確認の開発元と表示される場合は `xattr -cr /Applications/Verre.app` を実行してください。
+- **macOS Gatekeeper:** 未確認の開発元と表示される場合は `xattr -cr /Applications/Verre\ X.app` を実行してください。
 
 ### ヘッドレスモード
 

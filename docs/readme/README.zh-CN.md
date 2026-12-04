@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="../../apps/desktop/icon.svg" width="80" height="80" alt="Verre 图标">
+  <img src="../../apps/desktop/icon.svg" width="80" height="80" alt="Verre X 图标">
 </p>
 
-<h1 align="center">Verre Handoff</h1>
+<h1 align="center">Verre X</h1>
 
 <p align="center">
   <em><a href="https://github.com/EveningStudy/verre">EveningStudy/verre</a> 的衍生分支 · <a href="../FORK.md"><strong>分支改动与上游同步说明</strong></a></em>
@@ -31,17 +31,17 @@
 </p>
 
 <p align="center">
-  <img src="../images/zh/hero.webp" width="100%" alt="T3 Chat 深色主题下的 Verre，展示 Codex 会话与工具日志">
+  <img src="../images/zh/hero.webp" width="100%" alt="T3 Chat 深色主题下的 Verre X，展示 Codex 会话与工具日志">
 </p>
 
-**Verre**（法语“玻璃”，读作 vair）是一个轻量原生界面，默认支持 **22 个内置编程代理**——覆盖 **Claude Code**、**Codex**、**Cursor**、**Antigravity**、**Gemini CLI**、**DeepSeek Harness**、**Grok**、**GitHub Copilot**、**OpenCode**、**Cline**、**CodeBuddy / WorkBuddy**、**Kiro**、**Devin**、**Pi** 等主流工具，以及任意 [Agent Client Protocol](https://agentclientprotocol.com)（ACP）代理，界面参照 [T3 Code](https://github.com/pingdotgg/t3code) 打造。
+**Verre X**是一个轻量原生界面，默认支持 **22 个内置编程代理**——覆盖 **Claude Code**、**Codex**、**Cursor**、**Antigravity**、**Gemini CLI**、**DeepSeek Harness**、**Grok**、**GitHub Copilot**、**OpenCode**、**Cline**、**CodeBuddy / WorkBuddy**、**Kiro**、**Devin**、**Pi** 等主流工具，以及任意 [Agent Client Protocol](https://agentclientprotocol.com)（ACP）代理，界面参照 [T3 Code](https://github.com/pingdotgg/t3code) 打造。
 
 ## 为什么叫「玻璃」
 
 - **像玻璃一样透明直达。** 你的输入原样传给官方原生程序——不注入系统提示词、不包一层工具，也不改动配置。`CLAUDE.md`、`config.toml`、hooks、skills、自定义网关和订阅额度全部照常工作，原始日志面板可随时核对每一帧收发。
 - **原生轻量体验。** 单 Rust 核心（约 14 MB）搭配系统 WebView（空闲内存约 40 MB，无 Electron 与 Node），内置只读 Git Diff、10 套可定制主题和 8 种界面语言。
 - **零侵入，退出即净。** 所有自身数据只写在 `~/.verre`（可用 `VERRE_HOME` 改目录），只读打开各家历史库，绝不往项目里塞隐藏配置，退出时清理整棵子进程树；删掉应用和 `~/.verre` 即彻底卸载。
-- **跨代理同一侧边栏。** 统一浏览 Verre、官方桌面端和 CLI 的本地会话，支持中英文全文检索，并直接点开代理调用产生的关联子会话（例如 Claude Code 启动的 `codex exec`）。
+- **跨代理同一侧边栏。** 统一浏览 Verre X、官方桌面端和 CLI 的本地会话，支持中英文全文检索，并直接点开代理调用产生的关联子会话（例如 Claude Code 启动的 `codex exec`）。
 - **手机与网页私密远控。** 通过 Tailscale Serve、自备 HTTPS 反代或局域网配对手机或远程浏览器，随时审批权限并中途插话。
 
 ## 界面一览
@@ -75,7 +75,7 @@
 
 ## 支持的代理
 
-Verre 直接按各家官方协议拉起代理，并完整保留你本机的配置、登录态与可用功能：
+Verre X 直接按各家官方协议拉起代理，并完整保留你本机的配置、登录态与可用功能：
 
 | 代理 | 接入协议 | 完整保留的本机配置 |
 |---|---|---|
@@ -95,7 +95,7 @@ Verre 直接按各家官方协议拉起代理，并完整保留你本机的配�
 发布包已启用应用内自动更新签名，暂未购买商业 OS 代码签名证书：
 
 - **Windows SmartScreen：** 点击**更多信息** → **仍要运行**。
-- **macOS Gatekeeper：** 如提示未验证开发者，在终端运行 `xattr -cr /Applications/Verre.app`。
+- **macOS Gatekeeper：** 如提示未验证开发者，在终端运行 `xattr -cr /Applications/Verre\ X.app`。
 
 ### 无窗口模式（Headless）
 

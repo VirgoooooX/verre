@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 assert.equal(process.platform, "linux");
-assert.equal(process.argv.length, 3, "Provide one Verre AppImage");
+assert.equal(process.argv.length, 3, "Provide one Verre X AppImage");
 const image = resolve(process.argv[2]);
 const frontend = new URL("../../apps/web/dist/", import.meta.url);
 const scratch = await mkdtemp(join(tmpdir(), "verre-appimage-"));
@@ -61,7 +61,7 @@ try {
   const fixture = join(scratch, "native agent.py");
   const document = join(cwd, "file with spaces.txt");
   const opened = join(scratch, "opened.txt");
-  await writeFile(document, "Verre package check", "utf8");
+  await writeFile(document, "Verre X package check", "utf8");
   await writeFile(fixture, `import json, os, sys
 assert "APPDIR" not in os.environ
 assert "APPIMAGE" not in os.environ
@@ -97,7 +97,7 @@ assert "APPIMAGE" not in os.environ
 pathlib.Path(${JSON.stringify(opened)}).write_text(pathlib.Path(sys.argv[1]).read_text())
 `);
   await writeFile(join(associations, "verre-smoke.desktop"), [
-    "[Desktop Entry]", "Type=Application", "Name=Verre test handler",
+    "[Desktop Entry]", "Type=Application", "Name=Verre X test handler",
     `Exec=/usr/bin/python3 "${opener}" %f`, "MimeType=text/plain;", "NoDisplay=true",
   ].join("\n") + "\n");
   execFileSync("/usr/bin/gio", ["mime", "text/plain", "verre-smoke.desktop"], { env: environment });
@@ -110,7 +110,7 @@ pathlib.Path(${JSON.stringify(opened)}).write_text(pathlib.Path(sys.argv[1]).rea
   exited.catch(() => {});
   child.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-4096); });
   const window = await until(() => execFileSync("xwininfo", ["-root", "-tree"], { encoding: "utf8" })
-    .match(/^\s*(0x[\da-f]+)\s+"Verre"/m)?.[1], "native Verre window", 30_000);
+    .match(/^\s*(0x[\da-f]+)\s+"Verre X"/m)?.[1], "native Verre X window", 30_000);
 
   const html = await until(async () => {
     const response = await fetch(`${origin}/`, { signal: AbortSignal.timeout(1000) }).catch(() => null);
@@ -158,7 +158,7 @@ pathlib.Path(${JSON.stringify(opened)}).write_text(pathlib.Path(sys.argv[1]).rea
   const content = await until(() => readFile(opened, "utf8").catch((error) => {
     if (error.code !== "ENOENT") throw error;
   }), "system MIME handler");
-  assert.equal(content, "Verre package check");
+  assert.equal(content, "Verre X package check");
 
   const closeWindow = join(scratch, "close-window");
   execFileSync("cc", ["-x", "c", "-", "-o", closeWindow, "-lX11"], { input: `

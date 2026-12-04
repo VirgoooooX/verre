@@ -110,7 +110,7 @@ public final class MainActivity extends Activity {
         }
         origin = getPreferences(MODE_PRIVATE).getString(SERVER_KEY, "");
         if (origin.isEmpty()) {
-            showStatus("Connect to your Verre host", false);
+            showStatus("Connect to your Verre X host", false);
             editServer();
         } else {
             connect(origin + "/");
@@ -202,8 +202,8 @@ public final class MainActivity extends Activity {
         field.setPadding(dp(24), dp(8), dp(24), 0);
         field.addView(address);
         AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("Verre host")
-                .setMessage("Paste the pairing link or address from Remote access on your Verre host.")
+                .setTitle("Verre X host")
+                .setMessage("Paste the pairing link or address from Remote access on your Verre X host.")
                 .setView(field)
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton("Connect", null)
@@ -462,7 +462,7 @@ public final class MainActivity extends Activity {
             finish();
         } else {
             new AlertDialog.Builder(this)
-                    .setTitle("Verre")
+                    .setTitle("Verre X")
                     .setItems(new String[]{"Reload", "Change host", "Close app"}, (dialog, item) -> {
                         switch (item) {
                             case 0 -> reload();
@@ -505,7 +505,7 @@ public final class MainActivity extends Activity {
         @Override
         public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
             if (view == web && request.isForMainFrame()) {
-                showStatus("Could not reach the Verre host.", true);
+                showStatus("Could not reach the Verre X host.", true);
             }
         }
 
@@ -513,7 +513,7 @@ public final class MainActivity extends Activity {
         public void onReceivedHttpError(WebView view, WebResourceRequest request,
                 WebResourceResponse response) {
             if (view == web && request.isForMainFrame() && response.getStatusCode() >= 500) {
-                showStatus("The Verre host is temporarily unavailable.", true);
+                showStatus("The Verre X host is temporarily unavailable.", true);
             }
         }
 
@@ -535,7 +535,7 @@ public final class MainActivity extends Activity {
         public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
             if (view == web) {
                 destroyWebView();
-                showStatus("The Verre page stopped. Reload to continue.", true);
+                showStatus("The Verre X page stopped. Reload to continue.", true);
             }
             return true;
         }

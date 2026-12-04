@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="../../apps/desktop/icon.svg" width="80" height="80" alt="Verre 圖示">
+  <img src="../../apps/desktop/icon.svg" width="80" height="80" alt="Verre X 圖示">
 </p>
 
-<h1 align="center">Verre</h1>
+<h1 align="center">Verre X</h1>
 
 <p align="center">
   用一個輕量、乾淨的視窗，操作你電腦上已經裝好的程式設計代理。
@@ -27,17 +27,17 @@
 </p>
 
 <p align="center">
-  <img src="../images/zh-Hant/hero.webp" width="100%" alt="T3 Chat 深色主題下的 Verre，顯示 Codex 對話與工具日誌">
+  <img src="../images/zh-Hant/hero.webp" width="100%" alt="T3 Chat 深色主題下的 Verre X，顯示 Codex 對話與工具日誌">
 </p>
 
-**Verre**（法文「玻璃」，讀作 vair）是一款輕量原生介面，預設支援 **22 個內建程式設計代理**——涵蓋 **Claude Code**、**Codex**、**Cursor**、**Antigravity**、**Gemini CLI**、**DeepSeek Harness**、**Grok**、**GitHub Copilot**、**OpenCode**、**Cline**、**CodeBuddy / WorkBuddy**、**Kiro**、**Devin**、**Pi** 等工具，以及任何支援 [Agent Client Protocol](https://agentclientprotocol.com)（ACP）的代理，介面參照 [T3 Code](https://github.com/pingdotgg/t3code) 設計。
+**Verre X**是一款輕量原生介面，預設支援 **22 個內建程式設計代理**——涵蓋 **Claude Code**、**Codex**、**Cursor**、**Antigravity**、**Gemini CLI**、**DeepSeek Harness**、**Grok**、**GitHub Copilot**、**OpenCode**、**Cline**、**CodeBuddy / WorkBuddy**、**Kiro**、**Devin**、**Pi** 等工具，以及任何支援 [Agent Client Protocol](https://agentclientprotocol.com)（ACP）的代理，介面參照 [T3 Code](https://github.com/pingdotgg/t3code) 設計。
 
 ## 為什麼叫「玻璃」
 
 - **像玻璃般透明直達。** 你的輸入一字不改送往官方原生程式——不注入系統提示詞、不加包裝，也不安插額外工具或 MCP。`CLAUDE.md`、`config.toml`、hooks、skills、自訂閘道與訂閱額度皆與終端機相同，且可隨時開啟原始日誌面板核對每一筆通訊。
 - **原生輕量架構。** 單一 Rust 核心（約 14 MB）搭配系統 WebView（待機約 40 MB 記憶體，無 Electron 與 Node），內建唯讀 Git Diff、10 款可自訂主題與 8 種介面語言。
 - **零痕跡，退出即淨。** 自身資料只存放在 `~/.verre`（可用 `VERRE_HOME` 更改），其他工具的資料庫一律唯讀開啟，絕不往專案資料夾寫入隱藏設定；結束時自動清理所有子程序樹，刪除程式與 `~/.verre` 即完全移除。
-- **跨代理共用單一側邊欄。** 統一瀏覽 Verre、各家桌面版與 CLI 的本機紀錄，支援中英文全文檢索，並能直接展開由代理啟動的關聯子工作階段（如 Claude Code 執行的 `codex exec`）。
+- **跨代理共用單一側邊欄。** 統一瀏覽 Verre X、各家桌面版與 CLI 的本機紀錄，支援中英文全文檢索，並能直接展開由代理啟動的關聯子工作階段（如 Claude Code 執行的 `codex exec`）。
 - **手機與瀏覽器私密遠控。** 透過 Tailscale Serve、自建 HTTPS 反向代理或區域網路配對裝置，外出也能即時核准權限或中途插話。
 
 ## 介面一覽
@@ -71,7 +71,7 @@
 
 ## 支援的代理
 
-Verre 直接透過各家官方協定啟動代理，完整保留你既有的設定、登入狀態與工具能力：
+Verre X 直接透過各家官方協定啟動代理，完整保留你既有的設定、登入狀態與工具能力：
 
 | 代理 | 協定 | 完整保留的本機設定 |
 |---|---|---|
@@ -91,7 +91,7 @@ Verre 直接透過各家官方協定啟動代理，完整保留你既有的設�
 發行版已內建自動更新簽章，尚未購置商業作業系統程式碼簽章憑證：
 
 - **Windows SmartScreen：** 點選**更多資訊** → **仍要執行**。
-- **macOS Gatekeeper：** 若系統提示無法驗證開發者，請在終端機執行 `xattr -cr /Applications/Verre.app`。
+- **macOS Gatekeeper：** 若系統提示無法驗證開發者，請在終端機執行 `xattr -cr /Applications/Verre\ X.app`。
 
 ### 無視窗模式（Headless）
 
