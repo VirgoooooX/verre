@@ -15,7 +15,8 @@ import { EmptyState } from "./EmptyState";
 import { SettingsView } from "./settings/SettingsView";
 import { NewThread } from "./chat/NewThread";
 import { ThreadView } from "./chat/ThreadView";
-import { SidebarContent, isQuickChatPath, isScratchOrTempPath } from "./sidebar/Sidebar";
+import { overlayOpen } from "~/lib/utils";
+import { SidebarContent, isQuickChatFolder, isScratchOrTempPath } from "./sidebar/Sidebar";
 import { Button } from "./ui/button";
 import { Dialog, DialogDescription, DialogPopup, DialogTitle, Tip } from "./ui/overlay";
 import { WindowControls } from "./WindowChrome";
@@ -142,10 +143,6 @@ function Toasts() {
   );
 }
 
-function overlayOpen() {
-  return document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]') !== null;
-}
-
 export function Shell() {
   const route = useStore((s) => s.route);
   const collapsed = useSidebarCollapsed();
@@ -204,7 +201,7 @@ export function Shell() {
           const rawCwd = summary?.cwd?.trim() ? summary.cwd : null;
           const known = rawCwd ? state.projects.find((project) => samePath(project.path, rawCwd)) : undefined;
           const cwd =
-            rawCwd && (!known || known.exists) && !isQuickChatPath(rawCwd, state.app?.dataDir) && !isScratchOrTempPath(rawCwd)
+            rawCwd && (!known || known.exists) && !isQuickChatFolder(rawCwd, state.projects, state.app) && !isScratchOrTempPath(rawCwd)
               ? (known?.path ?? rawCwd)
               : null;
           actions.navigate({ view: "new", projectPath: cwd, agentId: null });

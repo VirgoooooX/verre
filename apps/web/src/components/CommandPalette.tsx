@@ -13,7 +13,7 @@ import { BUILT_IN_THEMES, type BuiltInTheme, type CustomTheme, resolveTheme } fr
 import { actions, isCatalogStub, isExcludedCodexThread, useHiddenFilter, useStore } from "~/state/store";
 import { AgentIcon } from "./AgentIcon";
 import { ThemeSwatchDot, themeDisplayName, usePreviewMode } from "./settings/ThemeStudio";
-import { isQuickChatPath } from "./sidebar/Sidebar";
+import { isQuickChatFolder } from "./sidebar/Sidebar";
 import { Kbd, Spinner } from "./ui/primitives";
 
 const THEME_WORDS = [
@@ -91,9 +91,10 @@ export function CommandPalette() {
   const threads = useStore((s) => s.threads);
   const agents = useStore((s) => s.agents);
   const projects = useStore((s) => s.projects);
-  const dataDir = useStore((s) => s.app?.dataDir);
+  const app = useStore((s) => s.app);
   const visible = useHiddenFilter();
   const showHidden = useStore((s) => s.filters.showHidden);
+  const showInternal = useStore((s) => s.filters.showInternal);
   const themeId = usePrefs((s) => s.themeId);
   const customThemes = usePrefs((s) => s.customThemes);
   const previewMode = usePreviewMode();
@@ -133,7 +134,7 @@ export function CommandPalette() {
     setSearching(true);
     const handle = setTimeout(() => {
       client()
-        .request("search.threads", { query: q, limit: 30, includeHidden: showHidden, ...(projectPath ? { projectPath } : {}) })
+        .request("search.threads", { query: q, limit: 30, includeHidden: showHidden, includeInternal: showInternal, ...(projectPath ? { projectPath } : {}) })
         .then((result) => {
           if (request !== requestRef.current) return;
           hitsQueryRef.current = q;
@@ -147,7 +148,7 @@ export function CommandPalette() {
         });
     }, 120);
     return () => clearTimeout(handle);
-  }, [query, showHidden, projectPath]);
+  }, [query, showHidden, showInternal, projectPath]);
 
   const openThread = (thread: ThreadSummary, itemId?: string) => {
     close();
@@ -162,9 +163,11 @@ export function CommandPalette() {
     const where = (thread: ThreadSummary) => {
       const agent = agents.find((a) => a.id === thread.agentId)?.name ?? thread.agentId;
       const matched = thread.cwd ? projects.find((p) => samePath(p.path, thread.cwd)) : undefined;
-      if (!matched?.pinned && isQuickChatPath(thread.cwd, dataDir)) return `${agent} · ${t("sidebar.quickChats")}`;
-      const project = matched?.name ?? thread.cwd?.split(/[\\/]/).filter(Boolean).at(-1);
-      return project ? `${agent} · ${project}` : agent;
+      const place =
+        isQuickChatFolder(thread.cwd, projects, app)
+          ? t("sidebar.quickChats")
+          : (matched?.name ?? thread.cwd?.split(/[\\/]/).filter(Boolean).at(-1));
+      return [agent, place, thread.archived ? t("sidebar.archived") : null].filter(Boolean).join(" · ");
     };
     const threadEntry = (thread: ThreadSummary, detail?: ReactNode, itemId?: string): Entry => ({
       key: thread.id,
@@ -194,7 +197,7 @@ export function CommandPalette() {
       ];
     }
     const recent = Object.values(threads)
-      .filter((thread) => !thread.archived && !isCatalogStub(thread) && visible(thread) && (!projectPath||thread.cwd===projectPath))
+      .filter((thread) => !thread.parent && !thread.archived && !isCatalogStub(thread) && (showInternal || !thread.internal) && visible(thread) && (!projectPath || samePath(thread.cwd ?? "", projectPath)))
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, 8)
       .map((thread) => threadEntry(thread));
@@ -252,7 +255,7 @@ export function CommandPalette() {
       { label: t("palette.recent"), entries: recent },
       { label: t("palette.actions"), entries: commands },
     ];
-  }, [hits, threads, t, visible, agents, projects, dataDir, query, themeId, customThemes, previewMode, projectPath, selectedProject]);
+  }, [hits, threads, t, visible, agents, projects, app, showInternal, query, themeId, customThemes, previewMode, projectPath, selectedProject]);
 
   const flat = sections.flatMap((section) => section.entries);
   useEffect(() => setActive(0), [hits, query]);

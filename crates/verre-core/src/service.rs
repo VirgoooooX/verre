@@ -20,7 +20,7 @@ use crate::{
     internal, not_found, now, page_limit, rate_limits,
     registry::Registry,
     sessions::Sessions,
-    storage::{Filter, Index},
+    storage::{Filter, Index, SearchScope},
     updater::{GithubReleasesUpdater, UpdateDriver},
     workspace,
 };
@@ -817,7 +817,7 @@ impl Core {
         let cache_cwd = self.option_cache_cwd(cwd.as_deref());
         let info = self.agent_info(agent.id()).await?;
         let selected = params.selected.unwrap_or_default();
-        let version = info.version;
+        let version = options_version(info.version.as_deref());
         let key = option_key(
             agent.id(),
             version.as_deref(),
@@ -960,7 +960,8 @@ impl Core {
                         BTreeMap<String, String>,
                     ) = serde_json::from_str(key).ok()?;
                     (agent == summary.agent_id).then(|| {
-                        let current = info.is_none_or(|info| info.version == version);
+                        let current = info
+                            .is_none_or(|info| options_version(info.version.as_deref()) == version);
                         (current, cwd == summary.cwd, choices, value)
                     })
                 })
@@ -1023,7 +1024,7 @@ impl Core {
         cwd: &Path,
         mut options: verre_agent_api::AgentOptions,
     ) -> Result<()> {
-        let version = self.agent_info(agent_id).await?.version;
+        let version = options_version(self.agent_info(agent_id).await?.version.as_deref());
         let cache_cwd = self.option_cache_cwd(Some(cwd));
         let key = option_key(
             agent_id,
@@ -1414,8 +1415,11 @@ impl Core {
             params.query.trim(),
             page_limit(params.limit, 50, 500),
             &self.overlay_json()?,
-            agent,
-            parent,
+            SearchScope {
+                agent,
+                parent,
+                include_internal: params.include_internal.unwrap_or(false),
+            },
             |thread| {
                 if project.as_ref().is_some_and(|p| {
                     thread
@@ -1426,10 +1430,10 @@ impl Core {
                     return false;
                 }
                 hidden.is_empty()
-                    || thread.cwd.as_ref().is_none_or(|cwd| {
-                        let cwd = files::normalize(Path::new(cwd));
-                        !hidden.iter().any(|root| cwd.starts_with(root))
-                    })
+                    || thread
+                        .cwd
+                        .as_ref()
+                        .is_none_or(|cwd| !hidden.contains(&files::normalize(Path::new(cwd))))
             },
         )?;
         for hit in &mut hits {
@@ -1473,6 +1477,7 @@ impl Core {
                     project.icon.clone_from(&overlay.icon);
                     project.pinned = overlay.pinned;
                     project.hidden = overlay.hidden;
+                    project.added = overlay.added;
                 }
             }
         });
@@ -1611,6 +1616,12 @@ impl Core {
     }
 }
 
+/// Cached options are keyed by the agent's version and Verre's own, because an adapter can report
+/// different options after Verre updates.
+fn options_version(agent: Option<&str>) -> Option<String> {
+    agent.map(|agent| format!("{agent} verre/{}", env!("CARGO_PKG_VERSION")))
+}
+
 fn option_key(
     agent: &str,
     version: Option<&str>,
@@ -1659,6 +1670,7 @@ fn project_at(path: String) -> Project {
         path,
         pinned: false,
         hidden: false,
+        added: false,
         icon: None,
         thread_count: 0,
         last_activity_at: None,
@@ -2237,15 +2249,20 @@ mod tests {
             .unwrap()
             .threads
             .is_empty());
-        assert!(core
-            .search(verre_proto::rpc::SearchParams {
+        let needle = || {
+            core.search(verre_proto::rpc::SearchParams {
                 query: "needleword".into(),
                 limit: None,
                 include_hidden: None,
+                include_internal: None,
             })
             .unwrap()
             .hits
-            .is_empty());
+            .into_iter()
+            .map(|hit| hit.thread.archived)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(needle(), vec![true]);
 
         let woken = make(200);
         core.store.mark(&woken, None, "m2", &woken.title).unwrap();
@@ -2257,23 +2274,113 @@ mod tests {
                 .len(),
             1
         );
-        assert_eq!(
-            core.search(verre_proto::rpc::SearchParams {
-                query: "needleword".into(),
-                limit: None,
-                include_hidden: None,
-            })
-            .unwrap()
-            .hits
-            .len(),
-            1
-        );
+        assert_eq!(needle(), vec![false]);
 
         let rebatch = core
             .archive_project_threads(ProjectAddParams { path: cwd })
             .unwrap();
         assert_eq!(rebatch.archived_count, 1);
         assert!(core.overlay(woken).archived);
+    }
+
+    #[test]
+    fn search_follows_list_visibility_and_weights_archived_down() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = |name: &str| {
+            let path = root.path().join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            files::normalize(&path)
+        };
+        let project = folder("project");
+        let nested = folder("project/nested");
+        let shelf = folder("shelf");
+        let automated = folder("automated");
+        let faint = folder("faint");
+        let home = Home::open(root.path().join(".verre"), root.path().into()).unwrap();
+        let core = Core::new(home, Registry::default());
+        let add = |native: &str, cwd: &std::path::PathBuf, internal: bool, text: &str| {
+            let thread = summary(
+                "claude",
+                SessionRecord {
+                    native_id: native.into(),
+                    title: native.into(),
+                    preview: None,
+                    cwd: Some(cwd.clone()),
+                    created_at: Some(10),
+                    updated_at: 100,
+                    source: ThreadSource::Cli,
+                    origin: None,
+                    model: None,
+                    resumable: true,
+                    parent_native_id: None,
+                    internal,
+                },
+            );
+            core.store
+                .index(
+                    &thread,
+                    Some("m"),
+                    &crate::links::Projection {
+                        messages: vec![crate::links::IndexedMessage {
+                            item_id: format!("{native}:m"),
+                            text: text.into(),
+                        }],
+                        prompt: Some(text.into()),
+                        calls: Vec::new(),
+                    },
+                    &thread.title,
+                )
+                .unwrap();
+        };
+        let passing = format!("{} needleword", "filler ".repeat(60));
+        add("shelved", &shelf, false, "needleword");
+        add("top", &project, false, "needleword");
+        add("nested", &nested, false, "needleword");
+        add("automated", &automated, true, "needleword");
+        add("faint", &faint, false, &passing);
+        core.archive_project_threads(ProjectAddParams {
+            path: shelf.to_string_lossy().into_owned(),
+        })
+        .unwrap();
+        let search = |include_hidden: bool, include_internal: bool| {
+            core.search(verre_proto::rpc::SearchParams {
+                query: "needleword".into(),
+                limit: None,
+                include_hidden: Some(include_hidden),
+                include_internal: Some(include_internal),
+            })
+            .unwrap()
+            .hits
+            .into_iter()
+            .map(|hit| (hit.thread.native_id, hit.thread.archived))
+            .collect::<Vec<_>>()
+        };
+        let hit = |native: &str, archived: bool| (native.to_owned(), archived);
+
+        let found = search(false, false);
+        assert_eq!(found.len(), 4, "{found:?}");
+        assert!(
+            found[..2].contains(&hit("top", false)) && found[..2].contains(&hit("nested", false))
+        );
+        assert_eq!(
+            found[2..],
+            [hit("shelved", true), hit("faint", false)],
+            "an archived match ranks below an equal one but above a much weaker one"
+        );
+        assert!(search(false, true).contains(&hit("automated", false)));
+
+        core.update_project(ProjectUpdateParams {
+            path: project.to_string_lossy().into_owned(),
+            name: None,
+            pinned: None,
+            hidden: Some(true),
+            icon: None,
+        })
+        .unwrap();
+        let found = search(false, false);
+        assert!(!found.contains(&hit("top", false)), "{found:?}");
+        assert!(found.contains(&hit("nested", false)), "{found:?}");
+        assert!(search(true, false).contains(&hit("top", false)));
     }
 
     struct StubUpdater;

@@ -37,7 +37,7 @@ import { AgentIcon } from "../AgentIcon";
 import { useEditedFiles } from "../drawer/ChangesPanel";
 import { RightDrawer } from "../RightDrawer";
 import { MobileSidebarButton } from "../Shell";
-import { isQuickChatPath } from "../sidebar/Sidebar";
+import { isQuickChatFolder } from "../sidebar/Sidebar";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger, Tip } from "../ui/overlay";
 import { Badge, Spinner } from "../ui/primitives";
@@ -371,7 +371,8 @@ function ThreadHeader({ thread, threadId, activeId, timelineToggle }: {
   const active=useStore(s=>s.threads[activeId]??s.open[activeId]?.summary)??summary;
   const agent = useStore((s) => s.agents.find((a) => a.id === active.agentId));
   const home = useStore((s) => s.app?.homeDir);
-  const dataDir = useStore((s) => s.app?.dataDir);
+  const app = useStore((s) => s.app);
+  const projects = useStore((s) => s.projects);
   const parent = useStore((s) => (summary.parent ? s.threads[summary.parent.threadId] : undefined));
   const projectName = useStore((s) => {
     const cwd = summary.cwd?.replace(/[\\/]+$/, "").toLowerCase();
@@ -382,7 +383,7 @@ function ThreadHeader({ thread, threadId, activeId, timelineToggle }: {
   const drag = useWindowDragProps();
   const chromeClass = useHeaderChromeClass("main");
   const cwd = summary.cwd?.trim() ? summary.cwd : null;
-  const quickChat = isQuickChatPath(cwd, dataDir);
+  const quickChat = isQuickChatFolder(cwd, projects, app);
   const branch = useStore((s) => (cwd && !quickChat ? s.gitStatus[cwd]?.branch : null));
   const worktrees = useStore((s) => (cwd && !quickChat ? s.worktrees[cwd] : undefined));
   const currentWorktree = worktrees?.isRepo ? worktrees.worktrees.find((w) => w.isCurrent && !w.isMain) : undefined;

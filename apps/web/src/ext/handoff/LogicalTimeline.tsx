@@ -37,7 +37,9 @@ function historySource(group: HandoffGroup) {
     return projected;
   };
   const loadOlder: TimelineSource["loadOlder"] = async () => {
-    await Promise.all(group.members.map((id) => actions.loadOlder(id)));
+    const results = await Promise.all(group.members.map((id) => actions.loadOlder(id)));
+    if (results.includes("loaded")) return "loaded";
+    return results.includes("failed") ? "failed" : "skipped";
   };
   const loadThrough: TimelineSource["loadThrough"] = async (match) => {
     if (!match.threadId || !group.members.includes(match.threadId)) return;

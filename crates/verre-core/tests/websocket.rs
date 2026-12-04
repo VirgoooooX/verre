@@ -80,7 +80,16 @@ fn main() {
         fs::create_dir(path.join(agent_dir)).unwrap();
         fs::write(path.join(agent_dir).join("sentinel"), agent_dir).unwrap();
     }
-    fs::write(path.join(".claude/fake-transcript"), "\n\n").unwrap();
+    let browser = std::env::args().nth(1).as_deref() == Some("--browser-fixture");
+    // The browser smoke scrolls a history longer than one page back to its first item.
+    let transcript = if browser {
+        (1..=450)
+            .map(|line| format!("History line {line}\n"))
+            .collect()
+    } else {
+        "\n\n".to_owned()
+    };
+    fs::write(path.join(".claude/fake-transcript"), transcript).unwrap();
     let fake_bin = path.join("bin");
     fs::create_dir(&fake_bin).unwrap();
     let exe = if cfg!(windows) {
@@ -98,7 +107,7 @@ fn main() {
         .build()
         .unwrap()
         .block_on(async {
-            if std::env::args().nth(1).as_deref() == Some("--browser-fixture") {
+            if browser {
                 browser_fixture(path, &cwd).await;
                 return;
             }
@@ -717,7 +726,7 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
     assert_eq!(first.call("remote.status", json!({})).await, before);
     first.call("remote.set", settings).await;
     exercise_external_proxy(addr, &mut first, &session).await;
-    exercise_lan(addr, &mut first, path).await;
+    exercise_lan(addr, &mut first, path, marker_port).await;
 
     let content = json!([{"type": "text", "text": "  Exact \r\nテキスト \"\u{1f30d}\"\n"}, {"type": "file", "path": "file.rs", "name": null}]);
     let start =
@@ -1151,6 +1160,16 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
     assert_eq!(
         first
             .call("search.threads", json!({"query": "Renamed", "limit": 1}))
+            .await["hits"][0]["thread"]["id"],
+        "fake:history",
+        "hiding a folder keeps the projects inside it"
+    );
+    first
+        .call("projects.update", json!({"path": cwd, "hidden": true}))
+        .await;
+    assert_eq!(
+        first
+            .call("search.threads", json!({"query": "Renamed", "limit": 1}))
             .await["hits"],
         json!([])
     );
@@ -1161,6 +1180,9 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
         )
         .await;
     assert_eq!(hidden["hits"][0]["thread"]["id"], "fake:history");
+    first
+        .call("projects.update", json!({"path": cwd, "hidden": false}))
+        .await;
     first.call("projects.remove", json!({"path": path})).await;
     first
         .call(
@@ -1168,6 +1190,11 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
             json!({"threadId": "fake:history", "archived": true}),
         )
         .await;
+    let archived_hit = first
+        .call("search.threads", json!({"query": "Renamed"}))
+        .await;
+    assert_eq!(archived_hit["hits"][0]["thread"]["id"], "fake:history");
+    assert_eq!(archived_hit["hits"][0]["thread"]["archived"], true);
     let list = first
         .call("threads.list", json!({"sources": ["cli"]}))
         .await;
@@ -1207,6 +1234,7 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
         .await;
     assert_eq!(project["name"], "Pinned");
     assert_eq!(project["hidden"], true);
+    assert_eq!(project["added"], true);
     let projects = first.call("projects.list", json!({})).await;
     assert_eq!(projects["projects"][0]["hidden"], true);
     first.call("threads.open", json!({"threadId": id})).await;
@@ -1465,12 +1493,11 @@ impl Client {
     }
 }
 
-async fn exercise_lan(addr: SocketAddr, desktop: &mut Client, home: &Path) {
-    let remembered = || {
-        let state: Value =
-            serde_json::from_slice(&fs::read(home.join(".verre/state.json")).unwrap()).unwrap();
-        state["remote"].clone()
+async fn exercise_lan(addr: SocketAddr, desktop: &mut Client, home: &Path, marker_port: u16) {
+    let saved = || -> Value {
+        serde_json::from_slice(&fs::read(home.join(".verre/state.json")).unwrap()).unwrap()
     };
+    let remembered = || saved()["remote"].clone();
     assert_eq!(
         desktop
             .request(
@@ -1542,6 +1569,61 @@ async fn exercise_lan(addr: SocketAddr, desktop: &mut Client, home: &Path) {
         phone.request("remote.set", json!({"enabled": false})).await["error"]["code"],
         "unauthorized"
     );
+    assert_eq!(saved()["lanAddress"], "127.0.0.1");
+
+    let marker = format!("127.0.0.1:{marker_port}");
+    let occupied = std::net::TcpListener::bind(&marker).unwrap();
+    let occupier = std::thread::spawn(move || {
+        let (mut socket, _) = occupied.accept().unwrap();
+        socket.write_all(b"http://127.0.0.1:1").unwrap();
+    });
+    assert_eq!(
+        desktop
+            .request(
+                "remote.set",
+                json!({"enabled": true, "tailscaleServe": true})
+            )
+            .await["error"]["code"],
+        "bad_request"
+    );
+    occupier.join().unwrap();
+    let kept = desktop.call("remote.status", json!({})).await;
+    assert_eq!(kept["lanUrl"], origin.as_str());
+    assert!(kept["tailscale"]["serveUrl"].is_null());
+    assert_eq!(remembered()["lan"], true);
+    assert_eq!(
+        phone.call("remote.status", json!({})).await["enabled"],
+        true
+    );
+
+    let proxy = "https://lan-proxy.example.test";
+    let switched = desktop
+        .call("remote.set", json!({"enabled": true, "externalUrl": proxy}))
+        .await;
+    assert!(switched["lanUrl"].is_null());
+    assert!(saved()["lanAddress"].is_null());
+    phone.wait_closed().await;
+    assert!(TcpStream::connect(lan).await.is_err());
+    let bearer = format!("Bearer {session}");
+    let over_proxy = [
+        ("Host", "lan-proxy.example.test"),
+        ("Authorization", bearer.as_str()),
+    ];
+    assert_eq!(
+        http(addr, "GET", "/api/auth/session", &over_proxy, None)
+            .await
+            .status,
+        401,
+        "A session paired over the local network must not work through HTTPS"
+    );
+
+    let reopened = desktop
+        .call("remote.set", json!({"enabled": true, "lan": true}))
+        .await;
+    let origin = reopened["lanUrl"].as_str().unwrap().to_owned();
+    let lan: SocketAddr = origin.trim_start_matches("http://").parse().unwrap();
+    let mut phone = Client::connect(lan, session, &origin).await;
+    assert_eq!(phone.call("app.hello", hello()).await["remoteClient"], true);
     let stopped = desktop.call("remote.set", json!({"enabled": false})).await;
     assert!(stopped["lanUrl"].is_null());
     assert!(remembered().is_null());

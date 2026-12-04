@@ -117,6 +117,7 @@ impl Live {
         for (id, value) in [
             ("model", &response["model"]),
             ("effort", &response["reasoningEffort"]),
+            ("serviceTier", &response["serviceTier"]),
             ("mode", &response["collaborationMode"]["mode"]),
         ] {
             if let Some(value) = value.as_str().filter(|_| !options.contains_key(id)) {
@@ -472,11 +473,12 @@ impl Live {
                 for (id, value) in [
                     ("model", &settings["model"]),
                     ("effort", &settings["effort"]),
+                    ("serviceTier", &settings["serviceTier"]),
                     ("mode", &settings["collaborationMode"]["mode"]),
                 ] {
                     if let Some(value) = value.as_str() {
                         state.selected.insert(id.into(), value.into());
-                    } else if id == "effort" && settings.get("effort").is_some() {
+                    } else if id != "model" && id != "mode" && settings.get(id).is_some() {
                         state.selected.remove(id);
                     }
                 }
@@ -972,15 +974,18 @@ impl Session for Live {
         self.app.call("thread/settings/update", params).await?;
         selected.insert(option_id.into(), value.into());
         if option_id == "model" {
-            let supported = self.catalog.options(&selected).into_iter().any(|option| {
-                option.id == "effort"
-                    && option
-                        .choices
-                        .iter()
-                        .any(|choice| choice.value == option.current_value)
-            });
-            if !supported {
-                selected.remove("effort");
+            let options = self.catalog.options(&selected);
+            for dependent in ["effort", "serviceTier"] {
+                let supported = options.iter().any(|option| {
+                    option.id == dependent
+                        && option
+                            .choices
+                            .iter()
+                            .any(|choice| choice.value == option.current_value)
+                });
+                if !supported {
+                    selected.remove(dependent);
+                }
             }
         }
         let mut state = self.state.lock().unwrap();

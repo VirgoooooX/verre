@@ -1181,6 +1181,7 @@ mod tests {
                 query: query.into(),
                 limit: None,
                 include_hidden: None,
+                include_internal: None,
             })
             .unwrap()
             .hits
@@ -1322,6 +1323,7 @@ mod tests {
                 query: stale.title.clone(),
                 limit: None,
                 include_hidden: None,
+                include_internal: None,
             })
             .unwrap()
             .hits;

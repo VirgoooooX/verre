@@ -58,6 +58,7 @@ struct State {
     model: String,
     mode: String,
     effort: String,
+    speed: String,
     commands: Vec<SlashCommand>,
     usage: ThreadUsage,
 }
@@ -144,17 +145,21 @@ impl ClaudeSession {
             }
         }
         for (key, value) in &choices {
-            let flag = match key.as_str() {
-                "model" => "--model",
-                "mode" => "--permission-mode",
-                "effort" => "--effort",
-                _ => return Err(bad_request(format!("Unknown Claude option: {key}"))),
-            };
             if value.is_empty() || value.starts_with('-') {
                 return Err(bad_request(format!(
                     "Invalid Claude option value for {key}"
                 )));
             }
+            let (flag, value) = match key.as_str() {
+                "model" => ("--model", value.clone()),
+                "mode" => ("--permission-mode", value.clone()),
+                "effort" => ("--effort", value.clone()),
+                "speed" => {
+                    fast(value)?;
+                    continue;
+                }
+                _ => return Err(bad_request(format!("Unknown Claude option: {key}"))),
+            };
             spec.args.push(flag.into());
             spec.args.push(value.into());
         }
@@ -168,6 +173,7 @@ impl ClaudeSession {
                 .unwrap_or_else(|| "default".into()),
             mode: choices.get("mode").cloned().unwrap_or_default(),
             effort: choices.get("effort").cloned().unwrap_or_default(),
+            speed: choices.get("speed").cloned().unwrap_or_default(),
             ..State::default()
         };
         let session = Arc::new(Self {
@@ -185,12 +191,30 @@ impl ClaudeSession {
         let reply = self
             .control(json!({"subtype":"initialize"}), Duration::from_secs(60))
             .await?;
-        let mut state = self.state.lock().unwrap();
-        if let Some(mode) = string(&reply, "current_permission_mode") {
-            state.mode = mode.into();
+        let speed = {
+            let mut state = self.state.lock().unwrap();
+            if let Some(mode) = string(&reply, "current_permission_mode") {
+                state.mode = mode.into();
+            }
+            state.commands = slash_commands(&reply["commands"]);
+            state.initialize = reply;
+            (!state.speed.is_empty()).then(|| state.speed.clone())
+        };
+        // Claude has no launch flag for fast mode other than `--settings`, which Verre never passes.
+        if let Some(speed) = speed {
+            let applied = self
+                .control(
+                    json!({"subtype":"apply_flag_settings","settings":{"fastMode":fast(&speed)?}}),
+                    Duration::from_secs(15),
+                )
+                .await;
+            if let Err(error) = applied {
+                if !error.message.starts_with("Unsupported control request") {
+                    return Err(error);
+                }
+            }
         }
-        state.commands = slash_commands(&reply["commands"]);
-        state.initialize = reply;
+        let state = self.state.lock().unwrap();
         self.emit(SessionEvent::Options(state.options()));
         self.emit(SessionEvent::Commands(state.commands.clone()));
         Ok(())
@@ -603,6 +627,21 @@ impl Session for ClaudeSession {
                 }
                 json!({"subtype":"apply_flag_settings","settings":{"effortLevel":value}})
             }
+            "speed" => {
+                let state = self.state.lock().unwrap();
+                if state.status() != ThreadStatus::Idle {
+                    return Err(AgentError::new(
+                        ErrorCode::Busy,
+                        "Wait for the current turn to finish before changing speed",
+                    ));
+                }
+                if !state.options().iter().any(|option| option.id == "speed") {
+                    return Err(bad_request(
+                        "Fast mode is unavailable for the current model",
+                    ));
+                }
+                json!({"subtype":"apply_flag_settings","settings":{"fastMode":fast(value)?}})
+            }
             _ => return Err(bad_request(format!("Unknown Claude option: {option_id}"))),
         };
         self.control(request, Duration::from_secs(15)).await?;
@@ -614,6 +653,7 @@ impl Session for ClaudeSession {
             }
             "mode" => value.clone_into(&mut state.mode),
             "effort" => value.clone_into(&mut state.effort),
+            "speed" => value.clone_into(&mut state.speed),
             _ => unreachable!(),
         }
         let options = state.options();
@@ -736,6 +776,25 @@ impl State {
         self.options_for(&BTreeMap::new())
     }
 
+    /// Claude says why fast mode cannot serve. Choosing Fast supplies the SDK opt-in, and a pending
+    /// check may still pass; any other reason blocks it.
+    fn fast_mode_possible(&self) -> bool {
+        self.fast_mode_block().is_none()
+    }
+
+    fn fast_mode_block(&self) -> Option<&str> {
+        self.initialize["fast_mode_disabled_reason"]
+            .as_str()
+            .filter(|reason| !matches!(*reason, "sdk_opt_in_required" | "pending"))
+    }
+
+    fn fast_mode_report(&self) -> (Value, Value) {
+        (
+            self.initialize["fast_mode_state"].clone(),
+            self.initialize["fast_mode_disabled_reason"].clone(),
+        )
+    }
+
     fn options_for(&self, selected: &BTreeMap<String, String>) -> Vec<ConfigOption> {
         let current_model = selected.get("model").unwrap_or(&self.model);
         let mode = selected.get("mode").unwrap_or(&self.mode);
@@ -794,6 +853,34 @@ impl State {
                     ConfigCategory::ThoughtLevel,
                     effort_value,
                     choices,
+                ));
+            }
+            let current = selected
+                .get("speed")
+                .or(Some(&self.speed).filter(|speed| !speed.is_empty()))
+                .map(String::as_str)
+                .unwrap_or(if self.initialize["fast_mode_state"] == "on" {
+                    "fast"
+                } else {
+                    "standard"
+                });
+            if model.is_some_and(|model| model["supportsFastMode"] == true)
+                && (current == "fast" || self.fast_mode_possible())
+            {
+                options.push(option(
+                    "speed",
+                    "Speed",
+                    ConfigCategory::Other,
+                    current,
+                    vec![
+                        named("standard", "Standard"),
+                        ConfigChoice {
+                            description: self.fast_mode_block().map(|reason| {
+                                format!("Claude Code reports fast mode is unavailable ({reason})")
+                            }),
+                            ..named("fast", "Fast")
+                        },
+                    ],
                 ));
             }
         }
@@ -935,6 +1022,14 @@ impl State {
 
     fn result(&mut self, row: &Value, events: &mut Vec<SessionEvent>) {
         let confirmed = !self.prompts.is_empty() && row["subtype"] == "success";
+        if let Some(state) = row.get("fast_mode_state").filter(|state| state.is_string()) {
+            let fast_before = self.fast_mode_report();
+            self.initialize["fast_mode_state"] = state.clone();
+            self.initialize["fast_mode_disabled_reason"] = row["fast_mode_disabled_reason"].clone();
+            if self.fast_mode_report() != fast_before {
+                events.push(SessionEvent::Options(self.options()));
+            }
+        }
         self.timeline.finish_compaction(events);
         self.timeline.finish_streams(events);
         self.cancel_permissions(events);
@@ -1218,6 +1313,22 @@ fn slash_commands(value: &Value) -> Vec<SlashCommand> {
         .collect()
 }
 
+/// The `fastMode` setting for a speed choice.
+fn fast(speed: &str) -> Result<bool> {
+    match speed {
+        "fast" => Ok(true),
+        "standard" => Ok(false),
+        _ => Err(bad_request("Unknown Claude speed")),
+    }
+}
+
+fn named(value: &str, name: &str) -> ConfigChoice {
+    ConfigChoice {
+        name: name.into(),
+        ..choice(value)
+    }
+}
+
 fn choice(value: &str) -> ConfigChoice {
     ConfigChoice {
         value: value.into(),
@@ -1306,6 +1417,77 @@ mod tests {
         );
     }
 
+    #[test]
+    fn speed_follows_the_model_and_claudes_fast_mode_report() {
+        let speed = |state: &State, selected: &[(&str, &str)]| {
+            let selected = selected
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect();
+            state
+                .options_for(&selected)
+                .into_iter()
+                .find(|option| option.id == "speed")
+                .map(|option| {
+                    let names: Vec<_> = option.choices.iter().map(|c| c.name.clone()).collect();
+                    (option.current_value, names)
+                })
+        };
+        let mut state = State {
+            model: "default".into(),
+            initialize: serde_json::json!({
+                "models": [
+                    {"value": "default", "supportsFastMode": true},
+                    {"value": "haiku"},
+                ],
+                "fast_mode_state": "off",
+                "fast_mode_disabled_reason": "sdk_opt_in_required",
+            }),
+            ..State::default()
+        };
+        assert_eq!(
+            speed(&state, &[]),
+            Some(("standard".into(), vec!["Standard".into(), "Fast".into()]))
+        );
+        assert_eq!(speed(&state, &[("speed", "fast")]).unwrap().0, "fast");
+        assert_eq!(speed(&state, &[("model", "haiku")]), None);
+        state.initialize["fast_mode_disabled_reason"] = "extra_usage_disabled".into();
+        assert_eq!(speed(&state, &[]), None);
+        state.speed = "fast".into();
+        assert_eq!(
+            speed(&state, &[]).unwrap().0,
+            "fast",
+            "a chosen Fast can be turned off"
+        );
+        let fast_choice = state
+            .options()
+            .into_iter()
+            .find(|option| option.id == "speed")
+            .unwrap()
+            .choices
+            .remove(1);
+        assert_eq!(
+            fast_choice.description.as_deref(),
+            Some("Claude Code reports fast mode is unavailable (extra_usage_disabled)")
+        );
+        let mut events = Vec::new();
+        state.result(
+            &serde_json::json!({"type": "result", "subtype": "success", "fast_mode_state": "on"}),
+            &mut events,
+        );
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, SessionEvent::Options(options)
+            if options.iter().any(|option| option.id == "speed"
+                && option.choices[1].description.is_none()))));
+        state.speed.clear();
+        state.initialize["fast_mode_disabled_reason"] = serde_json::Value::Null;
+        state.initialize["fast_mode_state"] = "on".into();
+        assert_eq!(speed(&state, &[]).unwrap().0, "fast");
+        assert!(fast("fast").unwrap());
+        assert!(!fast("standard").unwrap());
+        assert!(fast("max").is_err());
+    }
     #[test]
     fn unusable_rate_reports_each_window_shape_once() {
         let mut state = State::default();

@@ -590,6 +590,8 @@ pub struct SearchParams {
     pub limit: Option<u32>,
     /// Also return threads of hidden projects. Default false.
     pub include_hidden: Option<bool>,
+    /// Include automated or internal background sessions (`ThreadSummary.internal`). Default false.
+    pub include_internal: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -609,6 +611,7 @@ pub struct SearchHit {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct SearchResult {
+    /// Best first. Archived threads are included but rank lower; `thread.archived` marks them.
     pub hits: Vec<SearchHit>,
 }
 
