@@ -649,7 +649,8 @@ pub struct FsListResult {
 #[ts(export, optional_fields)]
 pub struct FsFindParams {
     pub cwd: String,
-    /// Fuzzy file-name query. Honors `.gitignore`.
+    /// Fuzzy path query. A directory prefix before the last slash scopes matches to its children.
+    /// Honors `.gitignore`.
     pub query: String,
     pub limit: Option<u32>,
 }
@@ -660,6 +661,9 @@ pub struct FsFindParams {
 pub struct FsFindResult {
     /// Paths relative to `cwd`, with forward slashes.
     pub paths: Vec<String>,
+    /// Subset of `paths` that can be opened as directories.
+    #[serde(default)]
+    pub directories: Vec<String>,
 }
 
 // --- workspace (read-only Git inspection & desktop external open) ------------------------------

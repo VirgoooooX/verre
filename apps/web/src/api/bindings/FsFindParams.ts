@@ -2,6 +2,7 @@
 
 export type FsFindParams = { cwd: string, 
 /**
- * Fuzzy file-name query. Honors `.gitignore`.
+ * Fuzzy path query. A directory prefix before the last slash scopes matches to its children.
+ * Honors `.gitignore`.
  */
 query: string, limit?: number, };

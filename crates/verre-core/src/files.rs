@@ -83,33 +83,76 @@ pub fn list(path: &Path) -> Result<FsListResult> {
 
 pub fn find(params: FsFindParams) -> Result<FsFindResult> {
     let root = directory(Path::new(&params.cwd))?;
-    let query = display_separators(params.query.to_lowercase());
+    let query = display_separators(params.query);
+    let scope = query.rsplit_once('/');
+    let query = scope
+        .map_or(query.as_str(), |(_, query)| query)
+        .to_lowercase();
+    let mut walker = WalkBuilder::new(&root);
+    walker.require_git(false);
+    if let Some((folder, _)) = scope {
+        let depth = folder.split('/').count();
+        let folder = folder.to_owned();
+        let root = root.clone();
+        walker
+            .max_depth(Some(depth + 1))
+            .filter_entry(move |entry| {
+                if entry.depth() == 0 || entry.depth() > depth {
+                    return true;
+                }
+                let Ok(path) = entry.path().strip_prefix(&root) else {
+                    return false;
+                };
+                let relative = display_separators(path.to_string_lossy().into_owned());
+                folder
+                    .strip_prefix(&relative)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            });
+    }
     let mut matches = Vec::new();
-    for entry in WalkBuilder::new(&root)
-        .require_git(false)
-        .build()
-        .filter_map(std::result::Result::ok)
-    {
+    for entry in walker.build().filter_map(std::result::Result::ok) {
         let path = entry.path().strip_prefix(&root).unwrap();
         if path.as_os_str().is_empty() {
             continue;
         }
         let path = display_separators(path.to_string_lossy().into_owned());
-        let lower = path.to_lowercase();
-        if let Some(offset) = lower.find(&query) {
-            matches.push(((0, offset, path.len()), path));
-        } else if let Some(span) = subsequence(&lower, &query) {
-            matches.push(((1, span, path.len()), path));
+        let candidate = if let Some((folder, _)) = scope {
+            let Some((parent, name)) = path.rsplit_once('/') else {
+                continue;
+            };
+            if parent != folder {
+                continue;
+            }
+            name
+        } else {
+            &path
         }
+        .to_lowercase();
+        let rank = if let Some(offset) = candidate.find(&query) {
+            (0, offset, path.len())
+        } else if let Some(span) = subsequence(&candidate, &query) {
+            (1, span, path.len())
+        } else {
+            continue;
+        };
+        matches.push((
+            rank,
+            path,
+            entry.file_type().is_some_and(|kind| kind.is_dir()),
+        ));
     }
     matches.sort_unstable();
-    Ok(FsFindResult {
-        paths: matches
-            .into_iter()
-            .take(page_limit(params.limit, 50, 500))
-            .map(|(_, path)| path)
-            .collect(),
-    })
+    let mut result = FsFindResult {
+        paths: Vec::new(),
+        directories: Vec::new(),
+    };
+    for (_, path, is_dir) in matches.into_iter().take(page_limit(params.limit, 50, 500)) {
+        if is_dir {
+            result.directories.push(path.clone());
+        }
+        result.paths.push(path);
+    }
+    Ok(result)
 }
 
 fn display_separators(path: String) -> String {
@@ -117,6 +160,41 @@ fn display_separators(path: String) -> String {
     return path.replace('\\', "/");
     #[cfg(not(windows))]
     path
+}
+
+#[cfg(test)]
+#[test]
+fn file_search_marks_directories_and_browses_immediate_children() {
+    let root = tempfile::tempdir().unwrap();
+    for dir in ["docs/manual v2", "other/docs"] {
+        fs::create_dir_all(root.path().join(dir)).unwrap();
+    }
+    for file in [
+        "docs/LICENSE",
+        "docs/manual v2/Setup.md",
+        "other/docs/Setup.md",
+    ] {
+        fs::write(root.path().join(file), "").unwrap();
+    }
+    let search = |query: &str| {
+        find(FsFindParams {
+            cwd: root.path().to_string_lossy().into_owned(),
+            query: query.into(),
+            limit: None,
+        })
+        .unwrap()
+    };
+    assert_eq!(search("setup.md").paths.len(), 2);
+    assert!(search("").directories.contains(&"docs".to_owned()));
+    let docs = search("docs/");
+    assert_eq!(docs.paths, ["docs/LICENSE", "docs/manual v2"]);
+    assert_eq!(docs.directories, ["docs/manual v2"]);
+    let nested = search("docs/manual v2/stp");
+    assert_eq!(nested.paths, ["docs/manual v2/Setup.md"]);
+    assert!(nested.directories.is_empty());
+    assert!(search("../").paths.is_empty());
+    #[cfg(windows)]
+    assert_eq!(search(r"docs\").paths, docs.paths);
 }
 
 #[cfg(all(test, unix))]

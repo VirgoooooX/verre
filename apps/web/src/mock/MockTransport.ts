@@ -40,6 +40,11 @@ const MOCK_GIT_FILES = [
   { path: "docs/screenshot.png", status: "added", additions: null, deletions: null },
 ];
 
+const projectDirectories = new Set(projectFiles.flatMap((path) => {
+  const parts = path.split("/");
+  return parts.slice(0, -1).map((_, index) => parts.slice(0, index + 1).join("/"));
+}));
+
 const MOCK_DIFF = `diff --git a/apps/web/src/components/RawLogPanel.tsx b/apps/web/src/components/RawLogPanel.tsx
 --- a/apps/web/src/components/RawLogPanel.tsx
 +++ b/apps/web/src/components/RawLogPanel.tsx
@@ -497,10 +502,14 @@ export class MockTransport implements Transport {
   }
 
   private find(params: Params<"fs.find">): Result<"fs.find"> {
-    const query = params.query.toLowerCase();
-    const scored = projectFiles
+    const input = params.query.replaceAll("\\", "/");
+    const separator = input.lastIndexOf("/");
+    const prefix = input.slice(0, separator + 1);
+    const query = input.slice(separator + 1).toLowerCase();
+    const scored = [...projectFiles, ...projectDirectories]
       .map((path) => {
-        const lower = path.toLowerCase();
+        if (prefix && (!path.startsWith(prefix) || path.slice(prefix.length).includes("/"))) return null;
+        const lower = path.slice(prefix.length).toLowerCase();
         let position = 0;
         for (const char of query) {
           position = lower.indexOf(char, position);
@@ -512,7 +521,8 @@ export class MockTransport implements Transport {
       })
       .filter((entry): entry is { path: string; score: number } => entry !== null)
       .sort((a, b) => a.score - b.score);
-    return { paths: scored.slice(0, params.limit ?? 20).map((entry) => entry.path) };
+    const paths = scored.slice(0, params.limit ?? 20).map((entry) => entry.path);
+    return { paths, directories: paths.filter((path) => projectDirectories.has(path)) };
   }
 
   private handoffGroups: string[][] = [];

@@ -1,6 +1,7 @@
-import { AlertTriangleIcon, FileIcon, ImagePlusIcon, PlusIcon, SlashIcon, XIcon } from "lucide-react";
+import { AlertTriangleIcon, FileIcon, FolderIcon, ImagePlusIcon, PlusIcon, SlashIcon, XIcon } from "lucide-react";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { client } from "~/api/client";
+import type { FsFindResult } from "~/api/bindings/FsFindResult";
 import type { AgentInfo, ConfigOption, ContentBlock, QueuedMessage, SlashCommand, ThreadSummary, ThreadUsage } from "~/api/types";
 import { useT } from "~/i18n";
 import { basename } from "~/lib/format";
@@ -17,10 +18,17 @@ import { HarnessModelPicker } from "~/ext/model-picker/HarnessModelPicker";
 import { ComposerUsage } from "~/ext/model-picker/ComposerUsage";
 import { rateLimitSource } from "./RateLimits";
 
-type Trigger = { kind: "mention" | "command"; query: string; start: number; end: number };
+type Trigger = { kind: "mention" | "command"; query: string; start: number; end: number; directory?: string };
 
-function findTrigger(text: string, caret: number): Trigger | null {
+function findTrigger(text: string, caret: number, active?: Trigger | null): Trigger | null {
   const before = text.slice(0, caret);
+  if (active?.directory) {
+    const token = before.slice(active.start);
+    const prefix = `@${active.directory}`;
+    if (token.startsWith(prefix) && /^[^\s@]*$/.test(token.slice(prefix.length))) {
+      return { ...active, query: token.slice(1), end: caret };
+    }
+  }
   const command = /^\/(\S*)$/.exec(before);
   if (command) return { kind: "command", query: command[1]!, start: 0, end: caret };
   const mention = /(^|\s)@([^\s@]*)$/.exec(before);
@@ -97,13 +105,17 @@ export function Composer(props: ComposerProps) {
   const [feedback,setFeedback]=useState<{threadId:string;reason:string}|null>(null);
   const [feedbackBusy,setFeedbackBusy]=useState(false);
   useEffect(()=>{setFeedback(null);setCommandResult("");setForkPicker(false);},[props.nativeThreadId,props.agent?.id,props.draftKey]);
-  useEffect(()=>{setModelMenu(false);setModelSearch("");},[props.draftKey]);
+  useEffect(()=>{setModelMenu(false);setModelSearch("");setTrigger(null);},[props.draftKey]);
   const [highlight, setHighlight] = useState(0);
-  const [files, setFiles] = useState<string[]>([]);
+  const [fileSearch, setFileSearch] = useState<{ cwd: string; query: string; result: FsFindResult } | null>(null);
+  const files = fileSearch && fileSearch.cwd === props.cwd && fileSearch.query === trigger?.query ? fileSearch.result : undefined;
+  const findingFiles = trigger?.kind === "mention" && !!props.cwd && !files;
   const [sending, setSending] = useState(false);
   const [dragging, setDragging] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const caretRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const suggestionsRef = useRef<HTMLDivElement>(null);
 
   const setDraft = (text: string) => actions.updateDraft(props.draftKey, (current) => ({ ...current, text }));
   const appendAttachments = (images: Omit<DraftAttachment, "id">[]) => {
@@ -130,14 +142,21 @@ export function Composer(props: ComposerProps) {
 
   useEffect(() => {
     if (trigger?.kind !== "mention" || !props.cwd) return;
-    const cwd = props.cwd;
+    const { cwd } = props;
+    const { query } = trigger;
+    let current = true;
     const handle = setTimeout(() => {
       client()
-        .request("fs.find", { cwd, query: trigger.query, limit: 12 })
-        .then((result) => setFiles(result.paths))
-        .catch(() => setFiles([]));
+        .request("fs.find", { cwd, query, limit: 12 })
+        .catch(() => ({ paths: [], directories: [] }))
+        .then((result) => {
+          if (current) setFileSearch({ cwd, query, result });
+        });
     }, 80);
-    return () => clearTimeout(handle);
+    return () => {
+      current = false;
+      clearTimeout(handle);
+    };
   }, [trigger?.kind, trigger?.query, props.cwd]);
 
   const suggestions = useMemo(() => {
@@ -164,16 +183,30 @@ export function Composer(props: ComposerProps) {
       const commands = props.readOnly ? status : [...native, ...props.commands.map(c=>({...c,name:codex && c.inputHint==="Native Codex skill"?"skill:"+c.name:c.name})), ...status];
       return [...new Map(commands.map(c=>[c.name,c])).values()]
         .filter(command=>command.name.toLowerCase().includes(query))
-        .map(command=>({key:command.name,label:`/${command.name}`,detail:command.description??("inputHint" in command?command.inputHint??"":"")}));
+        .map(command=>({key:command.name,label:`/${command.name}`,detail:command.description??("inputHint" in command?command.inputHint??"":""),isDirectory:false}));
     }
-    return files.map((path) => ({ key: path, label: basename(path), detail: path }));
+    const directories = new Set(files?.directories);
+    return (files?.paths ?? []).map((path) => ({ key: path, label: basename(path), detail: path, isDirectory: directories.has(path) }));
   }, [trigger, props.commands, props.conversation, props.nativeThreadId, props.agent, props.readOnly, files, codex, t]);
 
+  useEffect(() => {
+    suggestionsRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [highlight, suggestions]);
+
   const updateTrigger = (text: string, caret: number) => {
-    const next = findTrigger(text, caret);
+    caretRef.current = caret;
+    const next = findTrigger(text, caret, trigger);
     setTrigger(next);
     if (next?.kind === "command" && trigger?.kind !== "command" && !props.commands.length) props.onDiscoverCommands?.();
     if (next?.kind !== trigger?.kind || next?.query !== trigger?.query) setHighlight(0);
+  };
+
+  const focusComposer = (caret: number) => {
+    caretRef.current = caret;
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+      textareaRef.current?.setSelectionRange(caret, caret);
+    });
   };
 
   const accept = (index: number) => {
@@ -182,21 +215,25 @@ export function Composer(props: ComposerProps) {
     if(codex && trigger.kind==="command" && choice.key==="model"){
       setModelSearch("");setModelMenu(true);setTrigger(null);setDraft(draft.slice(trigger.end));return;
     }
-    const insert = trigger.kind === "command" ? `/${choice.key} ` : `@${choice.key} `;
+    const insert = trigger.kind === "command" ? `/${choice.key} ` : `@${choice.key}${choice.isDirectory ? "/" : " "}`;
     const next = draft.slice(0, trigger.start) + insert + draft.slice(trigger.end);
-    actions.updateDraft(props.draftKey, (current) => ({
-      ...current,
-      text: next,
-      mentioned: trigger.kind === "mention" && !current.mentioned.includes(choice.key)
-        ? [...current.mentioned, choice.key]
-        : current.mentioned,
-    }));
-    setTrigger(null);
     const caret = trigger.start + insert.length;
-    requestAnimationFrame(() => {
-      textareaRef.current?.focus();
-      textareaRef.current?.setSelectionRange(caret, caret);
-    });
+    if (choice.isDirectory) {
+      const directory = `${choice.key}/`;
+      setDraft(next);
+      setTrigger({ kind: "mention", start: trigger.start, end: caret, query: directory, directory });
+      setHighlight(0);
+    } else {
+      actions.updateDraft(props.draftKey, (current) => ({
+        ...current,
+        text: next,
+        mentioned: trigger.kind === "mention" && !current.mentioned.includes(choice.key)
+          ? [...current.mentioned, choice.key]
+          : current.mentioned,
+      }));
+      setTrigger(null);
+    }
+    focusComposer(caret);
   };
 
   const openTrigger = (next: string, caret: number) => {
@@ -205,10 +242,7 @@ export function Composer(props: ComposerProps) {
     setTrigger(found);
     if (found?.kind === "command" && !props.commands.length) props.onDiscoverCommands?.();
     setHighlight(0);
-    requestAnimationFrame(() => {
-      textareaRef.current?.focus();
-      textareaRef.current?.setSelectionRange(caret, caret);
-    });
+    focusComposer(caret);
   };
 
   const startMention = () => {
@@ -509,10 +543,11 @@ export function Composer(props: ComposerProps) {
             <div className="px-3 pt-2 pb-1 text-xs font-medium text-muted-foreground">
               {trigger.kind === "command" ? t("composer.commands") : t("composer.files")}
             </div>
-            <div className="max-h-64 overflow-y-auto p-1" role="listbox">
+            <OverlayScrollArea ref={suggestionsRef} key={trigger.query} className="max-h-64 p-1" role="listbox" aria-busy={findingFiles}
+              onScrollbarPointerDown={(event) => event.preventDefault()}>
               {suggestions.length === 0 ? (
                 <div className="px-2 py-1.5 text-sm text-muted-foreground">
-                  {trigger.kind === "command" ? t("composer.noCommands") : t("composer.noFiles")}
+                  {t(findingFiles ? "common.loading" : trigger.kind === "command" ? "composer.noCommands" : "composer.noFiles")}
                 </div>
               ) : (
                 suggestions.map((suggestion, index) => (
@@ -522,17 +557,19 @@ export function Composer(props: ComposerProps) {
                     aria-selected={index === highlight}
                     key={suggestion.key}
                     onMouseDown={(event) => event.preventDefault()}
-                    onMouseEnter={() => setHighlight(index)}
+                    onMouseMove={() => setHighlight(index)}
                     onClick={() => accept(index)}
                     className={cn("flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm", index === highlight && "bg-accent")}
                   >
-                    {trigger.kind === "command" ? null : <FileIcon className="size-3.5 shrink-0 text-muted-foreground" />}
-                    <span className={cn("shrink-0 font-medium", trigger.kind === "command" && "font-mono text-[13px]")}>{suggestion.label}</span>
+                    {trigger.kind === "command" ? null : suggestion.isDirectory
+                      ? <FolderIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                      : <FileIcon className="size-3.5 shrink-0 text-muted-foreground" />}
+                    <span className={cn("min-w-0 truncate font-medium", trigger.kind === "command" && "font-mono text-[13px]")}>{suggestion.label}{suggestion.isDirectory ? "/" : ""}</span>
                     <span className="min-w-0 truncate text-xs text-muted-foreground">{suggestion.detail}</span>
                   </button>
                 ))
               )}
-            </div>
+            </OverlayScrollArea>
           </div>
         ) : null}
         {attachments.length > 0 ? (
@@ -567,7 +604,8 @@ export function Composer(props: ComposerProps) {
             updateTrigger(event.target.value, event.target.selectionStart);
           }}
           onSelect={(event) => {
-            updateTrigger(event.currentTarget.value, event.currentTarget.selectionStart);
+            const { value, selectionStart } = event.currentTarget;
+            if (selectionStart !== caretRef.current) updateTrigger(value, selectionStart);
           }}
           onBlur={() => {
             setTimeout(() => setTrigger(null), 120);
@@ -609,6 +647,7 @@ export function Composer(props: ComposerProps) {
             }
             if (event.key === "Enter" && !event.shiftKey) {
               event.preventDefault();
+              if (findingFiles || trigger?.directory) return;
               void submit();
             }
           }}

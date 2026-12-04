@@ -4,4 +4,8 @@ export type FsFindResult = {
 /**
  * Paths relative to `cwd`, with forward slashes.
  */
-paths: Array<string>, };
+paths: Array<string>,
+/**
+ * Subset of `paths` that can be opened as directories.
+ */
+directories: Array<string>, };
