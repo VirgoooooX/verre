@@ -1399,6 +1399,8 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
     .await;
     assert_eq!(lan_pairing.status, 200);
     let lan_session = lan_pairing.body["session"].as_str().unwrap();
+    resumed.socket.close(None).await.unwrap();
+    resumed.wait_closed().await;
     stop.send(()).unwrap();
     serving.await.unwrap().unwrap();
 

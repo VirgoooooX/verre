@@ -104,7 +104,7 @@ try {
   const { session } = await request(localOrigin, "/api/auth/local", { body: { token: state.localToken } });
 
   const { lanOrigin, pairedSession } = await withClient(session, async (call) => {
-    await call("settings.update", { patch: { idleReleaseMinutes: 17 } });
+    await call("settings.update", { patch: { idleReleaseMinutes: 17, remoteResume: true } });
     const { lanUrl: lanOrigin } = await call("remote.set", { enabled: true, lan: true });
     const { code } = await call("remote.createPairing");
     const { session: pairedSession } = await request(lanOrigin, "/api/auth/pair", {
@@ -127,6 +127,7 @@ try {
   await withClient(session, async (call) => {
     const settings = await call("settings.get");
     assert.equal(settings.idleReleaseMinutes, 17);
+    assert.equal(settings.remoteResume, true);
     await waitFor("LAN to resume at the original address", async () =>
       (await call("remote.status")).lanUrl === lanOrigin);
   });
