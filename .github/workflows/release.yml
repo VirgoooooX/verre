@@ -1,11 +1,22 @@
 name: Release
+run-name: Release ${{ inputs.tag }}${{ inputs.publish && ' (publish)' || ' (prepare)' }}
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing tag to build and release
+        description: Fork version matching the upstream release
         required: true
+      revision:
+        description: Candidate commit SHA. Omit to prepare a draft for an existing tag.
+        type: string
+      publish:
+        description: Promote the tested candidate to main and publish it
+        type: boolean
+        default: false
+      highlights:
+        description: User-visible changes for the release notes
+        type: string
 
 env:
   RELEASE_TAG: ${{ inputs.tag }}
@@ -13,15 +24,64 @@ env:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ inputs.tag }}
+  cancel-in-progress: false
+
 jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      revision: ${{ steps.revision.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Resolve and verify the release commit
+        id: revision
+        shell: bash
+        env:
+          CANDIDATE: ${{ inputs.revision }}
+          PUBLISH: ${{ inputs.publish }}
+          HIGHLIGHTS: ${{ inputs.highlights }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          if [[ -n "$CANDIDATE" ]]; then
+            [[ "$CANDIDATE" =~ ^[0-9a-f]{40}$ ]]
+            revision=$(git rev-parse --verify "$CANDIDATE^{commit}")
+            git merge-base --is-ancestor origin/main "$revision"
+            upstream=EveningStudy/verre
+            gh api "repos/$upstream/releases/tags/$RELEASE_TAG" \
+              --jq 'if .draft or .prerelease then error("Expected a stable upstream release") else .tag_name end' |
+              grep -Fx "$RELEASE_TAG"
+            git fetch --no-tags "https://github.com/$upstream.git" "refs/tags/$RELEASE_TAG"
+            git merge-base --is-ancestor 'FETCH_HEAD^{commit}' "$revision"
+          else
+            revision=$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")
+          fi
+          if [[ "$PUBLISH" == true ]]; then
+            [[ "$GITHUB_REF" == refs/heads/main && -n "$CANDIDATE" && "$HIGHLIGHTS" =~ [^[:space:]] ]]
+            latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+            [[ "$RELEASE_TAG" != "$latest" ]]
+            [[ "$(printf '%s\n' "$latest" "$RELEASE_TAG" | sort -V | tail -n 1)" == "$RELEASE_TAG" ]]
+          fi
+          if git show-ref --quiet --verify "refs/tags/$RELEASE_TAG"; then
+            [[ "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" == "$revision" ]]
+          fi
+          echo "sha=$revision" >> "$GITHUB_OUTPUT"
+
   verify:
+    needs: prepare
     uses: ./.github/workflows/ci.yml
     permissions:
       contents: read
     with:
-      revision: ${{ inputs.tag }}
+      revision: ${{ needs.prepare.outputs.revision }}
 
   build:
+    needs: prepare
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     outputs:
@@ -43,7 +103,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
-          ref: ${{ env.RELEASE_TAG }}
+          ref: ${{ needs.prepare.outputs.revision }}
 
       - name: Verify release version matches tag
         shell: bash
@@ -120,7 +180,12 @@ jobs:
           WINDOWS_CODESIGN_PFX: ${{ secrets.WINDOWS_CODESIGN_PFX }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           VERRE_UPDATER_PUBKEY: ${{ secrets.VERRE_UPDATER_PUBKEY }}
+          PUBLISH: ${{ inputs.publish }}
         run: |
+          if [[ "$PUBLISH" == true && ( -z "$TAURI_SIGNING_PRIVATE_KEY" || -z "$VERRE_UPDATER_PUBKEY" ) ]]; then
+            printf 'Public releases require signed desktop updates.\n' >&2
+            exit 1
+          fi
           {
             echo "apple=$(if [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then echo true; else echo false; fi)"
             echo "windows=$(if [ -n "$WINDOWS_CODESIGN_PFX" ]; then echo true; else echo false; fi)"
@@ -384,6 +449,66 @@ jobs:
           cp "$VERRE_CLI" "dist-release/verre-x-cli-$ASSET_TARGET$ext"
           ls -la dist-release
 
+      - name: Verify signed Windows in-app upgrade and LAN pairing
+        if: runner.os == 'Windows' && steps.signing.outputs.updater == 'true'
+        shell: pwsh
+        timeout-minutes: 18
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/apps/desktop/src-tauri/target/desktop
+          VERRE_UPDATER_PUBKEY: ${{ secrets.VERRE_UPDATER_PUBKEY }}
+          VERRE_TEST_LAN_ADDRESS: 127.0.0.2
+        run: |
+          $version = $env:RELEASE_TAG.TrimStart('v')
+          $installer = (Resolve-Path "dist-release/Verre-X-$version-windows-x64-setup.exe").Path
+          $installDir = Join-Path $env:RUNNER_TEMP 'verre-app-update-smoke'
+          $app = Join-Path $installDir 'verre-desktop.exe'
+          $uninstaller = Join-Path $installDir 'uninstall.exe'
+          $registration = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Verre Handoff'
+          $env:VERRE_HOME = Join-Path $env:RUNNER_TEMP 'verre-app-update-state'
+          $config = 'apps/desktop/src-tauri/tauri.conf.json'
+          $updater = 'apps/desktop/src-tauri/src/updater.rs'
+          $baselineFiles = 'Cargo.toml', 'Cargo.lock', $config, $updater
+          if ((Test-Path $installDir) -or (Test-Path $registration) -or (Test-Path $env:VERRE_HOME)) {
+            throw 'The Windows application update smoke test requires a fresh installation and state'
+          }
+          $original = @{}
+          foreach ($file in $baselineFiles) {
+            $original[$file] = [System.IO.File]::ReadAllBytes((Resolve-Path $file).Path)
+          }
+          try {
+            $releaseConfig = Get-Content $config -Raw | ConvertFrom-Json -AsHashtable
+            $releaseConfig.version = '0.0.0'
+            $releaseConfig.plugins.updater.dangerousInsecureTransportProtocol = $true
+            $releaseConfig | ConvertTo-Json -Depth 30 | Set-Content $config -Encoding utf8
+            (Get-Content Cargo.toml -Raw) -replace '(?m)^version = "[0-9.]+".*$', 'version = "0.0.0"' |
+              Set-Content Cargo.toml -Encoding utf8
+            (Get-Content $updater -Raw).Replace(
+              'https://github.com/VirgoooooX/verre/releases/latest/download/latest.json',
+              'http://127.0.0.1:47681/latest.json'
+            ) | Set-Content $updater -Encoding utf8
+            cargo build --release -p verre-desktop
+            if ($LASTEXITCODE -ne 0) { throw 'Could not build the update baseline' }
+            $install = Start-Process $installer -ArgumentList '/S', '/NS', "/D=$installDir" -WindowStyle Hidden -Wait -PassThru
+            if ($install.ExitCode -ne 0 -or !(Test-Path $app)) { throw 'Could not prepare the Windows install location' }
+            Copy-Item (Join-Path $env:CARGO_TARGET_DIR 'release/verre-desktop.exe') $app -Force
+            Set-ItemProperty -LiteralPath $registration -Name DisplayVersion -Value '0.0.0'
+            node .github/scripts/smoke-windows-update.mjs $app $installer $version
+            if ($LASTEXITCODE -ne 0) { throw 'The signed Windows in-app upgrade failed' }
+            if ((Get-ItemPropertyValue $registration -Name DisplayVersion) -ne $version) {
+              throw 'The signed update did not preserve the Windows installation identity'
+            }
+          } finally {
+            foreach ($file in $baselineFiles) {
+              [System.IO.File]::WriteAllBytes((Resolve-Path $file).Path, $original[$file])
+            }
+            Get-Process 'verre-desktop' -ErrorAction SilentlyContinue |
+              Where-Object { $_.Path -eq $app } | Stop-Process -Force
+            if (Test-Path $uninstaller) {
+              $uninstall = Start-Process $uninstaller -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
+              if ($uninstall.ExitCode -ne 0) { throw 'Could not uninstall the Windows update test app' }
+            }
+          }
+
       - name: Upload platform release artifacts
         uses: actions/upload-artifact@v6
         with:
@@ -393,13 +518,14 @@ jobs:
           overwrite: true
 
   android:
+    needs: prepare
     name: Android APK
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v5
         with:
-          ref: ${{ env.RELEASE_TAG }}
+          ref: ${{ needs.prepare.outputs.revision }}
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -452,13 +578,14 @@ jobs:
           overwrite: true
 
   linux-arm64-cli:
+    needs: prepare
     name: linux-arm64-cli
     runs-on: ubuntu-24.04-arm
     steps:
       - name: Checkout
         uses: actions/checkout@v5
         with:
-          ref: ${{ env.RELEASE_TAG }}
+          ref: ${{ needs.prepare.outputs.revision }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -512,11 +639,11 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  draft:
-    needs: [verify, build, android, linux-arm64-cli]
+  release:
+    needs: [prepare, verify, build, android, linux-arm64-cli]
     runs-on: ubuntu-latest
     concurrency:
-      group: draft-release-${{ inputs.tag }}
+      group: verre-release-publication
       cancel-in-progress: false
     permissions:
       contents: write
@@ -533,6 +660,8 @@ jobs:
         env:
           GH_REPO: ${{ github.repository }}
           UPDATER_EXPECTED: ${{ needs.build.outputs.updater }}
+          HIGHLIGHTS: ${{ inputs.highlights }}
+          PUBLISH: ${{ inputs.publish }}
         run: |
           test -s "dist-release/Verre-X-${RELEASE_TAG#v}-android.apk"
           sigs=$(find dist-release -maxdepth 1 -name '*.sig' -type f -size +0c | wc -l)
@@ -557,6 +686,9 @@ jobs:
           const repo = process.env.GH_REPO;
           const files = fs.readdirSync(dir);
           const urlOf = (name) => `https://github.com/${repo}/releases/download/${tag}/${encodeURIComponent(name)}`;
+          if (process.env.PUBLISH === "true" && process.env.UPDATER_EXPECTED !== "true") {
+            throw new Error("Public releases must include the signed update feed");
+          }
           if (process.env.UPDATER_EXPECTED === "true") {
             const pick = (re) => {
               const match = files.find((name) => re.test(name));
@@ -592,7 +724,7 @@ jobs:
           const body = [
             "## What's changed",
             "",
-            "<!-- List the user-visible changes here before publishing. Verre X shows this section in Settings > About when the update is offered. -->",
+            process.env.HIGHLIGHTS.trim() || "<!-- Add user-visible changes before publishing. -->",
             "",
             "## Downloads",
             "",
@@ -619,7 +751,45 @@ jobs:
           fs.writeFileSync("release-body.md", body);
           EOF
 
+      - name: Keep rehearsal assets
+        if: inputs.revision != '' && !inputs.publish
+        uses: actions/upload-artifact@v6
+        with:
+          name: verified-release
+          path: |
+            dist-release/
+            release-body.md
+          if-no-files-found: error
+
+      - name: Check out the verified candidate
+        if: inputs.publish
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare.outputs.revision }}
+          fetch-depth: 0
+          path: verified-source
+
+      - name: Promote the verified candidate
+        if: inputs.publish
+        working-directory: verified-source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          [[ "$RELEASE_TAG" != "$latest" ]]
+          [[ "$(printf '%s\n' "$latest" "$RELEASE_TAG" | sort -V | tail -n 1)" == "$RELEASE_TAG" ]]
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor FETCH_HEAD HEAD
+          if git show-ref --quiet --verify "refs/tags/$RELEASE_TAG"; then
+            [[ "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" == "$(git rev-parse HEAD)" ]]
+            git push --atomic origin HEAD:refs/heads/main "refs/tags/$RELEASE_TAG"
+          else
+            git push --atomic origin HEAD:refs/heads/main "HEAD:refs/tags/$RELEASE_TAG"
+          fi
+
       - name: Attach artifacts to draft release
+        if: inputs.publish || inputs.revision == ''
         uses: softprops/action-gh-release@v2
         with:
           draft: true
@@ -628,3 +798,15 @@ jobs:
           body_path: release-body.md
           fail_on_unmatched_files: true
           files: dist-release/*
+
+      - name: Publish and verify the update feed
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release edit "$RELEASE_TAG" --draft=false --latest
+          curl --fail --silent --show-error --location --retry 5 --retry-all-errors \
+            "https://github.com/$GH_REPO/releases/latest/download/latest.json" -o published-feed.json
+          cmp dist-release/latest.json published-feed.json

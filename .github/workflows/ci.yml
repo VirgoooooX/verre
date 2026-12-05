@@ -69,6 +69,11 @@ jobs:
       - name: Test Android pairing storage and restore
         run: node --experimental-transform-types --test apps/web/scripts/androidPairing.test.mjs
 
+      - name: Test Handoff and large-file diffs
+        run: |
+          pnpm --dir apps/web test:handoff
+          node --test apps/web/scripts/lineDiff.test.mjs
+
       - name: Build web
         run: pnpm --dir apps/web build
 
