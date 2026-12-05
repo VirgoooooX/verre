@@ -1,6 +1,6 @@
 # Verre X fork guide
 
-Verre X extends [EveningStudy/verre](https://github.com/EveningStudy/verre) with cross-agent conversations and integrations for locally installed agents. The last merged upstream commit is [`97231cd`](https://github.com/EveningStudy/verre/commit/97231cd9167b66e7ee5d2fba5233ec3487300cc0), recorded by merge `d3484c7`.
+Verre X extends [EveningStudy/verre](https://github.com/EveningStudy/verre) with cross-agent conversations and integrations for locally installed agents. The last merged upstream commit is [`b51b5ef`](https://github.com/EveningStudy/verre/commit/b51b5efa0478e0c46722997bc9f0c76cc573c192) (`v0.6.0`), recorded by merge `b461165`.
 
 Adopt upstream implementations when they cover the fork's needs. LAN access, resuming remote access at launch, Antigravity quota via `agy usage --json`, the resizable desktop sidebar, and stale-search guards already use upstream implementations.
 
