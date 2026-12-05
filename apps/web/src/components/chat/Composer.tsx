@@ -18,7 +18,7 @@ import { HarnessModelPicker } from "~/ext/model-picker/HarnessModelPicker";
 import { ComposerUsage } from "~/ext/model-picker/ComposerUsage";
 import { rateLimitSource } from "./RateLimits";
 
-type Trigger = { kind: "mention" | "command"; query: string; start: number; end: number; directory?: string };
+type Trigger = { kind: "mention" | "command"; query: string; start: number; end: number; directory?: string; cancelEnd?: number };
 
 function findTrigger(text: string, caret: number, active?: Trigger | null): Trigger | null {
   const before = text.slice(0, caret);
@@ -196,6 +196,22 @@ export function Composer(props: ComposerProps) {
   const updateTrigger = (text: string, caret: number) => {
     caretRef.current = caret;
     const next = findTrigger(text, caret, trigger);
+    if (next?.kind === "mention") {
+      const completed = mentioned.some((path) => {
+        const end = next.start + path.length + 1;
+        return next.end <= end && text.startsWith(`@${path}`, next.start) && !/\S/.test(text.charAt(end));
+      });
+      if (completed) {
+        setTrigger(null);
+        return;
+      }
+      if (trigger?.kind === "mention" && trigger.start === next.start) {
+        next.cancelEnd = Math.max(next.end, (trigger.cancelEnd ?? trigger.end) + text.length - draft.length);
+      } else if (text === draft) {
+        const suffix = /^[^\s@]*/.exec(text.slice(next.end))?.[0] ?? "";
+        next.cancelEnd = next.end + suffix.length;
+      }
+    }
     setTrigger(next);
     if (next?.kind === "command" && trigger?.kind !== "command" && !props.commands.length) props.onDiscoverCommands?.();
     if (next?.kind !== trigger?.kind || next?.query !== trigger?.query) setHighlight(0);
@@ -643,6 +659,11 @@ export function Composer(props: ComposerProps) {
             if (event.key === "Escape" && trigger) {
               event.preventDefault();
               setTrigger(null);
+              if (trigger.kind === "mention") {
+                const { start, end, cancelEnd } = trigger;
+                setDraft(draft.slice(0, start) + draft.slice(cancelEnd ?? end));
+                focusComposer(start);
+              }
               return;
             }
             if (event.key === "Enter" && !event.shiftKey) {
