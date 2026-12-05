@@ -86,7 +86,7 @@ Téléchargez les installeurs de bureau ou le binaire `verre` CLI depuis [Releas
 
 - **Windows :** installeur NSIS (`*-setup.exe`) et CLI portable `verre`.
 - **macOS :** `.dmg` / `.app` Apple Silicon et Intel, plus CLI `verre`.
-- **Linux :** `.deb` et `.AppImage` (x86_64), plus CLI `verre`.
+- **Linux :** `.deb` et `.AppImage` (x86_64), plus une CLI `verre` statique pour x86_64 et ARM64 qui fonctionne aussi sur Alpine et les autres systèmes musl.
 
 Les exécutables sont signés pour la mise à jour intégrée de Verre X, sans certificat commercial de signature OS pour l’instant :
 

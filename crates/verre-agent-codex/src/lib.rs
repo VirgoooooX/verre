@@ -26,7 +26,7 @@ use verre_agent_api::{
 use verre_proto::{
     rpc::{AuthenticateResult, ErrorCode},
     AgentAuth, AgentCapabilities, AgentInfo, AgentKind, AuthMethod, AuthState,
-    HistoryEditCapabilities, ItemKind, RateLimit,
+    HistoryEditCapabilities, ItemKind, MentionTarget, RateLimit,
 };
 
 pub use binary::resolve_binary;
@@ -137,6 +137,7 @@ impl Agent for CodexAgent {
                 history_edit: self.history_edit_capabilities(),
                 side_question: false,
                 manual_compaction: true,
+                mention_targets: true,
             },
             error: (!installed).then(|| "Codex executable not found".into()),
             rate_limits: Vec::new(),
@@ -232,6 +233,15 @@ impl Agent for CodexAgent {
         })
     }
 
+    async fn mentions(&self, cwd: &Path) -> Result<Vec<MentionTarget>> {
+        let result = self
+            .app()
+            .await?
+            .call("skills/list", json!({ "cwds": [cwd] }))
+            .await?;
+        Ok(mapping::skill_mentions(&result))
+    }
+
     async fn list(&self, cursor: Option<String>) -> Result<SessionPage> {
         let mut params = json!({
             "limit": 50,
@@ -278,7 +288,7 @@ impl Agent for CodexAgent {
     }
 
     async fn start(&self, req: StartRequest, sink: EventSink) -> Result<Arc<dyn Session>> {
-        let content = req.content;
+        let content = mapping::without_file_hints(req.content);
         let goal = session::parse_new_goal(&content)?;
         let app = self.app().await?;
         let catalog = catalog::Catalog::load(&app, Some(&req.cwd)).await?;

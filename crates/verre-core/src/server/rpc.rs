@@ -23,6 +23,8 @@ use crate::{
 #[derive(Default)]
 pub(super) struct Connection {
     pub(super) hello: bool,
+    /// Set on the socket's own connection, so `app.presence` knows which client it describes.
+    pub(super) presence: Option<u64>,
     subscriptions: HashMap<String, Subscription>,
 }
 
@@ -206,6 +208,13 @@ async fn call(
             }
             output(core.agent_options_with_defaults(params).await?)
         }
+        "agents.mentions" => {
+            let mut params: AgentMentionsParams = parse(params)?;
+            if client.remote() {
+                params.cwd = checked_cwd(state, &params.cwd)?;
+            }
+            output(core.agent_mentions(params).await?)
+        }
         "projects.list" => output(ProjectsResult {
             projects: core.projects()?,
         }),
@@ -246,6 +255,10 @@ async fn call(
             } else {
                 output(core.thread(&params.thread_id).await?.find(&params.query))
             }
+        }
+        "threads.turns" => {
+            let params: ThreadIdParams = parse(params)?;
+            output(core.thread(&params.thread_id).await?.turns())
         }
         "threads.start" => {
             let mut params: ThreadStartParams = parse(params)?;
@@ -508,6 +521,29 @@ async fn call(
             let params: Prefs = parse(params)?;
             core.prefs_set(client.device_key(), params.prefs)?;
             empty()
+        }
+        "app.presence" => {
+            let params: PresenceParams = parse(params)?;
+            if let Some(id) = connection.presence {
+                core.set_presence(id, params.visible);
+            }
+            empty()
+        }
+        "push.status" => output(core.push_status(client.device_key(), client.can_push())?),
+        "push.subscribe" => {
+            if !client.can_push() {
+                return Err(AgentError::new(
+                    ErrorCode::Unauthorized,
+                    "Push notifications need a paired device on an HTTPS connection",
+                ));
+            }
+            output(core.push_subscribe(client.device_key(), parse(params)?)?)
+        }
+        "push.unsubscribe" => {
+            if !client.can_push() {
+                return output(PushStatus::default());
+            }
+            output(core.push_unsubscribe(client.device_key())?)
         }
         "settings.update" => {
             client.desktop()?;

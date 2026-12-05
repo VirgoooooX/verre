@@ -6,10 +6,11 @@ The desktop host runs the agents and manages pairing.
 1. On the host, open **Settings → Remote access** and start a connection.
 2. In the Android app, paste the pairing link or enter the host address and then
    enter the one-time code on Verre X's pairing page.
-3. Leave **Remember this device** enabled on direct private LAN HTTP to reconnect
+3. Leave **Remember this browser** enabled on direct private LAN HTTP to reconnect
    after restarting the app. The app encrypts the paired session for the selected
-   host using Android Keystore. This option requires the corresponding host web
-   build. On HTTPS, use **Remember this browser**.
+   origin using Android Keystore. This option requires the corresponding host web
+   build. A remembered WebView session moves into native storage after the host
+   accepts it. On HTTPS the WebView keeps the remembered session.
 
 Swipe right from the left edge of the mobile interface to open the conversation
 drawer. Android Back dismisses the keyboard or the open overlay first, then

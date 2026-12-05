@@ -3,7 +3,7 @@ use std::{
     future::Future,
     path::Path,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex as StdMutex, RwLock,
     },
     time::Duration,
@@ -48,6 +48,10 @@ pub struct Core {
     detection: RwLock<Detection>,
     detection_refresh: Mutex<()>,
     pub(crate) history_requested: Notify,
+    /// Bumped when the user asks for fresh history; watchers then also ask the agents themselves.
+    pub(crate) history_epoch: AtomicU64,
+    pub(crate) presence: crate::presence::Presence,
+    pub(crate) push: crate::push::PushState,
     pub(crate) project_refresh_requested: AtomicBool,
     shutting_down: AtomicBool,
     updater: RwLock<Arc<dyn UpdateDriver>>,
@@ -105,6 +109,9 @@ impl Core {
             }),
             detection_refresh: Mutex::new(()),
             history_requested: Notify::new(),
+            history_epoch: AtomicU64::new(0),
+            presence: crate::presence::Presence::default(),
+            push: crate::push::PushState::default(),
             project_refresh_requested: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
             updater: RwLock::new(Arc::new(GithubReleasesUpdater)),
@@ -314,6 +321,7 @@ impl Core {
     }
 
     pub(crate) fn request_history_refresh(&self) {
+        self.history_epoch.fetch_add(1, Ordering::AcqRel);
         self.history_requested.notify_waiters();
     }
 
@@ -798,6 +806,28 @@ impl Core {
         Some(normalized)
     }
 
+    pub(crate) async fn agent_mentions(
+        &self,
+        params: AgentMentionsParams,
+    ) -> Result<AgentMentionsResult> {
+        self.check_agent_enabled(&params.agent_id)?;
+        if !self
+            .agent_info(&params.agent_id)
+            .await?
+            .capabilities
+            .mention_targets
+        {
+            return Ok(AgentMentionsResult::default());
+        }
+        let registry = self.registry();
+        let agent = registry.get(&params.agent_id)?;
+        let cwd = files::directory(Path::new(&params.cwd))?;
+        let targets = self
+            .user_agent_call_on(&registry, agent.id(), || agent.mentions(&cwd))
+            .await?;
+        Ok(AgentMentionsResult { targets })
+    }
+
     pub(crate) async fn agent_options(
         &self,
         params: AgentOptionsParams,
@@ -1138,6 +1168,7 @@ impl Core {
         self.publish(ServerEvent::ThreadsUpserted {
             threads: vec![overlaid],
         });
+        self.push_thread_changed(&thread);
     }
 
     pub(crate) fn update_thread(&self, params: ThreadUpdateParams) -> Result<ThreadSummary> {

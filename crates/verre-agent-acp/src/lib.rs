@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use tokio::sync::{Mutex as AsyncMutex, OnceCell};
 use verre_agent_api::{
     async_trait, process::Process, Agent, AgentError, AgentOptions, EventSink, Result, Session,
-    SessionPage, StartRequest, Transcript, WireLog,
+    SessionPage, SessionWatch, StartRequest, Transcript, WireLog,
 };
 use verre_proto::{
     rpc::{AuthenticateResult, ErrorCode},
@@ -606,6 +606,7 @@ impl Agent for AcpAgent {
                     history_edit: self.history_edit_capabilities(),
                     side_question: false,
                     manual_compaction: false,
+                    mention_targets: false,
                 };
                 info.auth.methods.clone_from(&runtime.methods);
                 if self.id != "devin"
@@ -1008,6 +1009,28 @@ impl Agent for AcpAgent {
                     tokio::time::timeout(Duration::from_secs(2), runtime.discard_prepared(session))
                         .await;
             }
+        }
+    }
+
+    fn runtime_running(&self) -> bool {
+        self.connection
+            .lock()
+            .unwrap()
+            .upgrade()
+            .is_some_and(|connection| connection.alive())
+    }
+
+    fn session_watch(&self) -> Option<SessionWatch> {
+        match self.id.as_str() {
+            "kiro" => Some(SessionWatch {
+                paths: vec![kiro_history::sessions_root(&self.spec)?],
+                relevant: |name| name == "session.json",
+            }),
+            "devin" => Some(SessionWatch {
+                paths: vec![devin_history::store_path(&self.spec)?.parent()?.to_owned()],
+                relevant: |name| name.starts_with("sessions.db"),
+            }),
+            _ => None,
         }
     }
 }

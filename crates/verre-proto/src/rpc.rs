@@ -257,6 +257,21 @@ pub struct AgentOptionsResult {
     pub needs_session: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AgentMentionsParams {
+    pub agent_id: String,
+    pub cwd: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AgentMentionsResult {
+    pub targets: Vec<MentionTarget>,
+}
+
 // --- projects ----------------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -415,6 +430,29 @@ pub struct ThreadFindMatch {
 pub struct ThreadFindResult {
     /// Oldest first.
     pub matches: Vec<ThreadFindMatch>,
+}
+
+/// One user turn of a thread, for navigating long conversations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ThreadTurn {
+    /// The user message that starts the turn.
+    pub item_id: String,
+    #[ts(type = "number")]
+    pub ordinal: u64,
+    /// The start of the user's text.
+    pub prompt: String,
+    /// The start of the turn's last agent message.
+    pub reply: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ThreadTurnsResult {
+    /// Oldest first, including history the client has not loaded yet.
+    pub turns: Vec<ThreadTurn>,
 }
 
 /// Create a native session and send the first message. `content` goes to the agent unchanged.
@@ -816,6 +854,50 @@ pub struct NotifyParams {
 #[ts(export)]
 pub struct BadgeParams {
     pub count: u32,
+}
+
+/// Whether this connection's page is on screen.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PresenceParams {
+    pub visible: bool,
+}
+
+/// Web Push for the calling device. Available to paired devices on an HTTPS connection; the desktop
+/// window uses native notifications instead.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PushStatus {
+    pub available: bool,
+    /// The host's application server key (uncompressed P-256 point, base64url) for
+    /// `PushManager.subscribe`.
+    pub public_key: Option<String>,
+    pub subscribed: bool,
+}
+
+/// A browser push subscription. Only the push services of major browsers are accepted.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PushSubscribeParams {
+    pub endpoint: String,
+    pub p256dh: String,
+    pub auth: String,
+    pub labels: PushLabels,
+}
+
+/// Notification text in the device's language; the host has no translations of its own.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export)]
+pub struct PushLabels {
+    pub finished: String,
+    pub needs_input: String,
+    pub failed: String,
+    /// Sent once after subscribing, to confirm delivery.
+    pub enabled: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]

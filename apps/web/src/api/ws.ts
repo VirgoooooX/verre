@@ -1,6 +1,6 @@
 import type { AuthSession } from "./bindings/AuthSession";
 import type { HelloParams } from "./bindings/HelloParams";
-import { clearSession, getSession, setSession } from "./session";
+import { clearSession, getSession, migrateAndroidSession, restoreAndroidSession, setSession } from "./session";
 import type { AppInfo, ServerEvent } from "./types";
 import {
   type AuthApi,
@@ -241,23 +241,35 @@ async function optionalJson<T>(response: Response): Promise<T | null> {
 
 async function keepSession(response: Response, rememberRemote = false) {
   const body = await optionalJson<Partial<AuthSession>>(response);
-  if (body && typeof body.session === "string") setSession(body.session, rememberRemote && body.remoteClient === true);
+  if (body && typeof body.session === "string") {
+    const remote = body.remoteClient === true;
+    await setSession(body.session, rememberRemote && remote, remote);
+  }
   return body;
+}
+
+function checkSession(session: string | null) {
+  return authRequest("/api/auth/session", {
+    headers: session ? { authorization: `Bearer ${session}` } : {},
+  }, async (response) => {
+    if (response.status === 401) {
+      await clearSession(session);
+      return null;
+    }
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const result = await response.json() as { authenticated: boolean; remoteClient: boolean };
+    if (session && result.authenticated && result.remoteClient) await migrateAndroidSession(session);
+    return result;
+  });
 }
 
 export const httpAuth: AuthApi = {
   async session() {
-    const session = getSession();
-    return authRequest("/api/auth/session", {
-      headers: session ? { authorization: `Bearer ${session}` } : {},
-    }, async (response) => {
-      if (response.status === 401) {
-        clearSession(session);
-        return null;
-      }
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      return response.json();
-    });
+    const session = getSession() ?? await restoreAndroidSession();
+    const result = await checkSession(session);
+    if (result || !session) return result;
+    const fallback = getSession() ?? await restoreAndroidSession();
+    return fallback && fallback !== session ? checkSession(fallback) : null;
   },
   local(token) {
     return postAuth("/api/auth/local", { token }, async (response) => {

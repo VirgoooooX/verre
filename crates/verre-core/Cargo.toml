@@ -41,8 +41,10 @@ base64 = "0.22"
 futures-util = "0.3"
 reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls"] }
 memchr = "2.8.3"
+ring = "0.17"
 
 [dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 tokio-tungstenite = "0.29"
 
 [[test]]
@@ -55,3 +57,7 @@ winreg = { version = "0.55", optional = true }
 
 [target."cfg(unix)".dependencies]
 libc = "0.2"
+
+# A static musl binary cannot load the system OpenSSL, so it carries its own.
+[target.'cfg(all(target_os = "linux", target_env = "musl"))'.dependencies]
+openssl = { version = "0.10", features = ["vendored"] }

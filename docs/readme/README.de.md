@@ -86,7 +86,7 @@ Desktop-Installer oder das fensterlose `verre`-CLI gibt es unter [Releases](http
 
 - **Windows:** NSIS-Installer (`*-setup.exe`) und portables `verre`-CLI.
 - **macOS:** `.dmg` / `.app` für Apple Silicon & Intel sowie `verre`-CLI.
-- **Linux:** `.deb` und `.AppImage` (x86_64) sowie `verre`-CLI.
+- **Linux:** `.deb` und `.AppImage` (x86_64) sowie eine statische `verre`-CLI für x86_64 und ARM64, die auch auf Alpine und anderen musl-Systemen läuft.
 
 Die Builds sind für den integrierten Updater signiert, tragen aber noch keine kommerziellen OS-Code-Signing-Zertifikate:
 

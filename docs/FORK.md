@@ -28,6 +28,8 @@ Keep fork-specific behavior in the nearest `ext/` directory. Put code that both 
 - **Desktop drawer and geometry.** [The drawer hook](../apps/web/src/ext/ui/useDrawerExpansion.ts) coordinates layout changes with [native resizing](../apps/desktop/src-tauri/src/ext/preview_window.rs) for the desktop right drawer. [Window-size persistence](../apps/desktop/src-tauri/src/ext/window_size.rs) uses the normal window width when the drawer temporarily expands it. Review the hooks in `Shell.tsx`, `RightDrawer.tsx`, `desktopChrome.ts` and Tauri's `lib.rs` together. The shell also restores the tray badge when the window is shown.
 - **RPC and settings.** Fork RPC handlers live in [the core extension dispatcher](../crates/verre-core/src/ext/rpc.rs), with web shapes in [protocol.ts](../apps/web/src/api/protocol.ts). Shared wire types live in [verre-proto](../crates/verre-proto/), with generated TypeScript bindings. Review [SettingsView](../apps/web/src/components/settings/SettingsView.tsx) and the store when merging changes to model defaults, project permissions or agent updates. Preserve the host-only gate on `agents.update`.
 
+- **Android LAN pairing.** The wrapper provides an origin-scoped Android Keystore bridge and the [host web client](../apps/web/src/ext/android/pairingStorage.ts) calls it before authentication. Preserve both sides when adopting upstream browser storage changes. A valid remembered WebView session can move into the native store after the host accepts it. Pre-scope records that lack the LAN marker require a new pairing because the old state cannot distinguish LAN from HTTPS. Preserve the host's transport checks. Include the Android storage regression and the same-address host restart in sync verification.
+
 The [native-runtime rule](../AGENTS.md#product-rules-never-break-these) forbids downloading agent binaries. Whether that rule permits user-requested upgrades of existing installs via npm or the agent's own updater remains open.
 
 ## Upstream sync checklist
@@ -42,6 +44,7 @@ The [native-runtime rule](../AGENTS.md#product-rules-never-break-these) forbids 
    pnpm --dir apps/web typecheck
    pnpm --dir apps/web test:handoff
    node --test apps/web/scripts/lineDiff.test.mjs
+   node --experimental-transform-types --test apps/web/scripts/androidPairing.test.mjs
    pnpm --dir apps/web build
    cargo fmt --all -- --check
    cargo clippy --workspace --all-targets -- -D warnings

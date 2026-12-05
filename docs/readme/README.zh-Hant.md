@@ -86,7 +86,7 @@ Verre X 直接透過各家官方協定啟動代理，完整保留你既有的設
 
 - **Windows：** NSIS 安裝檔（`*-setup.exe`）與可攜式 `verre` CLI。
 - **macOS：** Apple Silicon 與 Intel 版 `.dmg` / `.app` 及 `verre` CLI。
-- **Linux：** `.deb` 與 `.AppImage`（x86_64）及 `verre` CLI。
+- **Linux：** `.deb` 與 `.AppImage`（x86_64），以及靜態連結的 `verre` CLI（x86_64 與 ARM64，Alpine 等 musl 系統也能直接執行）。
 
 發行版已內建自動更新簽章，尚未購置商業作業系統程式碼簽章憑證：
 

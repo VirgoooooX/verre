@@ -8,7 +8,8 @@ use tokio::sync::mpsc;
 use verre_proto::{
     rpc::{AuthenticateResult, ErrorCode, RewindFilesResult, RpcError},
     AgentInfo, ConfigCategory, ConfigOption, ContentBlock, HistoryEditCapabilities, ItemKind,
-    RequestResolution, SlashCommand, ThreadSource, ThreadStatus, ThreadUsage, ToolStatus,
+    MentionTarget, RequestResolution, SlashCommand, ThreadSource, ThreadStatus, ThreadUsage,
+    ToolStatus,
 };
 
 pub use async_trait::async_trait;
@@ -357,6 +358,12 @@ pub struct StartRequest {
     pub options: BTreeMap<String, String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct SessionWatch {
+    pub paths: Vec<PathBuf>,
+    pub relevant: fn(&str) -> bool,
+}
+
 #[async_trait]
 pub trait Agent: Send + Sync + 'static {
     fn id(&self) -> &str;
@@ -373,6 +380,15 @@ pub trait Agent: Send + Sync + 'static {
         Ok(false)
     }
     async fn maintain(&self) {}
+    /// Whether the agent's own process is running, so a protocol call needs no launch.
+    fn runtime_running(&self) -> bool {
+        false
+    }
+    /// Folders where the agent records its sessions, and which file names there mean a session
+    /// changed. Watching them tells Verre when listing is worth a protocol call.
+    fn session_watch(&self) -> Option<SessionWatch> {
+        None
+    }
     fn options_need_session(&self) -> bool {
         false
     }
@@ -390,6 +406,10 @@ pub trait Agent: Send + Sync + 'static {
         selected: &BTreeMap<String, String>,
     ) -> Result<AgentOptions> {
         self.options(cwd, selected).await
+    }
+    /// Entries of the agent's own catalogue that the composer's `@` menu offers for `cwd`.
+    async fn mentions(&self, _cwd: &Path) -> Result<Vec<MentionTarget>> {
+        Ok(Vec::new())
     }
     async fn list(&self, cursor: Option<String>) -> Result<SessionPage>;
     async fn list_without_runtime(&self) -> Result<Option<SessionPage>> {

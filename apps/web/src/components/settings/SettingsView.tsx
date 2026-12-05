@@ -7,17 +7,19 @@ import {
   ExternalLinkIcon,
   GlobeIcon,
   InfoIcon,
+  KeyboardIcon,
   KeyRoundIcon,
   MessageSquareIcon,
   MonitorIcon,
   MoonIcon,
   PaletteIcon,
   RefreshCwIcon,
+  RotateCcwIcon,
   SlidersHorizontalIcon,
   SmartphoneIcon,
   SunIcon,
 } from "lucide-react";
-import { Fragment, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { Fragment, type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import { client } from "~/api/client";
 import type {
   AgentInfo,
@@ -30,11 +32,25 @@ import type {
   Pairing,
   Settings,
 } from "~/api/types";
+import type { PushStatus } from "~/api/bindings/PushStatus";
 import type { RemoteSetParams } from "~/api/bindings/RemoteSetParams";
 import type { TailscaleStatus } from "~/api/bindings/TailscaleStatus";
-import { htmlLangTag, LOCALE_LABELS, LOCALES, useT } from "~/i18n";
+import { htmlLangTag, LOCALE_LABELS, LOCALES, useLang, useT } from "~/i18n";
 import { getLaunchAtLogin, setLaunchAtLogin, useDesktopChrome } from "~/lib/desktopChrome";
 import { relativeTime, shortVersion } from "~/lib/format";
+import { disablePush, enablePush, pushBlocker } from "~/lib/push";
+import {
+  COMMANDS,
+  type CommandId,
+  bindingProblem,
+  defaultBinding,
+  formatShortcut,
+  isBareShortcut,
+  SEND_KEYS,
+  type SendKey,
+  shortcutFromEvent,
+  useBinding,
+} from "~/lib/keyboard";
 import {
   hasPopup,
   hasSound,
@@ -42,7 +58,7 @@ import {
   resolvedNotificationSettings,
   unlockNotificationAudio,
 } from "~/lib/notifications";
-import { cn, copyText } from "~/lib/utils";
+import { cn, copyText, isMac } from "~/lib/utils";
 import {
   type ChatWidth,
   type FontScale,
@@ -64,8 +80,11 @@ import {
   setFontScale,
   setFontStyle,
   setHideDisabledAgentHistory,
+  setKeybinding,
   setLanguage,
   setPaperGrain,
+  resetKeybindings,
+  setSendKey,
   setSidebarActivityDays,
   setSidebarOrder,
   setTheme,
@@ -97,8 +116,9 @@ import {
   MenuRadioGroup,
   MenuRadioItem,
   MenuTrigger,
+  Tip,
 } from "../ui/overlay";
-import { Badge, Input, Label, Spinner, Switch, Textarea } from "../ui/primitives";
+import { Badge, Input, Kbd, Label, Spinner, Switch, Textarea } from "../ui/primitives";
 import { Segmented } from "../ui/segmented";
 
 const SECTIONS: { id: SettingsSection; icon: typeof BotIcon }[] = [
@@ -106,6 +126,7 @@ const SECTIONS: { id: SettingsSection; icon: typeof BotIcon }[] = [
   { id: "threads", icon: MessageSquareIcon },
   { id: "appearance", icon: PaletteIcon },
   { id: "notifications", icon: BellIcon },
+  { id: "keyboard", icon: KeyboardIcon },
   { id: "agents", icon: BotIcon },
   { id: "remote", icon: GlobeIcon },
   { id: "about", icon: InfoIcon },
@@ -149,6 +170,7 @@ export function SettingsView({ section }: { section: SettingsSection }) {
             {section === "threads" ? <ThreadsSection /> : null}
             {section === "appearance" ? <AppearanceSection /> : null}
             {section === "notifications" ? <NotificationsSection /> : null}
+            {section === "keyboard" ? <KeyboardSection /> : null}
             {section === "agents" ? <AgentsSection /> : null}
             {section === "remote" ? <RemoteSection /> : null}
             {section === "about" ? <AboutSection /> : null}
@@ -1444,6 +1466,198 @@ function AppearanceSection() {
   );
 }
 
+function KeyboardSection() {
+  const t = useT();
+  const sendKey = usePrefs((s) => s.sendKey);
+  const changed = usePrefs((s) => Object.keys(s.keybindings).length > 0);
+  const desktop = useDesktopChrome().chrome !== "web";
+  const mod = isMac ? "⌘" : "Ctrl";
+  const sendLabel = (key: SendKey) => t(`settings.sendKey.${key}`, { mod });
+  return (
+    <section>
+      <SectionTitle
+        title={t("settings.keyboard")}
+        action={
+          changed ? (
+            <Button size="sm" variant="outline" onClick={resetKeybindings}>
+              <RotateCcwIcon />
+              {t("settings.shortcutsResetAll")}
+            </Button>
+          ) : undefined
+        }
+      />
+      <Group>
+        <Row label={t("settings.sendKey")} hint={t("settings.sendKeyHint")}>
+          <Menu>
+            <MenuTrigger render={<Button size="sm" variant="outline" className="max-w-64 min-w-40 justify-between" />}>
+              <span className="truncate">{sendLabel(sendKey)}</span>
+              <ChevronDownIcon className="size-3.5 shrink-0 opacity-70" />
+            </MenuTrigger>
+            <MenuPopup align="end" className="w-72">
+              <MenuRadioGroup value={sendKey} onValueChange={(next) => setSendKey(next as SendKey)}>
+                {SEND_KEYS.map((key) => (
+                  <MenuRadioItem key={key} value={key}>
+                    {sendLabel(key)}
+                  </MenuRadioItem>
+                ))}
+              </MenuRadioGroup>
+            </MenuPopup>
+          </Menu>
+        </Row>
+      </Group>
+      <SubTitle>{t("settings.shortcuts")}</SubTitle>
+      <p className="-mt-1 mb-2 text-xs text-muted-foreground">{t("settings.shortcutsHint")}</p>
+      <Group>
+        {COMMANDS.map((command) => (
+          <ShortcutRow key={command.id} id={command.id} label={t(command.label)} />
+        ))}
+      </Group>
+      <SubTitle>{t("settings.shortcutsFixed")}</SubTitle>
+      <Group>
+        <Row label={t("keys.answer")}>
+          <Kbd>1–9</Kbd>
+        </Row>
+        <Row label={t("keys.jumpActive")}>
+          <Kbd>{isMac ? "⌥1–9" : "Alt+1–9"}</Kbd>
+        </Row>
+        {desktop ? (
+          <Row label={t("keys.zoom")}>
+            <Kbd>{isMac ? "⌘=  ⌘−  ⌘0" : "Ctrl+=  Ctrl+−  Ctrl+0"}</Kbd>
+          </Row>
+        ) : null}
+      </Group>
+    </section>
+  );
+}
+
+function ShortcutRow({ id, label }: { id: CommandId; label: string }) {
+  const t = useT();
+  const current = useBinding(id);
+  const [recording, setRecording] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const apply = useCallback(
+    (shortcut: string) => {
+      const found = bindingProblem(id, shortcut);
+      if (found) {
+        setProblem(
+          found.kind === "modifier"
+            ? t("settings.shortcutNeedsModifier", { mod: isMac ? "⌘" : "Ctrl" })
+            : t("settings.shortcutConflict", { command: t(found.by) }),
+        );
+        return false;
+      }
+      setKeybinding(id, shortcut === defaultBinding(id) ? null : shortcut);
+      setProblem(null);
+      return true;
+    },
+    [id, t],
+  );
+  useEffect(() => {
+    if (!recording) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const plain = !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+      if (plain && event.key === "Escape" && id !== "stop") {
+        setRecording(false);
+        return;
+      }
+      if (plain && (event.key === "Backspace" || event.key === "Delete")) {
+        setKeybinding(id, "");
+        setRecording(false);
+        setProblem(null);
+        return;
+      }
+      const shortcut = shortcutFromEvent(event);
+      if (!shortcut) return;
+      if (apply(shortcut)) setRecording(false);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [recording, id, apply]);
+  const isDefault = current === defaultBinding(id);
+  const hint = problem ?? (id === "stop" && isBareShortcut(current) ? t("keys.stopHint") : undefined);
+  return (
+    <Row label={label} hint={hint ? <span className={problem ? "text-destructive-foreground" : undefined}>{hint}</span> : undefined}>
+      <div className="flex items-center gap-1">
+        {!isDefault ? (
+          <Tip label={t("settings.shortcutReset")}>
+            <Button
+              size="icon-xs"
+              variant="ghost-muted"
+              aria-label={t("settings.shortcutReset")}
+              onClick={() => apply(defaultBinding(id))}
+            >
+              <RotateCcwIcon />
+            </Button>
+          </Tip>
+        ) : null}
+        <Button
+          size="sm"
+          variant="outline"
+          aria-pressed={recording}
+          aria-label={`${label}: ${current ? formatShortcut(current) : t("settings.shortcutOff")}`}
+          className={cn("min-w-28 justify-center tabular-nums", recording && "border-primary text-primary", !current && "text-muted-foreground")}
+          onClick={() => {
+            setProblem(null);
+            setRecording((value) => !value);
+          }}
+          onBlur={() => setRecording(false)}
+        >
+          {recording ? t("settings.shortcutRecord") : current ? formatShortcut(current) : t("settings.shortcutOff")}
+        </Button>
+      </div>
+    </Row>
+  );
+}
+
+const PUSH_BLOCKER_HINTS = {
+  "needs-https": "settings.pushNeedsHttps",
+  "install-first": "settings.pushInstallFirst",
+  unsupported: "settings.pushUnsupported",
+  blocked: "settings.pushBlocked",
+} as const;
+
+/** The one notification choice a paired device makes for itself: push to this browser. */
+function DevicePush() {
+  const t = useT();
+  const lang = useLang();
+  const [status, setStatus] = useState<PushStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    client()
+      .request("push.status", {})
+      .then(setStatus)
+      .catch(() => setStatus(null));
+  }, []);
+  const blocker = pushBlocker(status);
+  const subscribed = !!status?.subscribed;
+  const toggle = async (on: boolean) => {
+    if (!status) return;
+    setBusy(true);
+    try {
+      setStatus(on ? await enablePush(status, lang) : await disablePush());
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Group>
+      <Row label={t("settings.pushDevice")} hint={t(blocker && !subscribed ? PUSH_BLOCKER_HINTS[blocker] : "settings.pushHint")}>
+        <Switch
+          checked={subscribed}
+          disabled={busy || !status || (!!blocker && !subscribed)}
+          aria-label={t("settings.pushDevice")}
+          onCheckedChange={(on) => void toggle(on)}
+        />
+      </Row>
+    </Group>
+  );
+}
+
 function NotificationsSection() {
   const t = useT();
   const { settings, update } = useSettings();
@@ -1487,6 +1701,7 @@ function NotificationsSection() {
           </Button>
         }
       />
+      {remoteClient ? <DevicePush /> : null}
       {remoteClient ? <p className="mb-3 text-xs text-muted-foreground">{t("settings.desktopOnly")}</p> : null}
       <Group>
         <Row label={t("settings.notificationsMode")} hint={t("settings.notificationsHint")}>

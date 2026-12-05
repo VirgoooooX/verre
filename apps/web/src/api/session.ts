@@ -1,3 +1,5 @@
+import { androidPairingStorage, hasAndroidPairingStorage, isAndroidLanSession } from "~/ext/android/pairingStorage";
+
 const KEY = "verre:session";
 const REMOTE_KEY = "verre:remote-session";
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
@@ -40,8 +42,36 @@ function readSession(storage: "sessionStorage" | "localStorage", key: string) {
   }
 }
 
-export function setSession(session: string, rememberRemote: boolean) {
+export async function restoreAndroidSession() {
+  if (!hasAndroidPairingStorage()) return null;
+  const saved = await androidPairingStorage("load");
+  if (!saved) throw new Error("Android pairing storage is temporarily unavailable");
+  memory = saved.session ?? null;
+  return memory;
+}
+
+export async function migrateAndroidSession(session: string) {
+  if (!isAndroidLanSession(session) || readSession("localStorage", REMOTE_KEY) !== session) return;
+  if (await androidPairingStorage("save", session)) {
+    if (getSession() === session) memory = session;
+    removeMatchingSession("localStorage", REMOTE_KEY, session);
+  }
+}
+
+export async function setSession(session: string, rememberRemote: boolean, remote: boolean) {
   memory = session;
+  if (remote && isAndroidLanSession(session)) {
+    const stored = await androidPairingStorage(rememberRemote ? "save" : "forget", rememberRemote ? session : undefined);
+    if (stored) {
+      const previous = readSession("localStorage", REMOTE_KEY);
+      if (previous) removeMatchingSession("localStorage", REMOTE_KEY, previous);
+      if (rememberRemote) {
+        const tab = readSession("sessionStorage", KEY);
+        if (tab) removeMatchingSession("sessionStorage", KEY, tab);
+        return;
+      }
+    }
+  }
   if (rememberRemote && remembersRemote()) {
     try {
       localStorage.setItem(REMOTE_KEY, session);
@@ -58,11 +88,12 @@ export function setSession(session: string, rememberRemote: boolean) {
   }
 }
 
-export function clearSession(session: string | null) {
+export async function clearSession(session: string | null) {
   if (!session) return;
   if (memory === session) memory = null;
   removeMatchingSession("sessionStorage", KEY, session);
   if (remembersRemote()) removeMatchingSession("localStorage", REMOTE_KEY, session);
+  await androidPairingStorage("forget", session);
   const draftsKey = pairedDraftStorageKey(session);
   if (draftsKey) {
     try {

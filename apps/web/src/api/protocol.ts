@@ -1,3 +1,5 @@
+import type { AgentMentionsParams } from "./bindings/AgentMentionsParams";
+import type { AgentMentionsResult } from "./bindings/AgentMentionsResult";
 import type { AgentOptionsParams } from "./bindings/AgentOptionsParams";
 import type { AgentOptionsResult } from "./bindings/AgentOptionsResult";
 import type { AgentsResult } from "./bindings/AgentsResult";
@@ -19,6 +21,9 @@ import type { OpenExternalParams } from "./bindings/OpenExternalParams";
 import type { OptionsResult } from "./bindings/OptionsResult";
 import type { Pairing } from "./bindings/Pairing";
 import type { Prefs } from "./bindings/Prefs";
+import type { PresenceParams } from "./bindings/PresenceParams";
+import type { PushStatus } from "./bindings/PushStatus";
+import type { PushSubscribeParams } from "./bindings/PushSubscribeParams";
 import type { Project } from "./bindings/Project";
 import type { ProjectAddParams } from "./bindings/ProjectAddParams";
 import type { ProjectArchiveResult } from "./bindings/ProjectArchiveResult";
@@ -37,6 +42,7 @@ import type { ThreadAcknowledgeFailureParams } from "./bindings/ThreadAcknowledg
 import type { ThreadForkParams } from "./bindings/ThreadForkParams";
 import type { ThreadDetachParams } from "./bindings/ThreadDetachParams";
 import type { ThreadIdParams } from "./bindings/ThreadIdParams";
+import type { ThreadTurnsResult } from "./bindings/ThreadTurnsResult";
 import type { ThreadFindParams } from "./bindings/ThreadFindParams";
 import type { ThreadFindResult } from "./bindings/ThreadFindResult";
 import type { ThreadItemsParams } from "./bindings/ThreadItemsParams";
@@ -112,6 +118,7 @@ export interface Methods {
   "agents.update": [{ agentId: string }, AgentUpdateResult];
   "threads.compact": [{ threadId: string; instructions?: string }, Empty];
   "threads.codexCommand": [{threadId:string;command:"goal"|"feedback";argument:string;confirmed?:boolean}, {goal?:{objective:string;status:string;tokensUsed:number;tokenBudget?:number|null}|null;feedbackId?:string}];
+  "agents.mentions": [AgentMentionsParams, AgentMentionsResult];
   "projects.list": [Empty, ProjectsResult];
   "projects.add": [ProjectAddParams, Project];
   "projects.remove": [ProjectAddParams, Empty];
@@ -149,6 +156,11 @@ export interface Methods {
   "workspace.openExternal": [OpenExternalParams, Empty];
   "app.notify": [NotifyParams, Empty];
   "app.setBadge": [BadgeParams, Empty];
+  "app.presence": [PresenceParams, Empty];
+  "push.status": [Empty, PushStatus];
+  "push.subscribe": [PushSubscribeParams, PushStatus];
+  "push.unsubscribe": [Empty, PushStatus];
+  "threads.turns": [ThreadIdParams, ThreadTurnsResult];
   "app.checkUpdate": [Empty, UpdateCheckResult];
   "app.installUpdate": [UpdateInstallParams, UpdateInstallResult];
   "settings.get": [Empty, Settings];

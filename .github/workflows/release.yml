@@ -243,8 +243,32 @@ jobs:
             xcrun stapler validate "$app"
           fi
 
+      - name: Install musl tools (Linux CLI)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y musl-tools
+          rustup target add x86_64-unknown-linux-musl
+
       - name: Build verre CLI
-        run: cargo build --release -p verre-cli --features claude,codex,acp,antigravity-store
+        shell: bash
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+        run: |
+          features=claude,codex,acp,antigravity-store
+          if [ "$RUNNER_OS" = Linux ]; then
+            # Static, so one binary runs on glibc and musl (Alpine) hosts alike.
+            cargo build --release -p verre-cli --features "$features" --target x86_64-unknown-linux-musl
+            echo "VERRE_CLI=target/x86_64-unknown-linux-musl/release/verre" >> "$GITHUB_ENV"
+          else
+            cargo build --release -p verre-cli --features "$features"
+            ext=""
+            [ "$RUNNER_OS" = Windows ] && ext=".exe"
+            echo "VERRE_CLI=target/release/verre$ext" >> "$GITHUB_ENV"
+          fi
+
+      - name: Test static Linux CLI on Alpine
+        if: runner.os == 'Linux'
+        run: bash .github/scripts/smoke-static-cli.sh "$VERRE_CLI"
 
       - name: Sign Windows CLI (optional)
         if: runner.os == 'Windows' && steps.signing.outputs.windows == 'true'
@@ -356,8 +380,8 @@ jobs:
               exit 1
               ;;
           esac
-          test -s "target/release/verre$ext"
-          cp "target/release/verre$ext" "dist-release/verre-x-cli-$ASSET_TARGET$ext"
+          test -s "$VERRE_CLI"
+          cp "$VERRE_CLI" "dist-release/verre-x-cli-$ASSET_TARGET$ext"
           ls -la dist-release
 
       - name: Upload platform release artifacts
@@ -427,8 +451,69 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+  linux-arm64-cli:
+    name: linux-arm64-cli
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: aarch64-unknown-linux-musl
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+          run_install: false
+
+      - name: Build web UI
+        run: |
+          pnpm --dir apps/web install --frozen-lockfile
+          pnpm --dir apps/web build
+
+      - name: Install musl tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
+      - name: Build static CLI
+        env:
+          CC_aarch64_unknown_linux_musl: musl-gcc
+        run: cargo build --release -p verre-cli --features claude,codex,acp,antigravity-store --target aarch64-unknown-linux-musl
+
+      - name: Test on Alpine
+        run: bash .github/scripts/smoke-static-cli.sh target/aarch64-unknown-linux-musl/release/verre
+
+      - name: Stage release artifact
+        run: |
+          mkdir -p dist-release
+          cp target/aarch64-unknown-linux-musl/release/verre dist-release/verre-x-cli-linux-arm64
+
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: release-linux-arm64-cli
+          path: dist-release/
+          if-no-files-found: error
+          overwrite: true
+
   draft:
-    needs: [verify, build, android]
+    needs: [verify, build, android, linux-arm64-cli]
     runs-on: ubuntu-latest
     concurrency:
       group: draft-release-${{ inputs.tag }}
@@ -453,13 +538,13 @@ jobs:
           sigs=$(find dist-release -maxdepth 1 -name '*.sig' -type f -size +0c | wc -l)
           count=$(find dist-release -maxdepth 1 -name '*' -type f -size +0c | wc -l)
           if [ "$UPDATER_EXPECTED" = "true" ]; then
-            if [ "$sigs" -ne 4 ] || [ "$count" -ne 18 ]; then
-              printf 'Expected 18 release assets with 4 signatures, found count=%s sigs=%s\n' "$count" "$sigs" >&2
+            if [ "$sigs" -ne 4 ] || [ "$count" -ne 19 ]; then
+              printf 'Expected 19 release assets with 4 signatures, found count=%s sigs=%s\n' "$count" "$sigs" >&2
               exit 1
             fi
           else
-            if [ "$sigs" -ne 0 ] || [ "$count" -ne 12 ]; then
-              printf 'Expected 12 release assets without desktop updater signatures, found count=%s sigs=%s\n' "$count" "$sigs" >&2
+            if [ "$sigs" -ne 0 ] || [ "$count" -ne 13 ]; then
+              printf 'Expected 13 release assets without desktop updater signatures, found count=%s sigs=%s\n' "$count" "$sigs" >&2
               exit 1
             fi
           fi
@@ -525,7 +610,7 @@ jobs:
             "",
             `- **Windows CLI:** [verre-x-cli-windows-x64.exe](${urlOf("verre-x-cli-windows-x64.exe")})`,
             `- **macOS CLI (Apple Silicon / Intel):** [verre-x-cli-macos-arm64](${urlOf("verre-x-cli-macos-arm64")}) · [verre-x-cli-macos-x64](${urlOf("verre-x-cli-macos-x64")})`,
-            `- **Linux CLI (x64):** [verre-x-cli-linux-x64](${urlOf("verre-x-cli-linux-x64")})`,
+            `- **Linux CLI, static (x64 / ARM64, also Alpine):** [verre-x-cli-linux-x64](${urlOf("verre-x-cli-linux-x64")}) · [verre-x-cli-linux-arm64](${urlOf("verre-x-cli-linux-arm64")})`,
             `- **macOS portable \`.app\` zips:** [verre-x-portable-macos-arm64.zip](${urlOf("verre-x-portable-macos-arm64.zip")}) · [verre-x-portable-macos-x64.zip](${urlOf("verre-x-portable-macos-x64.zip")})`,
             "",
             "</details>",

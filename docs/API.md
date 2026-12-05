@@ -34,6 +34,7 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `agents.checkUpdates` | `{ force? }` | `Record<string, AgentUpdateInfo>` | Checks for updates to installed agent CLIs. `force: true` refreshes cached version lookups. |
 | `agents.update` | `{ agentId }` | `AgentUpdateResult` | Local host only. Updates a supported installed CLI through its detected installation channel. Returns `busy` when that agent has a thread running or awaiting input. |
 | `agents.authenticate` | `AuthenticateParams` | `AuthenticateResult` | Runs the agent's own sign-in method. A result with a URL or code requires a follow-up step. The local client checks the agent's sign-in status when the window regains focus. |
+| `agents.mentions` | `AgentMentionsParams` | `AgentMentionsResult` | Entries of the agent's own catalogue for the composer's `@` menu, such as Codex skills, when `capabilities.mentionTargets` is true. Each carries the text to insert, written in the agent's own syntax. The list is what the agent offers in that folder, including its user-level entries. Remote clients are limited to known project roots. |
 | `agents.options` | `AgentOptionsParams` | `AgentOptionsResult` | Native options and slash commands for a new thread. `defaults` contains configured Verre overrides, separate from the native option values. A response with `needsSession: true` may contain partial options. An explicit `prepare: true` refreshes the options and may prepare the session that the next start will use. |
 | `projects.list` | `Empty` | `ProjectsResult` | Includes hidden projects. Missing directories sort last. |
 | `projects.add` | `ProjectAddParams` | `Project` | Desktop client only. Adds a folder to Verre's list. |
@@ -47,6 +48,7 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `threads.find` | `ThreadFindParams` | `ThreadFindResult` | Literal, case-insensitive find over the user and agent messages of one thread, including history the client has not loaded yet. Returns the matching item IDs and ordinals, oldest first, with an occurrence count each. |
 | `handoff.find` | `ThreadFindParams` | `{ matches }` | Finds messages across the linked conversation in timeline order. Each match includes its source thread, item ID, ordinal, ordering timestamp and occurrence count. Transferred copies of prior context are excluded. |
 | `handoff.branchContext` | `{ threadId, sourceThreadId, itemId, includeItem }` | `{ context, itemCount, omittedCount }` | Builds bounded context from the linked histories through a selected message. The edit action excludes the selected message and the fork action includes it. |
+| `threads.turns` | `ThreadIdParams` | `ThreadTurnsResult` | Every user turn of one thread, oldest first, including history the client has not loaded yet: the user message ID and ordinal, the start of its text, and the start of the turn's last agent message. Feeds the turn rail and previous/next turn. |
 | `threads.start` | `ThreadStartParams` | `ThreadResult` | Creates the native session, sends the first message, subscribes. |
 | `threads.fork` | `ThreadForkParams` | `ThreadResult` | Forks an idle native session and subscribes to the new one. The new session reports its own effective options. A checkpoint requires native support. |
 | `threads.send` | `ThreadSendParams` | `Empty` | Resumes the native session if needed. During a running turn: steers when the agent supports it, otherwise queues. |
@@ -64,7 +66,7 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `threads.raw` | `ThreadRawParams` | `ThreadRawResult` | Per-thread wire log. The limit preserves launch and handshake entries. |
 | `search.threads` | `SearchParams` | `SearchResult` | Case-insensitive full-text search over titles and user and agent messages. Every space-separated term must match from the start of a word; quoted text matches as an exact phrase. Chinese and Japanese text matches as substrings. Returns one hit per thread, ranked by relevance with title matches and recent threads weighted up and archived threads weighted down, with a matching snippet and, when a message matched, its `itemId`. Automated sessions are left out unless `includeInternal`, and threads of hidden projects unless `includeHidden`. Snippet text is HTML-escaped and matches use `<mark>` tags. |
 | `fs.list` | `FsListParams` | `FsListResult` | Read-only folder picker. Remote clients are limited to known project roots. |
-| `fs.find` | `FsFindParams` | `FsFindResult` | Read-only path search for mentions. A directory prefix scopes the query to its immediate children. The result identifies directories within the returned paths. Remote clients are limited to known project roots. |
+| `fs.find` | `FsFindParams` | `FsFindResult` | Read-only path search for mentions. A directory prefix scopes the query to its immediate children. The result identifies directories within the returned paths. File-name matches rank first. Inside a Git repository hidden entries are listed and `.gitignore` decides what is left out; elsewhere hidden entries are skipped. `.git` is never listed, and a search stops after 100,000 entries that pass those rules. Remote clients are limited to known project roots. |
 | `workspace.gitStatus` | `WorkspacePathParams` | `GitStatusResult` | Read-only Git branch and changed-file summary (`--no-optional-locks`). Remote clients are limited to known project roots. |
 | `workspace.gitDiff` | `GitDiffParams` | `GitDiffResult` | Read-only Git diff for one changed file. Remote clients are limited to known project roots. |
 | `workspace.readFile` | `WorkspaceFileParams` | `WorkspaceFileResult` | Read-only preview of a regular file. UTF-8 source (including SVG) is capped at 256 KiB. Supported raster images are capped at 4 MiB. Remote clients supply a known workspace and relative file path and receive relative paths. On desktop, an empty `cwd` allows an absolute or `~`-expanded path. |
@@ -72,6 +74,10 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `workspace.openExternal` | `OpenExternalParams` | `Empty` | Desktop local client only. Opens a workspace folder, terminal, or file in the user's configured external app. |
 | `app.notify` | `NotifyParams` | `Empty` | Desktop local client only. Requests a native OS desktop notification when enabled in settings. |
 | `app.setBadge` | `BadgeParams` | `Empty` | Desktop local client only. Updates the taskbar overlay or Dock/launcher badge count. |
+| `app.presence` | `PresenceParams` | `Empty` | Reports whether this connection's page is on screen. Clients send it after `app.hello` and on every visibility change. Background history refreshes that would launch an agent wait for a visible client, and while none is on screen, other apps' writes to an agent's store are picked up by the once-a-minute scan instead of right away. Push notifications skip devices that have a visible client. |
+| `push.status` | `Empty` | `PushStatus` | Web Push for the calling device. `available` only for paired devices on an HTTPS connection; includes the host's application server key. |
+| `push.subscribe` | `PushSubscribeParams` | `PushStatus` | Stores this device's browser push subscription and the notification text in its language. Only endpoints of the Apple, Google, Mozilla and Microsoft push services are accepted. A new endpoint receives one confirmation message. |
+| `push.unsubscribe` | `Empty` | `PushStatus` | Removes this device's subscription. Revoking the device removes it too. |
 | `app.checkUpdate` | `Empty` | `UpdateCheckResult` | Checks for newer Verre desktop releases (signed Tauri manifest or GitHub Releases). |
 | `app.installUpdate` | `UpdateInstallParams` | `UpdateInstallResult` | Desktop local client only. Fails with `background_work` if sessions or background work are active unless `force` is `true`. Installs a signed desktop update with `update.progress` events and restarts, or opens the release page. |
 | `settings.get` | `Empty` | `Settings` | |
@@ -100,7 +106,8 @@ Listings and searches use the local index immediately. During a rebuild its init
 ## Content rules
 
 - A `text` block is what the user typed, unchanged, including `@path` mentions and `/commands`.
-- `file` blocks accompany a mention as a hint. Adapters map them to the agent's native mention type when one exists and ignore them otherwise; a message is never rejected because of them.
+- `file` blocks accompany a mention as a hint. Adapters map them to the agent's native file mention when one exists and ignore them otherwise; a message is never rejected because of them.
+- A chosen mention target is inserted into the text, so it reaches the agent as typed and needs no block of its own.
 - `projects.list` returns hidden projects too; clients filter on `hidden`. A hidden project hides the threads whose `cwd` is that folder, not threads in its subfolders, which are other projects.
 
 ## Client rules

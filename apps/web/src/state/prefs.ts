@@ -139,6 +139,20 @@ export interface PrefsData {
   /** Whether rate limits read as percent remaining (default) or percent used. */
   usageDisplay?: UsageDisplay;
   favoriteModels?: {agentId:string;value:string;label:string}[];
+  /** Shortcut overrides by command id; an empty string turns that shortcut off. */
+  keybindings?: Record<string, string>;
+  sendKey?: SendKeyPref;
+}
+
+/** How Enter behaves in the composer. Shift+Enter always starts a new line. */
+export type SendKeyPref = "enter" | "mod-enter-multiline" | "mod-enter";
+const SEND_KEY_PREFS: readonly SendKeyPref[] = ["enter", "mod-enter-multiline", "mod-enter"];
+
+function keybindings(value: unknown): Record<string, string> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].length <= 64),
+  );
 }
 
 const CACHE_KEY = "verre:prefs";
@@ -322,6 +336,8 @@ interface UiPrefs {
   composerShowLimits: boolean;
   composerShowContext: boolean;
   usageDisplay: UsageDisplay;
+  keybindings: Record<string, string>;
+  sendKey: SendKeyPref;
   systemDark: boolean;
 }
 
@@ -362,6 +378,8 @@ function derived(prefs: PrefsData): UiPrefs {
     composerShowLimits: prefs.composerShowLimits !== false,
     composerShowContext: prefs.composerShowContext !== false,
     usageDisplay: prefs.usageDisplay === "used" ? "used" : "remaining",
+    keybindings: keybindings(prefs.keybindings),
+    sendKey: pick(prefs.sendKey, SEND_KEY_PREFS, "enter", null),
     systemDark: media.matches,
   };
 }
@@ -406,6 +424,7 @@ export function applyTheme() {
   }
   writeTokens(root, !preview && saved.isDefault ? null : tokens);
   root.style.backgroundColor = "";
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", tokens.bgHex);
   root.dataset.fontStyle = state.fontStyle;
   root.dataset.fontScale = state.fontScale;
   if (state.codeWrap) root.dataset.codeWrap = "true";
@@ -526,6 +545,25 @@ export function setCodeWrap(codeWrap: boolean) {
   savePrefs({ codeWrap });
   usePrefs.setState({ codeWrap });
   applyTheme();
+}
+
+export function setSendKey(sendKey: SendKeyPref) {
+  savePrefs({ sendKey });
+  usePrefs.setState({ sendKey });
+}
+
+/** `null` goes back to the default shortcut; an empty string turns it off. */
+export function setKeybinding(id: string, shortcut: string | null) {
+  const next = { ...usePrefs.getState().keybindings };
+  if (shortcut === null) delete next[id];
+  else next[id] = shortcut;
+  savePrefs({ keybindings: next });
+  usePrefs.setState({ keybindings: next });
+}
+
+export function resetKeybindings() {
+  savePrefs({ keybindings: {} });
+  usePrefs.setState({ keybindings: {} });
 }
 
 export function setSidebarWidth(width: number) {

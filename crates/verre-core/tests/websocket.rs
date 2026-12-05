@@ -383,6 +383,7 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
     let mut second = Client::connect(addr, &session, &origin).await;
     assert_eq!(first.call("app.hello", hello()).await["protocolVersion"], 1);
     second.call("app.hello", hello()).await;
+    first.call("app.presence", json!({"visible": true})).await;
     assert_eq!(first.call("app.ping", json!({})).await, json!({}));
     let agents = first.call("agents.list", json!({})).await;
     assert_eq!(agents["agents"][0]["id"], "fake");
@@ -399,6 +400,15 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
         .await;
     assert_eq!(options["needsSession"], false);
     assert_eq!(options["options"][0]["currentValue"], "native");
+    let mentions = first
+        .call("agents.mentions", json!({"agentId": "fake", "cwd": cwd}))
+        .await;
+    assert_eq!(mentions["targets"][0]["insert"], "$review");
+    assert_eq!(mentions["targets"][0]["kind"], "skill");
+    assert_eq!(
+        mentions["targets"][0]["description"],
+        cwd.file_name().unwrap().to_string_lossy().as_ref()
+    );
     let remote_headers = [("Host", REMOTE_HOST), ("Origin", REMOTE_ORIGIN)];
     assert_eq!(
         http(addr, "GET", "/api/health", &remote_headers, None)
@@ -521,6 +531,7 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
         ("settings.update", json!({"patch": {}})),
         ("fs.list", json!({"path": path})),
         ("fs.find", json!({"cwd": path, "query": "sentinel"})),
+        ("agents.mentions", json!({"agentId": "fake", "cwd": path})),
         ("workspace.gitStatus", json!({"cwd": path})),
         ("workspace.worktrees", json!({"cwd": path})),
         (
@@ -1370,6 +1381,80 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
         .call("agents.options", json!({"agentId": "fake", "cwd": cwd}))
         .await;
     assert_eq!(fake.option_reads.load(Ordering::Relaxed), 1);
+
+    let lan = resumed
+        .call("remote.set", json!({"enabled": true, "lan": true}))
+        .await;
+    let lan_origin = lan["lanUrl"].as_str().unwrap();
+    let lan_addr: SocketAddr = lan_origin.trim_start_matches("http://").parse().unwrap();
+    let lan_host = lan_addr.to_string();
+    let pairing = resumed.call("remote.createPairing", json!({})).await;
+    let lan_pairing = http(
+        lan_addr,
+        "POST",
+        "/api/auth/pair",
+        &[("Host", &lan_host), ("Origin", lan_origin)],
+        Some(json!({"code": pairing["code"], "deviceName": "Android restart"})),
+    )
+    .await;
+    assert_eq!(lan_pairing.status, 200);
+    let lan_session = lan_pairing.body["session"].as_str().unwrap();
+    stop.send(()).unwrap();
+    serving.await.unwrap().unwrap();
+
+    let lan_core = Server::bind(
+        Core::new(Home::discover().unwrap(), registry()),
+        Some(restarted_addr.port()),
+    )
+    .await
+    .unwrap();
+    let (stop, shutdown) = oneshot::channel();
+    let serving = tokio::spawn(lan_core.serve(async {
+        let _ = shutdown.await;
+    }));
+    let mut local = Client::connect(
+        restarted_addr,
+        &session,
+        &format!("http://{restarted_addr}"),
+    )
+    .await;
+    local.call("app.hello", hello()).await;
+    let restored_origin = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(origin) = local.call("remote.status", json!({})).await["lanUrl"].as_str() {
+                break origin.to_owned();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("LAN access did not resume");
+    let restored_addr: SocketAddr = restored_origin
+        .trim_start_matches("http://")
+        .parse()
+        .unwrap();
+    assert_eq!(restored_addr.ip(), lan_addr.ip());
+    // The fixture uses the same IP for both listeners, so the LAN port is a fallback.
+    let mut phone = Client::connect(restored_addr, lan_session, &restored_origin).await;
+    assert_eq!(phone.call("app.hello", hello()).await["remoteClient"], true);
+    let non_lan = format!("Bearer {retained_session}");
+    assert_eq!(
+        http(
+            restored_addr,
+            "GET",
+            "/api/auth/session",
+            &[
+                ("Host", &restored_addr.to_string()),
+                ("Authorization", &non_lan)
+            ],
+            None,
+        )
+        .await
+        .status,
+        401,
+        "A pairing without a LAN marker must not be accepted over HTTP"
+    );
+    drop(phone);
     stop.send(()).unwrap();
     serving.await.unwrap().unwrap();
 }

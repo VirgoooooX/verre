@@ -300,6 +300,33 @@ export class MockTransport implements Transport {
       content: [{ ...terminal, output: " M apps/web/src/App.tsx\n?? apps/web/src/components/RawLogPanel.tsx", exitCode: 0 }],
     });
 
+    await sleep(600);
+    if (run.cancelled) return finish("cancelled");
+    const diffTerminal = { type: "terminal" as const, command: "git diff --stat", cwd: thread.summary.cwd };
+    const diffCall = this.addItem(thread, {
+      ...this.base(thread, turnId),
+      type: "tool_call",
+      callId: `call-diff-${this.counter}`,
+      kind: "execute",
+      name: "shell",
+      title: "git diff --stat",
+      status: "in_progress",
+      input: { command: ["git", "diff", "--stat"] },
+      output: null,
+      content: [{ ...diffTerminal, output: "", exitCode: null }],
+      locations: [],
+      childThreadIds: [],
+    } satisfies ItemOf<"tool_call">);
+    await sleep(700);
+    if (run.cancelled) return finish("cancelled");
+    this.updateItem(thread, {
+      ...diffCall,
+      status: "completed",
+      content: [{ ...diffTerminal, output: " apps/web/src/App.tsx | 12 ++++++++----\n 1 file changed, 8 insertions(+), 4 deletions(-)", exitCode: 0 }],
+    });
+    await sleep(500);
+    if (run.cancelled) return finish("cancelled");
+
     const message = this.addItem(thread, { ...this.base(thread, turnId), type: "agent_message", text: "", streaming: true });
     await this.stream(
       thread,
@@ -677,7 +704,18 @@ export class MockTransport implements Transport {
       }
       return { ...withSelection(options, params.selected ?? {}), defaults, needsSession: false };
     },
-    "projects.list": () => ({ projects: this.projects }),
+    "agents.mentions": (params) => {
+      const agent = this.agents.find((entry) => entry.id === params.agentId);
+      if (!agent?.capabilities.mentionTargets) return { targets: [] };
+      return {
+        targets: [
+          { kind: "skill", name: "review-agent", description: "Find actionable bugs in code changes", insert: "$review-agent" },
+          { kind: "skill", name: "pdf:pdf", description: "Read, create, render, and verify PDF files", insert: "$pdf:pdf" },
+          { kind: "skill", name: "skill-creator", description: "Create or update a skill", insert: "$skill-creator" },
+          { kind: "skill", name: "openai-docs", description: "Codex and ChatGPT Work Q&A", insert: "$openai-docs" },
+        ],
+      };
+    },    "projects.list": () => ({ projects: this.projects }),
     "projects.add": (params) => {
       this.desktopOnly();
       const existing = this.projects.find((p) => p.path.toLowerCase() === params.path.toLowerCase());
@@ -783,6 +821,17 @@ export class MockTransport implements Transport {
         return count > 0 ? [{ itemId: item.id, ordinal: item.ordinal, count }] : [];
       });
       return { matches };
+    },
+    "threads.turns": (params) => {
+      const turns: { itemId: string; ordinal: number; prompt: string; reply: string | null }[] = [];
+      for (const item of this.thread(params.threadId).items) {
+        if (item.type === "user_message") {
+          turns.push({ itemId: item.id, ordinal: item.ordinal, prompt: textOf(item).slice(0, 160), reply: null });
+        } else if (item.type === "agent_message" && turns.length) {
+          turns[turns.length - 1]!.reply = textOf(item).slice(0, 160);
+        }
+      }
+      return { turns };
     },
     "threads.start": (params) => this.startThread(params),
     "threads.send": (params) => {
@@ -921,6 +970,10 @@ export class MockTransport implements Transport {
     "app.ping": () => ({}),
     "app.notify": () => ({}),
     "app.setBadge": () => ({}),
+    "app.presence": () => ({}),
+    "push.status": () => ({ available: false, publicKey: null, subscribed: false }),
+    "push.subscribe": () => ({ available: false, publicKey: null, subscribed: false }),
+    "push.unsubscribe": () => ({ available: false, publicKey: null, subscribed: false }),
     "app.checkUpdate": () =>
       new URLSearchParams(location.search).has("update")
         ? {

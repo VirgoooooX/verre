@@ -10,7 +10,7 @@ use verre_agent_api::{
     StartRequest, Transcript,
 };
 use verre_proto::{rpc::AuthenticateResult, AgentInfo, ThreadSource};
-use verre_store_antigravity::{NativeListing, Store};
+use verre_store_antigravity::{ListCache, NativeListing, Store};
 
 use crate::{bad_request, internal};
 
@@ -18,6 +18,7 @@ pub(crate) struct Antigravity {
     acp: AcpAgent,
     roots: [PathBuf; 2],
     acp_records: Mutex<Vec<SessionRecord>>,
+    caches: Arc<[Mutex<ListCache>; 2]>,
 }
 
 impl Antigravity {
@@ -29,6 +30,7 @@ impl Antigravity {
             acp: acp.with_antigravity_context([cli.clone(), desktop.clone()]),
             roots: [desktop, cli],
             acp_records: Mutex::default(),
+            caches: Arc::default(),
         }
     }
 
@@ -54,8 +56,11 @@ impl Antigravity {
 
     async fn list_combined(&self, use_acp: bool) -> Result<SessionPage> {
         let roots = self.roots.clone();
+        let caches = self.caches.clone();
         let disk = tokio::task::spawn_blocking(move || {
-            roots.map(|root| Store::open(root).list_with_native_activity())
+            [0, 1].map(|index| {
+                Store::open(&roots[index]).list_cached(&mut caches[index].lock().unwrap())
+            })
         });
         let acp = if use_acp {
             self.acp_list().await
@@ -272,6 +277,10 @@ impl Agent for Antigravity {
 
     async fn maintain(&self) {
         self.acp.maintain().await;
+    }
+
+    fn runtime_running(&self) -> bool {
+        self.acp.runtime_running()
     }
 }
 

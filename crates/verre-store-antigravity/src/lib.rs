@@ -243,13 +243,37 @@ fn read_summaries(path: &Path) -> rusqlite::Result<HashMap<String, Summary>> {
 
 /// Facts that only the conversation file itself has: used when the summary row is missing or
 /// incomplete.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct FileFacts {
     created_at: Option<i64>,
     updated_at: Option<i64>,
     workspace: Option<PathBuf>,
     first_input: Option<String>,
     empty_steps: bool,
+}
+
+/// Size and modification time; a file whose stamp is unchanged needs no second read.
+type Stamp = (u64, Option<SystemTime>);
+
+fn stamp(metadata: &fs::Metadata) -> Stamp {
+    (metadata.len(), metadata.modified().ok())
+}
+
+fn file_stamp(path: &Path) -> Option<Stamp> {
+    fs::metadata(path).ok().map(|metadata| stamp(&metadata))
+}
+
+struct CachedFacts {
+    stamps: (Option<Stamp>, Option<Stamp>),
+    with_activity: bool,
+    facts: FileFacts,
+}
+
+/// What a listing learned from files that rarely change, kept for the next listing of the same
+/// store. Listing every few seconds without it re-reads every `agy` log.
+#[derive(Default)]
+pub struct ListCache {
+    facts: HashMap<String, CachedFacts>,
 }
 
 fn read_file_facts(path: &Path, needs_activity: bool) -> rusqlite::Result<FileFacts> {
@@ -589,6 +613,12 @@ impl Store {
     }
 
     pub fn list_with_native_activity(&self) -> Result<NativeListing> {
+        self.list_cached(&mut ListCache::default())
+    }
+
+    /// Like [`Store::list_with_native_activity`], reusing what `cache` learned from unchanged
+    /// files in an earlier listing of this store.
+    pub fn list_cached(&self, cache: &mut ListCache) -> Result<NativeListing> {
         let summaries =
             read_summaries(&self.root.join("conversation_summaries.db")).map_err(read_error)?;
         let modes = match self.kind {
@@ -598,6 +628,7 @@ impl Store {
         let dir = match fs::read_dir(self.root.join("conversations")) {
             Ok(d) => d,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                cache.facts.clear();
                 return Ok(NativeListing::default());
             }
             Err(e) => return Err(internal(e)),
@@ -605,6 +636,7 @@ impl Store {
         let mut seen = HashSet::new();
         let mut skipped_ids = HashSet::new();
         let mut out = Vec::new();
+        let mut facts_seen = HashMap::new();
         for entry in dir.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             let Some(id) = name.strip_suffix(".db").filter(|id| valid_id(id)) else {
@@ -639,16 +671,33 @@ impl Store {
                 && s.preview.trim().is_empty()
                 && (s.title.trim().is_empty() || s.title == "Untitled conversation");
             let facts = if needs_facts || needs_activity {
-                match read_file_facts(&path, needs_activity) {
-                    Ok(facts) => facts,
-                    Err(_) if candidate_empty_draft => {
-                        // Do not misclassify an unreadable candidate empty preparation as a real
-                        // untitled conversation; leave its previous index state intact until the
-                        // next successful read.
-                        skipped_ids.insert(id.to_owned());
-                        continue;
+                let stamps = (file_stamp(&path), file_stamp(&wal));
+                match cache.facts.remove(id) {
+                    Some(cached)
+                        if cached.stamps == stamps && (cached.with_activity || !needs_activity) =>
+                    {
+                        let facts = cached.facts.clone();
+                        facts_seen.insert(id.to_owned(), cached);
+                        facts
                     }
-                    Err(_) => FileFacts::default(),
+                    _ => match read_file_facts(&path, needs_activity) {
+                        Ok(facts) => {
+                            facts_seen.insert(
+                                id.to_owned(),
+                                CachedFacts {
+                                    stamps,
+                                    with_activity: needs_activity,
+                                    facts: facts.clone(),
+                                },
+                            );
+                            facts
+                        }
+                        Err(_) if candidate_empty_draft => {
+                            skipped_ids.insert(id.to_owned());
+                            continue;
+                        }
+                        Err(_) => FileFacts::default(),
+                    },
                 }
             } else {
                 FileFacts::default()
@@ -709,6 +758,7 @@ impl Store {
             };
             out.push((record.classify("antigravity"), native_activity));
         }
+        cache.facts = facts_seen;
         out.sort_by(|(left, _), (right, _)| {
             right
                 .updated_at

@@ -5,12 +5,13 @@ import { client } from "~/api/client";
 import type { SearchHit, ThreadSummary } from "~/api/types";
 import { ensureLocale, loadedTranslations, useT } from "~/i18n";
 import { relativeTime, samePath } from "~/lib/format";
+import { binding, formatShortcut } from "~/lib/keyboard";
 import { canonicalBadgeThreadId } from "~/lib/notifications";
 import { logicalItemId } from "~/ext/handoff/logicalRows";
-import { cn, isMac } from "~/lib/utils";
+import { cn } from "~/lib/utils";
 import { setTheme, setThemeId, usePrefs } from "~/state/prefs";
 import { BUILT_IN_THEMES, type BuiltInTheme, type CustomTheme, resolveTheme } from "~/styles/themes";
-import { actions, isCatalogStub, isExcludedCodexThread, useHiddenFilter, useStore } from "~/state/store";
+import { actions, hiddenProjectKeys, isCatalogStub, isExcludedCodexThread, useHiddenFilter, useStore } from "~/state/store";
 import { AgentIcon } from "./AgentIcon";
 import { ThemeSwatchDot, themeDisplayName, usePreviewMode } from "./settings/ThemeStudio";
 import { isQuickChatFolder } from "./sidebar/Sidebar";
@@ -95,6 +96,8 @@ export function CommandPalette() {
   const visible = useHiddenFilter();
   const showHidden = useStore((s) => s.filters.showHidden);
   const showInternal = useStore((s) => s.filters.showInternal);
+  /** Another device can hide or show a project while the palette is open; the results follow. */
+  const hiddenKey = useMemo(() => [...hiddenProjectKeys(projects)].sort().join("\n"), [projects]);
   const themeId = usePrefs((s) => s.themeId);
   const customThemes = usePrefs((s) => s.customThemes);
   const previewMode = usePreviewMode();
@@ -148,7 +151,7 @@ export function CommandPalette() {
         });
     }, 120);
     return () => clearTimeout(handle);
-  }, [query, showHidden, showInternal, projectPath]);
+  }, [query, showHidden, showInternal, projectPath, hiddenKey]);
 
   const openThread = (thread: ThreadSummary, itemId?: string) => {
     close();
@@ -193,7 +196,13 @@ export function CommandPalette() {
     if (hits !== null || themeMatches.length > 0) {
       return [
         { label: t("palette.themes"), entries: themeMatches },
-        { label: t("palette.results"), entries: (hits ?? []).map((hit) => threadEntry(hit.thread, <Snippet html={hit.snippet} />, hit.itemId)) },
+        {
+          label: t("palette.results"),
+          entries: (hits ?? []).flatMap((hit) => {
+            const thread = threads[hit.thread.id] ?? hit.thread;
+            return visible(thread) ? [threadEntry(thread, <Snippet html={hit.snippet} />, hit.itemId)] : [];
+          }),
+        },
       ];
     }
     const recent = Object.values(threads)
@@ -207,7 +216,7 @@ export function CommandPalette() {
         key: "new",
         icon: <SquarePenIcon className="size-4 text-muted-foreground" />,
         title: t("sidebar.newThread"),
-        meta: isMac ? "⌘N" : "Ctrl N",
+        meta: formatShortcut(binding("newThread")) || undefined,
         run: () => {
           close();
           actions.navigate({ view: "new", projectPath: selectedProject, agentId: null });
@@ -217,7 +226,7 @@ export function CommandPalette() {
         key: "sidebar",
         icon: <PanelLeftIcon className="size-4 text-muted-foreground" />,
         title: t("sidebar.toggle"),
-        meta: isMac ? "⌘B" : "Ctrl B",
+        meta: formatShortcut(binding("sidebar")) || undefined,
         run: () => {
           actions.toggleSidebar();
           close();

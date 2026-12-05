@@ -26,10 +26,10 @@ Everything Verre writes is under `~/.verre` (`VERRE_HOME` overrides):
 
 - `core.lock`: an operating system lock held for the lifetime of the core. Each data directory has one owner. To run a desktop or CLI build alongside another core, give each a different `VERRE_HOME`.
 - `config.json`: `Settings` from `verre-proto`, including per-agent conversation defaults and project permission overrides.
-- `state.json`: local bootstrap token, session token hashes, paired devices, per-device preferences, thread and project overlays, cached agent options and official rate-limit snapshots.
+- `state.json`: local bootstrap token, session token hashes, paired devices and their push subscriptions, the push key, per-device preferences, thread and project overlays, cached agent options and official rate-limit snapshots.
 - `index.db`: thread index and full-text search. Disposable; rebuilt from the agents' stores.
 - `raw/<sha256(thread-id)>.jsonl`: wire log of each session attached in Verre (4 MiB per-session ring cap preserving the launch/handshake prefix; `spawn` env values and Codex `config/read` replies redacted).
-- `logs/core.log`: Verre's own diagnostic log (256 KiB rolling window).
+- `logs/core.log`: Verre's own diagnostic log. Lines are appended; at 256 KiB the file becomes `core.log.1`, replacing the previous one.
 
 Verre also reads one optional file it never writes: `rate-limits.json`, a rate-limit feed that a separate local tool may keep up to date. Verre watches it and parses at most 512 KiB of it. Missing or malformed files are ignored, and entries for unknown agents are dropped.
 
@@ -61,6 +61,7 @@ The native protocol of the Codex desktop app and IDE extension. One long-lived p
 - Server requests (`item/commandExecution/requestApproval`, `item/fileChange/requestApproval`, `item/permissions/requestApproval`, `item/tool/requestUserInput`, `mcpServer/elicitation/request`) become `InteractionRequest` items.
 - History: local inventory and native `thread/turns/list` and `thread/items/list`. Continue with `thread/resume`.
 - Options: `model/list` (models and their reasoning efforts), the collaboration/approval presets the server reports. Account: `account/read`, `account/login/*`, `account/rateLimits/read`.
+- Mentions: `skills/list` fills the composer's `@` menu. A chosen skill is inserted as `$name` text, which Codex resolves itself; a name shared by several skills is inserted as `[$name](path)`. Mentioned files stay as paths in the text, because Codex's structured `mention` input selects skills, plugins and apps, not files.
 - Everything in `~/.codex/config.toml` keeps working because Codex itself reads it: ChatGPT login, API keys, custom providers and gateways, hooks, MCP servers, skills. Verre has no provider logic.
 - Generate the protocol types for the installed version with `codex app-server generate-json-schema` / `generate-ts` when in doubt; tolerate unknown fields and methods.
 
@@ -104,7 +105,7 @@ The history readers produce `ThreadSummary` rows for the index and items on dema
 |---|---|---|---|
 | Codex | Native state DB, archived and active rollouts, stored history projections, and cached Desktop catalogs. `thread/list` on installations without a readable state DB. | Paged native turns and items, with a read-only projection or rollout fallback, including compressed segments. Catalog-only sessions have titles and no local body. | `thread/resume` for local sessions |
 | Claude Code | scan `~/.claude/projects/**/*.jsonl` | parse the JSONL | `--resume <id>` |
-| Antigravity (CLI/ACP store) | ACP `session/list` | ACP `session/load` | same session |
+| Antigravity (CLI store) | `~/.gemini/antigravity-cli` read like the desktop store, merged with ACP `session/list` when Verre asks the agent. The CLI's own logs tell print, ACP and interactive runs apart; each log is read again only after it changes. | `conversations/<id>.db`, then ACP `session/load` | same session |
 | Antigravity (desktop app store) | `~/.gemini/antigravity/conversation_summaries.db` | `conversations/<id>.db` (`steps` protobuf, decoded best-effort; text from the FTS tables) | read-only unless ACP can load it |
 | DeepSeek Harness | ACP inventory plus read-only V4 logs from the DSH session store. Archive state comes from the local DSH workspace registry and is overridden by explicit Verre choices. | V4 JSONL or Zstandard session logs, with ACP replay where supported. | ACP session/resume |
 | Devin | Read-only local SQLite inventory on Windows where available, otherwise ACP `session/list` | Read the saved main chain from SQLite when available, otherwise ACP `session/load`. | same session via ACP |
@@ -112,7 +113,14 @@ The history readers produce `ThreadSummary` rows for the index and items on dema
 
 Foreign SQLite readers take no write or exclusive locks and create no files. A WAL database is read with `mode=ro`, using a shared read mark for the duration of one short batch in the Antigravity store. An unavailable WAL is retried on a subsequent scan. A database without a WAL can be opened with `immutable=1`. The index stores summaries and searchable text only and can be deleted at any time. A file watcher keeps threads that are being written by other apps fresh. Watching must not keep files locked on Windows.
 
-The core opens `index.db` before serving requests. One worker per agent lists metadata and reads changed transcripts one at a time. The native mark and successfully indexed mark are separate, so interrupted work resumes on the next scan. File notifications trigger debounced scans, with polling for protocol sources and missed file events. Devin's local snapshot supports browsing and indexing while another process holds the native session or before ACP sign-in. Resuming still requires ACP sign-in and the native session lock.
+The core opens `index.db` before serving requests. One worker per agent lists metadata and reads changed transcripts one at a time. The native mark and successfully indexed mark are separate, so interrupted work resumes without listing again. The indexed mark records the transcript's own file when there is one, so a rewritten summary or title updates the sidebar row without re-reading the transcript. A transcript that fails to index is retried when its file changes or the user refreshes. Devin's local snapshot supports browsing and indexing while another process holds the native session or before ACP sign-in. Resuming still requires ACP sign-in and the native session lock.
+
+Asking an agent for its sessions can launch it, and agents write their own logs and caches when they start, so the workers keep protocol calls rare:
+
+- File notifications on an agent's own store trigger debounced scans of that store while a client is on screen; otherwise the changes wait for the slow fallback scan, which also covers missed events (every minute, or every 5 seconds while a watch could not be set up). Notifications on SQLite `-shm` files are ignored.
+- Nothing is asked while no client is on screen, except when the user refreshes or signs in. Agents whose sessions are readable on disk (Claude, Codex, Antigravity, DeepSeek) are read from disk and asked only while their process is already running for something else, at most once a minute. A store whose files turn out not to list its sessions is asked once, and again whenever those files change while a client is on screen.
+- Protocol-only agents (Kiro, Devin, other ACP agents) are asked only while a client reports that it is on screen (`app.presence`): the first time one is, when someone comes back after more than two minutes, when the folder where the agent records sessions changes (Kiro's `~/.kiro/sessions`, Devin's store), while one of its threads is open, and otherwise every ten minutes. Each of these waits at least a minute after the previous call.
+- An agent whose binary is missing is never asked; sessions it left on disk are still read, and a refresh looks for the binary again. A failing agent is retried with a delay that doubles from one minute to thirty, and the same error is logged once.
 
 `ThreadSource` comes from the agent's own records, with one exception: a session Verre created or forked is remembered in `~/.verre/state.json` and keeps `ThreadSource::Verre` after the agent's store reports how it was launched (for example Claude's `sdk-cli` entrypoint). A Verre session is never internal. Internal means the native record says the session was non-interactive or a sub-agent; Verre does not infer it from prompt text, because wrapper conventions belong to the user, not to the product.
 
@@ -136,7 +144,7 @@ A link sets `ThreadSummary.parent` on the child and adds the child to `ToolCall.
 
 Matching prefers exact evidence, then prompts, then matching directories and execution windows. Known timestamps rule out a child that started before the parent call. Ambiguous matches at the strongest tier stay unlinked unless the native store identifies a parent. Native sub-agent sessions appear under their parents when that relationship is available. Inline sidechains remain timeline items.
 
-`verre threads` lists indexed roots, including archived roots. `verre threads --children-of <id>` lists children. `verre threads --search <phrase>` searches titles and messages. `verre links` lists the tier and both thread IDs and titles.
+`verre threads` lists indexed roots, including archived roots. `verre threads --children-of <id>` lists children. `verre threads --search <phrase>` searches titles and messages. Both leave out automated and internal sessions unless `--include-internal` is given. `verre links` lists the tier and both thread IDs and titles.
 
 ## Server and remote access
 

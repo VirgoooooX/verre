@@ -55,7 +55,24 @@ For unattended or headless use:
 verre serve --port 47600 --remote-url https://verre.example.net
 ```
 
+The Linux CLI on the Releases page is statically linked (`verre-cli-linux-x64`, `verre-cli-linux-arm64`), so the same file runs on Debian, Ubuntu, RHEL, Alpine and minimal container images. Install the system CA certificates (`apk add ca-certificates` on Alpine) so the update check can reach GitHub. Voice input is not available in this build.
+
 To keep the desktop app on a fixed loopback port across restarts, set `"port": 47600` in `~/.verre/config.json`. Desktop launches start with remote access turned off; once you click **Start** again with the same URL, already paired devices reconnect.
+
+## On the phone's home screen
+
+Over Tailscale Serve or your own HTTPS proxy, a phone can install Verre as an app that opens full screen without the browser bar: in Safari tap **Share → Add to Home Screen**; in Chrome on Android tap **⋮ → Add to Home screen** (or **Install app**).
+
+- The icon opens the same paired session in Chrome. On iPhone and iPad the home-screen app keeps its own storage, so pair it once more from inside the app.
+- Over the plain-HTTP local network connection, browsers only add a shortcut that opens in the browser.
+
+### Notifications on the phone
+
+Turn on **Settings → Notifications → Notifications on this device** on the phone to hear about threads that finish, need you or fail while Verre is not open there. On iPhone and iPad this works only in the home-screen app (iOS 16.4 or later). Which events count follows the notification settings on the computer.
+
+- Messages travel through the browser's own push service (Apple, Google, Mozilla or Microsoft). Each one is encrypted for that browser, so the service sees only that a message was sent, when, and its size. It contains the thread title and a short status.
+- A device that has Verre on screen receives nothing. Turning the switch off, revoking the device, or blocking notifications in the browser stops them.
+- The local network connection cannot use push, because browsers require HTTPS for it.
 
 ## Disconnecting devices
 
