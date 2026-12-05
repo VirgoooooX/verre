@@ -39,7 +39,7 @@ pub struct AcpAgent {
     name: String,
     spec: SpawnSpec,
     steering: bool,
-    version: OnceCell<Option<String>>,
+    version: Mutex<Option<Option<String>>>,
     runtime: AsyncMutex<Option<Arc<Runtime>>>,
     directories: Mutex<HashMap<String, PathBuf>>,
     connection: Mutex<Weak<Connection>>,
@@ -89,7 +89,7 @@ impl AcpAgent {
             id,
             name: name.into(),
             spec,
-            version: OnceCell::new(),
+            version: Mutex::new(None),
             runtime: AsyncMutex::new(None),
             directories: Mutex::new(HashMap::new()),
             connection: Mutex::new(Weak::new()),
@@ -126,10 +126,23 @@ impl AcpAgent {
         self
     }
 
+    async fn refresh_version(&self, spec: &SpawnSpec) -> Option<String> {
+        let detected = version(spec.clone()).await;
+        *self.version.lock().unwrap() = Some(detected.clone());
+        detected
+    }
+
+    async fn cached_version(&self, spec: &SpawnSpec) -> Option<String> {
+        if let Some(cached) = self.version.lock().unwrap().clone() {
+            return cached;
+        }
+        self.refresh_version(spec).await
+    }
+
     async fn quota_spec(&self) -> Option<(Arc<quota::QuotaReader>, SpawnSpec)> {
         let reader = self.quota.as_ref()?;
         let spec = self.resolved_spec().ok()?;
-        let version = self.version.get_or_init(|| version(spec.clone())).await;
+        let version = self.cached_version(&spec).await;
         Some((
             Arc::clone(reader),
             reader.command_spec(spec, version.as_deref()),
@@ -522,7 +535,7 @@ impl Agent for AcpAgent {
             kind: AgentKind::Acp,
             installed,
             path,
-            version: self.version.get().cloned().flatten(),
+            version: self.version.lock().unwrap().clone().flatten(),
             auth: AgentAuth {
                 state: AuthState::Unknown,
                 methods: Vec::new(),
@@ -552,12 +565,11 @@ impl Agent for AcpAgent {
             .ok()
             .map(|spec| spec.program.to_string_lossy().into_owned());
         let version = match &spec {
-            Ok(spec) => self
-                .version
-                .get_or_init(|| version(spec.clone()))
-                .await
-                .clone(),
-            Err(_) => None,
+            Ok(spec) => self.refresh_version(spec).await,
+            Err(_) => {
+                *self.version.lock().unwrap() = None;
+                None
+            }
         };
         let (auth_state, account) = match &spec {
             Ok(spec) if self.id == "devin" => devin_auth_status(spec).await,
@@ -988,6 +1000,7 @@ impl Agent for AcpAgent {
     }
 
     async fn shutdown(&self) {
+        *self.version.lock().unwrap() = None;
         let mut current = self.runtime.lock().await;
         if let Some(runtime) = current.take() {
             let prepared = runtime.prepared.lock().unwrap().take();
@@ -1230,5 +1243,71 @@ mod tests {
             parse_devin_auth_status("unexpected output"),
             (AuthState::Unknown, None)
         );
+    }
+
+    #[tokio::test]
+    async fn refresh_version_reprobes_binary_and_shutdown_clears_snapshot_cache() {
+        let dir = std::env::temp_dir().join(format!(
+            "verre-acp-version-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = if cfg!(windows) {
+            dir.join("fake-agy.cmd")
+        } else {
+            dir.join("fake-agy.sh")
+        };
+        let write_version = |ver: &str| {
+            let body = if cfg!(windows) {
+                format!("@echo off\r\necho {ver}\r\n")
+            } else {
+                format!("#!/bin/sh\necho {ver}\n")
+            };
+            std::fs::write(&script, body).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mut perms = std::fs::metadata(&script).unwrap().permissions();
+                perms.set_mode(0o755);
+                std::fs::set_permissions(&script, perms).unwrap();
+            }
+        };
+
+        write_version("1.5.24");
+        let spec = SpawnSpec {
+            program: script.clone(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            cwd: None,
+        };
+        let agent = AcpAgent::new("antigravity", "Antigravity", spec.clone());
+        assert_eq!(
+            agent.refresh_version(&spec).await.as_deref(),
+            Some("1.5.24")
+        );
+        assert_eq!(
+            agent.snapshot().and_then(|s| s.version).as_deref(),
+            Some("1.5.24")
+        );
+
+        write_version("1.5.25");
+        assert_eq!(agent.cached_version(&spec).await.as_deref(), Some("1.5.24"));
+
+        agent.shutdown().await;
+        assert_eq!(agent.snapshot().and_then(|s| s.version), None);
+        assert_eq!(
+            agent.refresh_version(&spec).await.as_deref(),
+            Some("1.5.25")
+        );
+        assert_eq!(
+            agent.snapshot().and_then(|s| s.version).as_deref(),
+            Some("1.5.25")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

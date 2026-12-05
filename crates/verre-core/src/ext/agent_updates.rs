@@ -211,7 +211,7 @@ pub(crate) async fn update_agent(core: &Arc<Core>, agent_id: &str) -> Result<Age
 
     let exec = run_update_plan(&plan).await;
     match exec {
-        Ok(()) => {
+        Ok(output_summary) => {
             let refreshed = core.agents(true).await;
             let updated_agent = refreshed
                 .iter()
@@ -221,20 +221,19 @@ pub(crate) async fn update_agent(core: &Arc<Core>, agent_id: &str) -> Result<Age
             let client = http_client()?;
             let update_info = check_single_agent(&client, &updated_agent, true).await;
             let new_version = update_info.current_version.clone();
-            let message = match (&previous_version, &new_version) {
-                (Some(prev), Some(next)) if prev != next => {
-                    format!("Updated {agent_id} from {prev} to {next}")
-                }
-                (_, Some(next)) => format!("{agent_id} is now at {next}"),
-                _ => format!("Updated {agent_id}"),
-            };
+            let (updated, message, requires_manual_update) = summarize_post_update(
+                agent_id,
+                previous_version.as_deref(),
+                &update_info,
+                output_summary.as_deref(),
+            );
             Ok(AgentUpdateResult {
                 agent_id: agent_id.to_owned(),
-                updated: true,
+                updated,
                 previous_version,
                 new_version,
                 message,
-                requires_manual_update: false,
+                requires_manual_update,
                 agents: refreshed,
                 update_info,
             })
@@ -447,7 +446,7 @@ struct UpdateFailure {
     requires_manual_update: bool,
 }
 
-async fn run_update_plan(plan: &UpdatePlan) -> std::result::Result<(), UpdateFailure> {
+async fn run_update_plan(plan: &UpdatePlan) -> std::result::Result<Option<String>, UpdateFailure> {
     let mut command = match plan {
         UpdatePlan::Npm { package, prefix } => {
             let npm = resolve_npm_binary().ok_or_else(|| UpdateFailure {
@@ -501,14 +500,53 @@ async fn run_update_plan(plan: &UpdatePlan) -> std::result::Result<(), UpdateFai
             requires_manual_update: true,
         })?;
 
-    if output.status.success() {
-        return Ok(());
-    }
-
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let combined = format!("{stderr}\n{stdout}");
+    if output.status.success() {
+        return Ok(last_non_empty_line(&combined));
+    }
+
     Err(classify_update_failure(output.status.code(), &combined))
+}
+
+fn last_non_empty_line(output: &str) -> Option<String> {
+    output
+        .lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty())
+        .map(|line| line.chars().take(240).collect())
+}
+
+fn summarize_post_update(
+    agent_id: &str,
+    previous_version: Option<&str>,
+    update_info: &AgentUpdateInfo,
+    output_summary: Option<&str>,
+) -> (bool, String, bool) {
+    let new_version = update_info.current_version.as_deref();
+    if update_info.state == UpdateState::UpdateAvailable && new_version == previous_version {
+        let base = match (new_version, update_info.latest_version.as_deref()) {
+            (Some(cur), Some(latest)) => {
+                format!("{agent_id} remained at {cur} (latest {latest})")
+            }
+            (Some(cur), None) => format!("{agent_id} remained at {cur}"),
+            _ => format!("{agent_id} did not update"),
+        };
+        let message = match output_summary {
+            Some(summary) if !summary.is_empty() => format!("{base}: {summary}"),
+            _ => base,
+        };
+        return (false, message, true);
+    }
+    let message = match (previous_version, new_version) {
+        (Some(prev), Some(next)) if prev != next => {
+            format!("Updated {agent_id} from {prev} to {next}")
+        }
+        (_, Some(next)) => format!("{agent_id} is now at {next}"),
+        _ => format!("Updated {agent_id}"),
+    };
+    (true, message, false)
 }
 
 fn classify_update_failure(exit_code: Option<i32>, output: &str) -> UpdateFailure {
@@ -526,14 +564,7 @@ fn classify_update_failure(exit_code: Option<i32>, output: &str) -> UpdateFailur
         || lower.contains("interactive")
         || lower.contains("tty");
 
-    let summary = output
-        .lines()
-        .map(str::trim)
-        .rfind(|line| !line.is_empty())
-        .unwrap_or("Update failed")
-        .chars()
-        .take(240)
-        .collect::<String>();
+    let summary = last_non_empty_line(output).unwrap_or_else(|| "Update failed".into());
 
     let message = if requires_manual_update {
         format!("Manual update required: {summary}")
@@ -1016,5 +1047,54 @@ mod tests {
         let net = classify_update_failure(Some(1), "npm error network timeout");
         assert!(!net.requires_manual_update);
         assert!(net.message.contains("exit 1"));
+    }
+
+    #[test]
+    fn summarize_post_update_flags_unchanged_version_when_update_still_available() {
+        let base_info = AgentUpdateInfo {
+            agent_id: "antigravity".into(),
+            current_version: Some("1.5.24".into()),
+            latest_version: Some("1.5.25".into()),
+            install_source: InstallSource::SelfManaged,
+            desktop_app: None,
+            state: UpdateState::UpdateAvailable,
+            can_auto_update: true,
+            update_command_label: Some("agy update".into()),
+            error: None,
+            checked_at: 0,
+        };
+
+        let (updated, message, manual) = summarize_post_update(
+            "antigravity",
+            Some("1.5.24"),
+            &base_info,
+            Some("Could not replace binary"),
+        );
+        assert!(!updated);
+        assert!(manual);
+        assert!(message.contains("remained at 1.5.24 (latest 1.5.25)"));
+        assert!(message.contains("Could not replace binary"));
+
+        let upgraded_info = AgentUpdateInfo {
+            current_version: Some("1.5.25".into()),
+            state: UpdateState::UpToDate,
+            can_auto_update: false,
+            ..base_info.clone()
+        };
+        let (updated, message, manual) =
+            summarize_post_update("antigravity", Some("1.5.24"), &upgraded_info, None);
+        assert!(updated);
+        assert!(!manual);
+        assert_eq!(message, "Updated antigravity from 1.5.24 to 1.5.25");
+
+        let already_latest = summarize_post_update(
+            "antigravity",
+            Some("1.5.25"),
+            &upgraded_info,
+            Some("Already up to date"),
+        );
+        assert!(already_latest.0);
+        assert!(!already_latest.2);
+        assert_eq!(already_latest.1, "antigravity is now at 1.5.25");
     }
 }
