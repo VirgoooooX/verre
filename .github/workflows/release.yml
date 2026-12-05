@@ -456,7 +456,6 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/apps/desktop/src-tauri/target/desktop
           VERRE_UPDATER_PUBKEY: ${{ secrets.VERRE_UPDATER_PUBKEY }}
-          VERRE_TEST_LAN_ADDRESS: 127.0.0.2
         run: |
           $version = $env:RELEASE_TAG.TrimStart('v')
           $installer = (Resolve-Path "dist-release/Verre-X-$version-windows-x64-setup.exe").Path
@@ -464,11 +463,11 @@ jobs:
           $app = Join-Path $installDir 'verre-desktop.exe'
           $uninstaller = Join-Path $installDir 'uninstall.exe'
           $registration = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Verre Handoff'
-          $env:VERRE_HOME = Join-Path $env:RUNNER_TEMP 'verre-app-update-state'
+          $stateDir = Join-Path $env:USERPROFILE '.verre'
           $config = 'apps/desktop/src-tauri/tauri.conf.json'
           $updater = 'apps/desktop/src-tauri/src/updater.rs'
           $baselineFiles = 'Cargo.toml', 'Cargo.lock', $config, $updater
-          if ((Test-Path $installDir) -or (Test-Path $registration) -or (Test-Path $env:VERRE_HOME)) {
+          if ((Test-Path $installDir) -or (Test-Path $registration) -or (Test-Path $stateDir) -or $env:VERRE_HOME) {
             throw 'The Windows application update smoke test requires a fresh installation and state'
           }
           $original = @{}
@@ -492,7 +491,7 @@ jobs:
             if ($install.ExitCode -ne 0 -or !(Test-Path $app)) { throw 'Could not prepare the Windows install location' }
             Copy-Item (Join-Path $env:CARGO_TARGET_DIR 'release/verre-desktop.exe') $app -Force
             Set-ItemProperty -LiteralPath $registration -Name DisplayVersion -Value '0.0.0'
-            node .github/scripts/smoke-windows-update.mjs $app $installer $version
+            node .github/scripts/smoke-windows-update.mjs $app $installer $version $stateDir
             if ($LASTEXITCODE -ne 0) { throw 'The signed Windows in-app upgrade failed' }
             if ((Get-ItemPropertyValue $registration -Name DisplayVersion) -ne $version) {
               throw 'The signed update did not preserve the Windows installation identity'

@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-const [executable, installer, version] = process.argv.slice(2);
+const [executable, installer, version, stateDirectory] = process.argv.slice(2);
 const localOrigin = "http://127.0.0.1:47600";
 const feedOrigin = "http://127.0.0.1:47681";
 const baseline = "0.0.0";
@@ -100,7 +100,7 @@ try {
   desktop.unref();
   await waitFor("the installed baseline", async () =>
     (await request(localOrigin, "/api/health")).version === baseline);
-  const state = JSON.parse(await readFile(join(process.env.VERRE_HOME, "state.json"), "utf8"));
+  const state = JSON.parse(await readFile(join(stateDirectory, "state.json"), "utf8"));
   const { session } = await request(localOrigin, "/api/auth/local", { body: { token: state.localToken } });
 
   const { lanOrigin, pairedSession } = await withClient(session, async (call) => {
@@ -117,11 +117,13 @@ try {
     const result = await call("app.installUpdate");
     assert.equal(result.restarting, true);
     assert.equal(result.openedExternal, false);
+    console.log("The baseline accepted the signed update");
     return { lanOrigin, pairedSession };
   });
 
   await waitFor("the updated app to restart", async () =>
     (await request(localOrigin, "/api/health")).version === version);
+  console.log("The updated app restarted");
   await withClient(session, async (call) => {
     const settings = await call("settings.get");
     assert.equal(settings.idleReleaseMinutes, 17);
