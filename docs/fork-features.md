@@ -2,7 +2,10 @@
 
 This document is the current-state inventory of Verre X features, optimizations, and regression invariants that remain active relative to upstream [EveningStudy/verre](https://github.com/EveningStudy/verre) (accumulated from initial fork `0.4.5` through the current `HEAD` on top of upstream `0.6.0` / `b51b5ef`).
 
-- **How to maintain:** Keep this file organized by domain as a **current-state spec**, not a chronological changelog. Update entries in place when behavior changes, and remove entries once upstream adopts the same behavior.
+- **How to maintain:** Keep this file organized by domain as a **current-state spec**, not a chronological changelog.
+  - When adding a new fork feature or improvement, add or update the entry in its matching active section below.
+  - When upstream partially covers a capability, trim the active entry down to only the remaining fork delta and regression invariants.
+  - When upstream fully adopts a capability and we switch to upstream's implementation, remove it from the active sections and record a one-line row in [Adopted by upstream](#adopted-by-upstream) (including the upstream version/commit and any remaining fork-side boundary).
 - **Audience:** Coding agents and maintainers performing upstream syncs or modifying shared surfaces. For ownership rules and the sync checklist, start with [FORK.md](FORK.md). Do not treat [project-log.md](project-log.md) as a current-state spec; it is a historical debug and milestone archive.
 
 ## 1. Cross-agent conversation handoff
@@ -56,3 +59,13 @@ This document is the current-state inventory of Verre X features, optimizations,
 - **Native WebView client:** [apps/android/](../apps/android/README.md) with signed release builds in [release.yml](../.github/workflows/release.yml).
 - **Origin-scoped LAN pairing:** [PairedSessionStore.java](../apps/android/app/src/main/java/io/github/virgooooox/verre/PairedSessionStore.java) + [pairingStorage.ts](../apps/web/src/ext/android/pairingStorage.ts) with unit tests in [androidPairing.test.mjs](../apps/web/scripts/androidPairing.test.mjs). Preserves host transport checks and forces re-pairing for pre-scope records lacking the LAN marker.
 - **Mobile navigation & HyperOS file picker:** [MainActivity.java](../apps/android/app/src/main/java/io/github/virgooooox/verre/MainActivity.java) connects left-edge rightward swipe and Android predictive-back to the web drawer, and reads `ClipData` (falling back to single data URI) with read grants for multi-attachment picking on Xiaomi HyperOS.
+
+## Adopted by upstream
+
+Capabilities originally built in Verre X that now use upstream implementations. **Do not re-introduce duplicate fork code under `ext/`**; preserve only any remaining fork-side boundaries noted in the active sections above.
+
+| Capability | Adopted in | Notes |
+| --- | --- | --- |
+| LAN access & resuming remote access at launch | `0.6.0` (`b51b5ef`) | Replaced fork LAN layer; fork retains Android Keystore pairing and Windows updater LAN-resume smoke |
+| Antigravity quota (`agy usage --json`) | `0.6.0` (`b51b5ef`) | Replaced custom quota probe |
+| Stale-search guards | `0.6.0` (`b51b5ef`) | Replaced fork race guard in `CommandPalette` |

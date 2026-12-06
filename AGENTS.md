@@ -4,7 +4,16 @@ Verre is a lightweight, clean, unified entry point for native coding agents alre
 
 Read `docs/ARCHITECTURE.md` before changing the core, `docs/API.md` before touching the UI protocol, and `docs/DESIGN.md` before adding features or changing the UI.
 
-For fork customizations and upstream syncs, read `docs/FORK.md` and `docs/fork-features.md` first: keep fork-only code isolated under `ext/` (and `apps/android/`) with thin hooks in upstream files, drop overlapping fork code whenever upstream implements it, and follow the sync checklist there. Whenever you add a new feature or improvement, or update the fork version (including upstream syncs and releases), update `docs/fork-features.md` to keep the current-state inventory accurate.
+For fork customizations and upstream syncs, read `docs/FORK.md` and `docs/fork-features.md` first: keep fork-only code isolated under `ext/` (and `apps/android/`) with thin hooks in upstream files, drop overlapping fork code whenever upstream implements it, and follow the sync checklist there.
+
+### Fork documentation maintenance (required)
+
+Whenever you add a new feature or improvement, change fork behavior, or update the fork version (including upstream syncs and releases), update the fork docs in the same change:
+
+- **Active features & optimizations (`docs/fork-features.md`):** Add or update the entry under the matching domain section (current-state behavior and regression invariants, not a chronological log).
+- **Partially adopted by upstream (`docs/fork-features.md`):** Trim the active entry so it records only the remaining fork delta.
+- **Fully adopted by upstream (`docs/fork-features.md`):** Once fork code is dropped in favor of upstream's implementation, remove it from the active sections and add a one-line row to `## Adopted by upstream` (upstream version/commit and any remaining fork boundary) so future agents do not re-introduce duplicate code under `ext/`.
+- **Ownership & sync metadata (`docs/FORK.md`):** Update `docs/FORK.md` whenever `ext/` ownership, shared merge surfaces, verification commands, or the merged upstream commit baseline change. Do not use `docs/project-log.md` as a current-state sync spec.
 
 ## Product rules (never break these)
 

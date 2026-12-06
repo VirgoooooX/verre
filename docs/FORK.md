@@ -2,9 +2,7 @@
 
 Verre X extends [EveningStudy/verre](https://github.com/EveningStudy/verre) with cross-agent conversations and integrations for locally installed agents. The last merged upstream commit is [`b51b5ef`](https://github.com/EveningStudy/verre/commit/b51b5efa0478e0c46722997bc9f0c76cc573c192) (`v0.6.0`), recorded by merge `b461165`.
 
-Adopt upstream implementations when they cover the fork's needs. LAN access, resuming remote access at launch, Antigravity quota via `agy usage --json`, and stale-search guards already use upstream implementations.
-
-For the complete current-state inventory of active Verre X features, optimizations, and regression invariants by domain, consult [fork-features.md](fork-features.md). Keep [project-log.md](project-log.md) as a chronological debug and milestone archive only—do not rely on it as a current-state sync spec.
+Adopt upstream implementations whenever they cover the fork's needs. For the complete current-state inventory of active Verre X features, regression invariants, and capabilities already adopted by upstream, consult [fork-features.md](fork-features.md) (the single source of truth). Keep [project-log.md](project-log.md) as a chronological debug and milestone archive only—do not rely on it as a current-state sync spec.
 
 ## Fork-owned code
 
@@ -57,7 +55,7 @@ The [native-runtime rule](../AGENTS.md#product-rules-never-break-these) forbids 
    cargo test --workspace
    ```
 5. Smoke-test affected shared surfaces. For history changes, check both native and combined timelines for pagination, find, scroll anchoring and branch choices. For desktop changes, check opening and closing the drawer, preserving the normal window size across restarts and operation in a constrained window. For agent update changes, check the local and paired-client paths, active-session handling and manual-update guidance. Check pairing, reconnect and file selection with the Android wrapper if the merge touches those paths.
-6. Record the merged upstream commit and the merge commit at the top of this guide, and update [fork-features.md](fork-features.md) whenever fork features or optimizations are added, changed, or dropped in favor of upstream.
+6. Record the merged upstream commit and the merge commit at the top of this guide, and update [fork-features.md](fork-features.md) (adding/updating active entries, trimming partially covered entries to the remaining delta, and moving fully adopted capabilities out of active sections into `## Adopted by upstream`).
 
 ## Automated upstream releases
 
