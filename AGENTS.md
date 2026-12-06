@@ -4,7 +4,7 @@ Verre is a lightweight, clean, unified entry point for native coding agents alre
 
 Read `docs/ARCHITECTURE.md` before changing the core, `docs/API.md` before touching the UI protocol, and `docs/DESIGN.md` before adding features or changing the UI.
 
-For fork customizations and upstream syncs, read `docs/FORK.md` first: keep fork-only code isolated under `ext/` (and `apps/android/`) with thin hooks in upstream files, drop overlapping fork code whenever upstream implements it, and follow the sync checklist there.
+For fork customizations and upstream syncs, read `docs/FORK.md` and `docs/fork-features.md` first: keep fork-only code isolated under `ext/` (and `apps/android/`) with thin hooks in upstream files, drop overlapping fork code whenever upstream implements it, and follow the sync checklist there. Whenever you add a new feature or improvement, or update the fork version (including upstream syncs and releases), update `docs/fork-features.md` to keep the current-state inventory accurate.
 
 ## Product rules (never break these)
 
