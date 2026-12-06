@@ -2,6 +2,8 @@ import {
   BotIcon,
   BrainIcon,
   CheckIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
   CircleAlertIcon,
   CircleCheckIcon,
   CircleDashedIcon,
@@ -529,69 +531,135 @@ function QuestionsForm({ item, questions, threadId }: { item: ItemOf<"request">;
   const t = useT();
   const [answers, setAnswers] = useState<Record<string, string[]>>({});
   const [free, setFree] = useState<Record<string, string>>({});
-  const complete = questions.every((q) => (answers[q.id]?.length ?? 0) > 0 || (free[q.id] ?? "").trim());
+  const [step, setStep] = useState(0);
+  const isAnswered = (q: Question) => (answers[q.id]?.length ?? 0) > 0 || Boolean((free[q.id] ?? "").trim());
+  const complete = questions.every((q) => !q.required || isAnswered(q));
+  const total = questions.length;
+  const activeIndex = total > 0 ? Math.min(step, total - 1) : 0;
+  const activeQuestion = questions[activeIndex];
   const toggle = (question: Question, label: string) => {
     const current = answers[question.id] ?? [];
     const next = question.multiSelect ? (current.includes(label) ? current.filter((l) => l !== label) : [...current, label]) : [label];
     setAnswers({ ...answers, [question.id]: next });
   };
+  const submit = () => {
+    if (!complete) return;
+    const result: Record<string, string[]> = {};
+    for (const question of questions) {
+      const text = (free[question.id] ?? "").trim();
+      const values = [...(answers[question.id] ?? []), ...(text ? [text] : [])];
+      if (values.length > 0) result[question.id] = values;
+    }
+    void actions.respond(threadId, item.requestId, { type: "answered", answers: result });
+  };
   return (
     <form
-      className="flex flex-col gap-4 px-3.5 pt-3 pb-3 ps-10"
+      className="flex flex-col gap-3 px-3.5 pt-3 pb-3 ps-10"
       onSubmit={(event) => {
         event.preventDefault();
-        const result: Record<string, string[]> = {};
-        for (const question of questions) {
-          const text = (free[question.id] ?? "").trim();
-          result[question.id] = [...(answers[question.id] ?? []), ...(text ? [text] : [])];
+        if (complete) {
+          submit();
+        } else if (activeIndex < total - 1) {
+          setStep(activeIndex + 1);
         }
-        void actions.respond(threadId, item.requestId, { type: "answered", answers: result });
       }}
     >
-      {questions.map((question) => (
-        <fieldset key={question.id} className="flex flex-col gap-1.5">
-          <legend className="mb-1.5 text-sm">
-            {question.header ? <span className="me-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">{question.header}</span> : null}
-            <span className="text-foreground">{question.text}</span>
-          </legend>
-          <div className="flex flex-wrap gap-1.5">
-            {question.choices.map((choice) => {
-              const selected = answers[question.id]?.includes(choice.label) ?? false;
+      {total > 1 ? (
+        <div className="flex items-center gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-0.5">
+            {questions.map((q, index) => {
+              const answered = isAnswered(q);
+              const active = index === activeIndex;
               return (
                 <button
-                  key={choice.label}
+                  key={q.id}
                   type="button"
-                  aria-pressed={selected}
-                  onClick={() => toggle(question, choice.label)}
+                  aria-current={active ? "step" : undefined}
+                  title={q.header && q.header !== q.text ? `${q.header}: ${q.text}` : q.text}
+                  onClick={() => setStep(index)}
                   className={cn(
-                    "flex min-w-0 flex-col items-start rounded-lg border px-2.5 py-1.5 text-left text-sm transition-colors",
-                    selected ? "border-primary/60 bg-primary/8 text-foreground ring-1 ring-primary/30" : "border-input bg-background/70 hover:bg-accent",
+                    "inline-flex h-6 shrink-0 items-center gap-1 rounded-md border px-2 text-xs transition-colors",
+                    active
+                      ? "border-primary bg-primary/12 font-medium text-foreground ring-1 ring-primary/30"
+                      : answered
+                        ? "border-primary/40 bg-primary/8 text-foreground hover:bg-primary/12"
+                        : q.required
+                          ? "border-input bg-background/70 text-muted-foreground hover:bg-accent"
+                          : "border-dashed border-input bg-background/40 text-muted-foreground hover:bg-accent",
                   )}
                 >
-                  <span className="flex items-center gap-1.5 font-medium">
-                    {question.multiSelect ? (
-                      <span className={cn("flex size-3.5 items-center justify-center rounded-[3px] border", selected && "border-primary bg-primary text-primary-foreground")}>
-                        {selected ? <CheckIcon className="size-2.5" /> : null}
-                      </span>
-                    ) : null}
-                    {choice.label}
-                  </span>
-                  {choice.description ? <span className="text-xs text-muted-foreground">{choice.description}</span> : null}
+                  {answered ? <CheckIcon className="size-3 text-primary" /> : null}
+                  <span>{index + 1}</span>
                 </button>
               );
             })}
           </div>
-          {question.allowFreeText ? (
+          <span className="shrink-0 font-mono text-xs text-muted-foreground">
+            {activeIndex + 1} / {total}
+          </span>
+        </div>
+      ) : null}
+      {activeQuestion ? (
+        <fieldset key={activeQuestion.id} className="flex flex-col gap-1.5">
+          <legend className="mb-1.5 flex flex-wrap items-baseline gap-1.5 text-sm">
+            {activeQuestion.header && activeQuestion.header !== activeQuestion.text ? (
+              <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{activeQuestion.header}</span>
+            ) : null}
+            <span className="text-foreground">{activeQuestion.text}</span>
+            {!activeQuestion.required ? <span className="text-xs text-muted-foreground">({t("request.optional")})</span> : null}
+          </legend>
+          {activeQuestion.choices.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5">
+              {activeQuestion.choices.map((choice) => {
+                const selected = answers[activeQuestion.id]?.includes(choice.label) ?? false;
+                return (
+                  <button
+                    key={choice.label}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => toggle(activeQuestion, choice.label)}
+                    className={cn(
+                      "flex min-w-0 flex-col items-start rounded-lg border px-2.5 py-1.5 text-left text-sm transition-colors",
+                      selected ? "border-primary/60 bg-primary/8 text-foreground ring-1 ring-primary/30" : "border-input bg-background/70 hover:bg-accent",
+                    )}
+                  >
+                    <span className="flex items-center gap-1.5 font-medium">
+                      {activeQuestion.multiSelect ? (
+                        <span className={cn("flex size-3.5 items-center justify-center rounded-[3px] border", selected && "border-primary bg-primary text-primary-foreground")}>
+                          {selected ? <CheckIcon className="size-2.5" /> : null}
+                        </span>
+                      ) : null}
+                      {choice.label}
+                    </span>
+                    {choice.description ? <span className="text-xs text-muted-foreground">{choice.description}</span> : null}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+          {activeQuestion.allowFreeText ? (
             <input
-              value={free[question.id] ?? ""}
-              onChange={(event) => setFree({ ...free, [question.id]: event.target.value })}
+              value={free[activeQuestion.id] ?? ""}
+              onChange={(event) => setFree({ ...free, [activeQuestion.id]: event.target.value })}
               placeholder={t("request.otherPlaceholder")}
               className="h-8 w-full max-w-sm rounded-md border border-input bg-background/70 px-2.5 text-sm outline-none placeholder:text-placeholder focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/24"
             />
           ) : null}
         </fieldset>
-      ))}
-      <div className="flex gap-2">
+      ) : null}
+      <div className="flex flex-wrap items-center gap-2">
+        {total > 1 ? (
+          <div className="flex items-center gap-1">
+            <Button size="sm" type="button" variant="outline" disabled={activeIndex === 0} onClick={() => setStep(activeIndex - 1)}>
+              <ChevronLeftIcon className="size-3.5" />
+              {t("request.previous")}
+            </Button>
+            <Button size="sm" type="button" variant="outline" disabled={activeIndex >= total - 1} onClick={() => setStep(activeIndex + 1)}>
+              {t("request.next")}
+              <ChevronRightIcon className="size-3.5" />
+            </Button>
+          </div>
+        ) : null}
         <Button size="sm" type="submit" disabled={!complete}>
           {t("request.submit")}
         </Button>

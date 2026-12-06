@@ -254,10 +254,14 @@ fn parse_field(
         add("true", "true");
         add("false", "false");
     }
-    let header = string(property, "title");
-    let text = string(property, "description")
-        .or_else(|| header.clone())
-        .unwrap_or_else(|| id.to_owned());
+    let title = string(property, "title");
+    let description = string(property, "description");
+    let (header, text) = match (title, description) {
+        (Some(title), Some(description)) if title != description => (Some(title), description),
+        (Some(title), _) => (None, title),
+        (None, Some(description)) => (None, description),
+        (None, None) => (None, id.to_owned()),
+    };
     Ok((
         Field {
             choices: values,
@@ -272,6 +276,7 @@ fn parse_field(
             allow_free_text: choices.is_empty(),
             choices,
             multi_select: multiple,
+            required,
         },
     ))
 }
@@ -364,5 +369,52 @@ mod tests {
         assert!(protocol
             .reply(&request.body, &selection("always-accept"))
             .is_err());
+    }
+
+    #[test]
+    fn form_elicitation_preserves_required_and_deduplicates_title() {
+        let params = json!({
+            "mode": "form",
+            "message": "Please answer",
+            "requestedSchema": {
+                "type": "object",
+                "required": ["style"],
+                "properties": {
+                    "style": {
+                        "type": "string",
+                        "title": "Visual style?",
+                        "enum": ["light", "dark"]
+                    },
+                    "style_other": {
+                        "type": "string",
+                        "title": "Other",
+                        "description": "Optional free-form answer"
+                    }
+                }
+            }
+        });
+        let (protocol, request) =
+            Interaction::parse("elicitation/create", &params, "q".into(), false).unwrap();
+        let RequestBody::Questions { questions } = &request.body else {
+            panic!("expected questions");
+        };
+        assert_eq!(questions.len(), 2);
+        let style = questions.iter().find(|q| q.id == "style").unwrap();
+        assert!(style.required);
+        assert_eq!(style.header, None);
+        assert_eq!(style.text, "Visual style?");
+        let other = questions.iter().find(|q| q.id == "style_other").unwrap();
+        assert!(!other.required);
+        assert_eq!(other.header.as_deref(), Some("Other"));
+        assert_eq!(other.text, "Optional free-form answer");
+
+        let mut answers = BTreeMap::new();
+        answers.insert("style".into(), vec!["light".into()]);
+        assert_eq!(
+            protocol
+                .reply(&request.body, &RequestResolution::Answered { answers })
+                .unwrap(),
+            json!({"action": "accept", "content": {"style": "light"}})
+        );
     }
 }

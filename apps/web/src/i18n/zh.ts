@@ -168,6 +168,9 @@ export const zh: Record<MessageKey, string> = {
   "request.submit": "提交",
   "request.otherPlaceholder": "输入你的回答",
   "request.dismiss": "忽略",
+  "request.optional": "选填",
+  "request.previous": "上一题",
+  "request.next": "下一题",
 
   "composer.placeholder": "给 {agent} 发消息…",
   "composer.placeholderNew": "给 {agent} 发消息…",

@@ -508,6 +508,7 @@ impl Rpc {
                     choices,
                     multi_select: false,
                     allow_free_text: method != "select",
+                    required: true,
                 }],
             }
         };

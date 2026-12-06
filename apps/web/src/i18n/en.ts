@@ -166,6 +166,9 @@ export const en = {
   "request.submit": "Submit",
   "request.otherPlaceholder": "Type your answer",
   "request.dismiss": "Dismiss",
+  "request.optional": "Optional",
+  "request.previous": "Previous",
+  "request.next": "Next",
 
   "composer.placeholder": "Message {agent}…",
   "composer.placeholderNew": "Message {agent}…",

@@ -168,6 +168,9 @@ export const zhHant: Record<MessageKey, string> = {
   "request.submit": "送出",
   "request.otherPlaceholder": "輸入你的回答",
   "request.dismiss": "忽略",
+  "request.optional": "選填",
+  "request.previous": "上一題",
+  "request.next": "下一題",
 
   "composer.placeholder": "傳送訊息給 {agent}…",
   "composer.placeholderNew": "傳送訊息給 {agent}…",

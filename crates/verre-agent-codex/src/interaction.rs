@@ -132,6 +132,7 @@ impl Pending {
                             multi_select: false,
                             allow_free_text: raw["isOther"] == true
                                 || array(&raw["options"]).is_empty(),
+                            required: true,
                         })
                     })
                     .collect::<Option<_>>()?;
@@ -333,6 +334,7 @@ fn elicitation(action: &str, content: Value) -> Value {
 }
 
 fn form_questions(schema: &Value) -> Option<Vec<Question>> {
+    let required_fields = array(&schema["required"]);
     schema["properties"]
         .as_object()?
         .iter()
@@ -341,15 +343,27 @@ fn form_questions(schema: &Value) -> Option<Vec<Question>> {
                 return None;
             }
             let choices = form_choices(field);
+            let title = string(field, "title");
+            let description = string(field, "description");
+            let (header, text) = match (title, description) {
+                (Some(title), Some(description)) if title != description => {
+                    (Some(title), description)
+                }
+                (Some(title), _) => (None, title),
+                (None, Some(description)) => (None, description),
+                (None, None) => (None, id.clone()),
+            };
+            let required = required_fields
+                .iter()
+                .any(|entry| entry.as_str() == Some(id.as_str()));
             Some(Question {
                 id: id.clone(),
-                header: string(field, "title"),
-                text: string(field, "description")
-                    .or_else(|| string(field, "title"))
-                    .unwrap_or_else(|| id.clone()),
+                header,
+                text,
                 multi_select: field["type"] == "array",
                 allow_free_text: choices.is_empty(),
                 choices: choices.into_iter().map(|(choice, _)| choice).collect(),
+                required,
             })
         })
         .collect()

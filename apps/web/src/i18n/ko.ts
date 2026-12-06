@@ -168,6 +168,9 @@ export const ko: Record<MessageKey, string> = {
   "request.submit": "제출",
   "request.otherPlaceholder": "답변을 입력하세요",
   "request.dismiss": "취소",
+  "request.optional": "선택",
+  "request.previous": "이전",
+  "request.next": "다음",
 
   "composer.placeholder": "{agent}에게 메시지…",
   "composer.placeholderNew": "{agent}에게 메시지…",

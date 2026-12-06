@@ -168,6 +168,9 @@ export const fr: Record<MessageKey, string> = {
   "request.submit": "Envoyer",
   "request.otherPlaceholder": "Saisissez votre réponse",
   "request.dismiss": "Ignorer",
+  "request.optional": "Facultatif",
+  "request.previous": "Précédent",
+  "request.next": "Suivant",
 
   "composer.placeholder": "Message à {agent}…",
   "composer.placeholderNew": "Message à {agent}…",

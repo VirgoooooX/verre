@@ -168,6 +168,9 @@ export const ja: Record<MessageKey, string> = {
   "request.submit": "送信",
   "request.otherPlaceholder": "回答を入力",
   "request.dismiss": "キャンセル",
+  "request.optional": "任意",
+  "request.previous": "前へ",
+  "request.next": "次へ",
 
   "composer.placeholder": "{agent} にメッセージ…",
   "composer.placeholderNew": "{agent} にメッセージ…",
