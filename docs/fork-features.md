@@ -1,0 +1,58 @@
+# Verre X active fork features and optimizations
+
+This document is the current-state inventory of Verre X features, optimizations, and regression invariants that remain active relative to upstream [EveningStudy/verre](https://github.com/EveningStudy/verre) (accumulated from initial fork `0.4.5` through the current `HEAD` on top of upstream `0.6.0` / `b51b5ef`).
+
+- **How to maintain:** Keep this file organized by domain as a **current-state spec**, not a chronological changelog. Update entries in place when behavior changes, and remove entries once upstream adopts the same behavior.
+- **Audience:** Coding agents and maintainers performing upstream syncs or modifying shared surfaces. For ownership rules and the sync checklist, start with [FORK.md](FORK.md). Do not treat [project-log.md](project-log.md) as a current-state spec; it is a historical debug and milestone archive.
+
+## 1. Cross-agent conversation handoff
+
+- **Core handoff state & RPCs:** [handoff.rs](../crates/verre-core/src/ext/handoff.rs), [rpc.rs](../crates/verre-core/src/ext/rpc.rs), [home.rs](../crates/verre-core/src/home.rs). Maintains stable conversation anchors (`handoff_groups`, `handoff_active`, `handoff_deliveries`), native session reuse, bounded visible-conversation context transfer, and delivery receipts via `handoff.groups`, `handoff.group`, `handoff.find`, `handoff.branchContext`, `handoff.turn`, and `handoff.link`. See [harness-handoff.md](harness-handoff.md).
+- **Combined timeline & branching UX:** [ext/handoff/](../apps/web/src/ext/handoff/) (`LogicalTimeline.tsx`, `BranchHandoffDialog.tsx`, `branchDecision.ts`, `handoff.ts`, `logicalRows.ts`). Preserves the distinction between a native fork and a new draft with bounded context, prompts for confirmation before cross-harness branching, and keeps the native-session view switch inside the thread menu.
+- **Notification & badge deduplication:** [notifications.ts](../apps/web/src/lib/notifications.ts) resolves group members to their canonical anchor (`canonicalBadgeThreadId`) and excludes internal/parent threads so handoff members never double-count badges or unread alerts.
+
+## 2. Native Pi adapter
+
+- **Direct stdio RPC & history:** [pi.rs](../crates/verre-core/src/ext/pi.rs), [pi/history.rs](../crates/verre-core/src/ext/pi/history.rs), `AgentKind::Pi` in [verre-proto](../crates/verre-proto/src/lib.rs). Runs `pi --mode rpc`, reads native history read-only, and supports native branching, cloning, and compaction.
+
+## 3. Composer, model picker, and `@` mentions
+
+- **Unified harness & model picker:** [HarnessModelPicker.tsx](../apps/web/src/ext/model-picker/HarnessModelPicker.tsx), [ComposerUsage.tsx](../apps/web/src/ext/model-picker/ComposerUsage.tsx), [service_ext.rs](../crates/verre-core/src/ext/service_ext.rs). Combines harness, model, reasoning effort, permission policy, favorites, and quota pools; keeps the composer stable across harness switches with usage surfaced cleanly; applies host defaults, per-model reasoning defaults, and per-project permission overrides.
+- **Directory browsing in `@` mention menu:** [files.rs](../crates/verre-core/src/files.rs), [Composer.tsx](../apps/web/src/components/chat/Composer.tsx), `FsFindParams` / `FsFindResult` in [rpc.rs](../crates/verre-proto/src/rpc.rs). Supports browsing workspace directories inside the composer `@` menu and removes the active `@` file mention when cancelling.
+- **No built-in voice engine:** Removes upstream offline dictation, custom transcription endpoints, microphone controls, and `crates/verre-core/src/voice*` / `VoiceButton.tsx` / `audioRecorder.ts`. System dictation and IMEs work directly in the composer; older config files containing voice settings remain readable.
+
+## 4. Interactive question forms
+
+- **Schema `required` & header deduplication:** `Question.required` (serde default `true`) in [verre-proto](../crates/verre-proto/src/lib.rs), populated from JSON Schema `required` arrays in [verre-agent-acp/src/interaction.rs](../crates/verre-agent-acp/src/interaction.rs) and [verre-agent-codex/src/interaction.rs](../crates/verre-agent-codex/src/interaction.rs). Both adapters omit `header` when `description` is absent or identical to `title`.
+- **Optional validation & multi-question stepper:** `QuestionsForm` in [Items.tsx](../apps/web/src/components/chat/Items.tsx) validates only `required` questions (so optional fields such as ACP `Other` free-text inputs never disable Submit, and empty optional answers are omitted on submit), renders an optional marker, and switches to a single-question stepper with jump pills, progress counter, and Previous/Next controls whenever a request has more than one question.
+
+## 5. Conversation timeline, diffs, and previews
+
+- **Shared timeline behavior:** [Timeline.tsx](../apps/web/src/components/chat/Timeline.tsx), [ThreadView.tsx](../apps/web/src/components/chat/ThreadView.tsx), [threadFind.tsx](../apps/web/src/components/chat/threadFind.tsx). Shared by both native threads and `LogicalTimeline`: keeps scroll position steady during message sends and tool updates, auto-loads older messages when scrolling to the top edge, anchors in-thread find across native and combined histories, and supports full-size sent-image previews.
+- **Diffs, scrollbars, and links:** Large-file line diff fallback in [lineDiff.ts](../apps/web/src/ext/diff/lineDiff.ts), non-layout-shifting overlay scrollbars in [OverlayScrollArea.tsx](../apps/web/src/ext/ui/OverlayScrollArea.tsx), and workspace-scoped file-link handling for Windows paths and remote preview in [Markdown.tsx](../apps/web/src/components/chat/Markdown.tsx).
+
+## 6. Projects, search, icons, and fork i18n
+
+- **Project filtering & icons:** Persistent sidebar project filter (`sidebarProject` in [prefs.ts](../apps/web/src/state/prefs.ts)), project-scoped [CommandPalette.tsx](../apps/web/src/components/CommandPalette.tsx) search with a global-search toggle, and discovered/selectable project icons via [project_icons.rs](../crates/verre-core/src/ext/project_icons.rs), `projects.icon` / `projects.images`, `Project.icon`, and [ProjectIcon.tsx](../apps/web/src/ext/project/ProjectIcon.tsx).
+- **Provider logos:** Bundled provider marks ([gemini.png](../apps/web/src/assets/gemini.png), `apps/web/src/assets/model-icons/*.svg`, [THIRD_PARTY_NOTICES.md](../apps/web/THIRD_PARTY_NOTICES.md)) wired in [AgentIcon.tsx](../apps/web/src/components/AgentIcon.tsx).
+- **Fork i18n overlays:** Fork-specific UI strings live in `apps/web/src/ext/i18n/*.ts`, merged into base locales by [i18n/index.ts](../apps/web/src/i18n/index.ts) and verified for key parity across all 8 locales by [check-i18n.mjs](../apps/web/scripts/check-i18n.mjs).
+
+## 7. Agent adapters, compaction, and updates
+
+- **Agent update management:** [agent_updates.rs](../crates/verre-core/src/ext/agent_updates.rs), `agents.checkUpdates`, and host-only `agents.update`. Detects installed versions and channels, blocks updates while threads are running or awaiting input, provides manual guidance for desktop-managed/unknown installs, and refreshes cached ACP agent versions after updates ([verre-agent-acp/src/lib.rs](../crates/verre-agent-acp/src/lib.rs)).
+- **Native compaction tracking:** `AgentCapabilities.manual_compaction`, `CompactionOutcome`, `ItemKind::Compaction`, and `threads.compact` across [verre-proto](../crates/verre-proto/src/lib.rs), [verre-agent-claude/src/events.rs](../crates/verre-agent-claude/src/events.rs) (`compacting` / `compact_boundary`), [verre-agent-acp/src/session.rs](../crates/verre-agent-acp/src/session.rs), Codex, and Pi.
+- **Codex extensions:** Native skills and slash commands (`threads.codexCommand`), usage limits (`agents.codexUsageLimits`), live async sub-agent status and linking ([verre-agent-codex](../crates/verre-agent-codex/), [links.rs](../crates/verre-core/src/links.rs), [sessions.rs](../crates/verre-core/src/sessions.rs)).
+- **Antigravity & ACP extensions:** Native context usage, historical image decoding, and empty preparation-session suppression without draft flicker ([verre-store-antigravity](../crates/verre-store-antigravity/), [registry/antigravity.rs](../crates/verre-core/src/registry/antigravity.rs)); promotion of Antigravity sub-agent tools (`invoke_subagent`, etc.) with `Role`-derived titles ([verre-agent-acp/src/mapping.rs](../crates/verre-agent-acp/src/mapping.rs)); and autonomous turn settling ([verre-agent-acp/src/session.rs](../crates/verre-agent-acp/src/session.rs)).
+
+## 8. Desktop shell, branding, and Windows updates
+
+- **Resizable desktop sidebar:** [DesktopSidebar.tsx](../apps/web/src/ext/ui/DesktopSidebar.tsx) (mounted in [Shell.tsx](../apps/web/src/components/Shell.tsx)) handles pointer-drag resizing, persisted sidebar width, and drag-to-collapse preview.
+- **Drawer expansion & window geometry:** [useDrawerExpansion.ts](../apps/web/src/ext/ui/useDrawerExpansion.ts) paired with [preview_window.rs](../apps/desktop/src-tauri/src/ext/preview_window.rs) temporarily expands the desktop window for every right drawer without flicker (including vertically maximized windows). [window_size.rs](../apps/desktop/src-tauri/src/ext/window_size.rs) persists normal (unexpanded) window dimensions across restarts.
+- **Desktop niceties:** Tray badge restoration on window show ([apps/desktop/src-tauri/src/lib.rs](../apps/desktop/src-tauri/src/lib.rs)) and Windows WebView2 selection search ([selection_search.rs](../apps/desktop/src-tauri/src/ext/selection_search.rs)).
+- **Fork branding, NSIS upgrade path & smoke verification:** Verre X identity and release feed in [tauri.conf.json](../apps/desktop/src-tauri/tauri.conf.json), [apps/desktop/src-tauri/src/updater.rs](../apps/desktop/src-tauri/src/updater.rs), and [crates/verre-core/src/updater.rs](../crates/verre-core/src/updater.rs); custom [installer.nsi](../apps/desktop/src-tauri/src/ext/windows/installer.nsi) preserving legacy Verre Handoff install/uninstall registry keys; and automated Windows installer update + resumed LAN access verification in [smoke-windows-update.mjs](../.github/scripts/smoke-windows-update.mjs).
+
+## 9. Android wrapper
+
+- **Native WebView client:** [apps/android/](../apps/android/README.md) with signed release builds in [release.yml](../.github/workflows/release.yml).
+- **Origin-scoped LAN pairing:** [PairedSessionStore.java](../apps/android/app/src/main/java/io/github/virgooooox/verre/PairedSessionStore.java) + [pairingStorage.ts](../apps/web/src/ext/android/pairingStorage.ts) with unit tests in [androidPairing.test.mjs](../apps/web/scripts/androidPairing.test.mjs). Preserves host transport checks and forces re-pairing for pre-scope records lacking the LAN marker.
+- **Mobile navigation & HyperOS file picker:** [MainActivity.java](../apps/android/app/src/main/java/io/github/virgooooox/verre/MainActivity.java) connects left-edge rightward swipe and Android predictive-back to the web drawer, and reads `ClipData` (falling back to single data URI) with read grants for multi-attachment picking on Xiaomi HyperOS.
