@@ -1,7 +1,11 @@
 # Verre X active fork features and optimizations
 
-This document is the current-state inventory of Verre X features, optimizations, and regression invariants that remain active relative to upstream [EveningStudy/verre](https://github.com/EveningStudy/verre) (accumulated from initial fork `0.4.5` through the current `HEAD` on top of upstream `0.6.0` / `b51b5ef`).
+This document is the current-state inventory of Verre X features, optimizations, and regression invariants that remain active relative to upstream [EveningStudy/verre](https://github.com/EveningStudy/verre) (accumulated from initial fork `0.4.5` through the current `HEAD` on top of upstream `0.6.2` / `0be5295`).
 
+- **Sync decision policy:**
+  - Preserve every active fork optimization and regression invariant below.
+  - Retain Verre X custom UI surfaces and controls; adopt upstream UI changes only when they complement rather than replace fork UI.
+  - Prefer upstream implementations for core backend and protocol functionality, or whenever upstream offers a better or more suitable solution.
 - **How to maintain:** Keep this file organized by domain as a **current-state spec**, not a chronological changelog.
   - When adding a new fork feature or improvement, add or update the entry in its matching active section below.
   - When upstream partially covers a capability, trim the active entry down to only the remaining fork delta and regression invariants.
@@ -20,7 +24,7 @@ This document is the current-state inventory of Verre X features, optimizations,
 
 ## 3. Composer, model picker, and `@` mentions
 
-- **Unified harness & model picker:** [HarnessModelPicker.tsx](../apps/web/src/ext/model-picker/HarnessModelPicker.tsx), [ComposerUsage.tsx](../apps/web/src/ext/model-picker/ComposerUsage.tsx), [service_ext.rs](../crates/verre-core/src/ext/service_ext.rs). Combines harness, model, reasoning effort, permission policy, favorites, and quota pools; keeps the composer stable across harness switches with usage surfaced cleanly; applies host defaults, per-model reasoning defaults, and per-project permission overrides.
+- **Unified harness & model picker:** [HarnessModelPicker.tsx](../apps/web/src/ext/model-picker/HarnessModelPicker.tsx), [ComposerUsage.tsx](../apps/web/src/ext/model-picker/ComposerUsage.tsx), [service_ext.rs](../crates/verre-core/src/ext/service_ext.rs). Combines harness, model, reasoning effort, permission policy, favorites, and quota pools; keeps the composer stable across harness switches with usage surfaced cleanly; applies host defaults, per-model reasoning defaults, and per-project permission overrides. Because `Composer.tsx` replaces upstream's multi-`OptionPicker` control row with `HarnessModelPicker`, Verre X intentionally omits upstream's `composerFit.ts` overflow-measurement code.
 - **Directory browsing in `@` mention menu:** [files.rs](../crates/verre-core/src/files.rs), [Composer.tsx](../apps/web/src/components/chat/Composer.tsx), `FsFindParams` / `FsFindResult` in [rpc.rs](../crates/verre-proto/src/rpc.rs). Supports browsing workspace directories inside the composer `@` menu and removes the active `@` file mention when cancelling.
 - **No built-in voice engine:** Removes upstream offline dictation, custom transcription endpoints, microphone controls, and `crates/verre-core/src/voice*` / `VoiceButton.tsx` / `audioRecorder.ts`. System dictation and IMEs work directly in the composer; older config files containing voice settings remain readable.
 
@@ -36,7 +40,7 @@ This document is the current-state inventory of Verre X features, optimizations,
 
 ## 6. Projects, search, icons, and fork i18n
 
-- **Project filtering & icons:** Persistent sidebar project filter (`sidebarProject` in [prefs.ts](../apps/web/src/state/prefs.ts)), project-scoped [CommandPalette.tsx](../apps/web/src/components/CommandPalette.tsx) search with a global-search toggle, and discovered/selectable project icons via [project_icons.rs](../crates/verre-core/src/ext/project_icons.rs), `projects.icon` / `projects.images`, `Project.icon`, and [ProjectIcon.tsx](../apps/web/src/ext/project/ProjectIcon.tsx).
+- **Project filtering, compact sidebar, & icons:** Persistent sidebar project filter (`sidebarProject` in [prefs.ts](../apps/web/src/state/prefs.ts)), compact `30px` thread rows in [Sidebar.tsx](../apps/web/src/components/sidebar/Sidebar.tsx) matching upstream's `inProject` indentation, project-scoped [CommandPalette.tsx](../apps/web/src/components/CommandPalette.tsx) search with a global-search toggle, and discovered/selectable project icons via [project_icons.rs](../crates/verre-core/src/ext/project_icons.rs), `projects.icon` / `projects.images`, `Project.icon`, and [ProjectIcon.tsx](../apps/web/src/ext/project/ProjectIcon.tsx) (falling back to upstream's single-letter [ProjectMonogram.tsx](../apps/web/src/components/ProjectMonogram.tsx) when no image is found).
 - **Provider logos:** Bundled provider marks ([gemini.png](../apps/web/src/assets/gemini.png), `apps/web/src/assets/model-icons/*.svg`, [THIRD_PARTY_NOTICES.md](../apps/web/THIRD_PARTY_NOTICES.md)) wired in [AgentIcon.tsx](../apps/web/src/components/AgentIcon.tsx).
 - **Fork i18n overlays:** Fork-specific UI strings live in `apps/web/src/ext/i18n/*.ts`, merged into base locales by [i18n/index.ts](../apps/web/src/i18n/index.ts) and verified for key parity across all 8 locales by [check-i18n.mjs](../apps/web/scripts/check-i18n.mjs).
 
@@ -67,5 +71,5 @@ Capabilities originally built in Verre X that now use upstream implementations. 
 | Capability | Adopted in | Notes |
 | --- | --- | --- |
 | LAN access & resuming remote access at launch | `0.6.0` (`b51b5ef`) | Replaced fork LAN layer; fork retains Android Keystore pairing and Windows updater LAN-resume smoke |
-| Antigravity quota (`agy usage --json`) | `0.6.0` (`b51b5ef`) | Replaced custom quota probe |
+| Antigravity quota (`agy usage --json`) | `0.6.0` (`b51b5ef`) / `0.6.2` (`0be5295`) | Replaced custom quota probe in `0.6.0`; dropped remaining `< 1.5.22` CLI fallback in `0.6.2` to align fully with upstream `quota.rs` (including Windows `AGY_CLI_DISABLE_AUTO_UPDATE=true`) |
 | Stale-search guards | `0.6.0` (`b51b5ef`) | Replaced fork race guard in `CommandPalette` |
