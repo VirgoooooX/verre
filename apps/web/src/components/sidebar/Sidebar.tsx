@@ -1614,7 +1614,7 @@ export function SidebarContent() {
               type="button"
               onClick={() => actions.navigate({ view: "settings", section: "about" })}
               title={updateInstalling ? t("update.sidebarUpdating") : t("update.sidebarPill", { version: `v${updateCheck!.latestVersion}` })}
-              className="inline-flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-full border border-sidebar-border/80 bg-sidebar-row-hover/80 px-2.5 text-xs font-medium text-sidebar-foreground transition-colors hover:bg-sidebar-row-active"
+              className="inline-flex h-7 min-w-0 me-auto cursor-pointer items-center gap-1.5 rounded-full border border-sidebar-border/80 bg-sidebar-row-hover/80 px-2.5 text-xs font-medium text-sidebar-foreground transition-colors hover:bg-sidebar-row-active"
             >
               {updateInstalling ? <Spinner className="size-3 shrink-0" /> : <ArrowUpCircleIcon className="size-3.5 shrink-0 text-primary" />}
               <span className="min-w-0 truncate">
