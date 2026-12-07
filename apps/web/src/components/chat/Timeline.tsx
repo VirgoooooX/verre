@@ -833,7 +833,11 @@ function TimelineRows({ rows, model, items, threadId, source }: {
 
 type HistoryEditTarget = { kind: "rewind"; userMessageId: string };
 
-type RewindState = { phase: "loading" } | { phase: "ready"; result: RewindFilesResult | null } | { phase: "error"; message: string };
+type RewindState =
+  | { phase: "loading" }
+  | { phase: "ready"; result: RewindFilesResult | null }
+  | { phase: "error"; message: string }
+  | { phase: "skipped"; count: number };
 
 export function RewindFilesDialog({
   threadId,
@@ -869,10 +873,12 @@ export function RewindFilesDialog({
     actions
       .rewindFiles(threadId, userMessageId, false)
       .then((result) => {
-        if (result.canRewind) {
+        if (!result.canRewind) setState({ phase: "ready", result });
+        else if (result.skippedLinks > 0) setState({ phase: "skipped", count: result.skippedLinks });
+        else {
           toast.success(t("history.rewound"));
           onClose();
-        } else setState({ phase: "ready", result });
+        }
       })
       .catch((error: unknown) => setState({ phase: "error", message: errorMessage(error) }))
       .finally(() => setBusy(false));
@@ -888,11 +894,15 @@ export function RewindFilesDialog({
       <DialogPopup className="max-w-md" showClose={!busy}>
         <div className="flex min-h-0 flex-col gap-4 p-5">
           <div className="flex flex-col gap-1.5 pe-8">
-            <DialogTitle>{t("history.rewindTitle")}</DialogTitle>
+            <DialogTitle>{t(state.phase === "skipped" ? "history.rewound" : "history.rewindTitle")}</DialogTitle>
             {ready ? <DialogDescription>{t("history.rewindBody")}</DialogDescription> : null}
             {cwd ? <p className="break-all font-mono text-xs text-muted-foreground">{cwd}</p> : null}
           </div>
-          {state.phase === "loading" ? (
+          {state.phase === "skipped" ? (
+            <p className="rounded-lg border border-warning/32 bg-warning-surface px-3 py-2 text-sm text-warning-foreground">
+              {t("history.rewoundSkipped", { n: state.count })}
+            </p>
+          ) : state.phase === "loading" ? (
             <div className="flex items-center gap-2 text-sm text-muted-foreground">
               <Spinner className="size-3.5" />
               {t("history.checking")}
@@ -952,18 +962,6 @@ function RewindPreview({ result }: { result: RewindFilesResult }) {
           </ul>
         </>
       )}
-      {result.skippedLinks.length > 0 ? (
-        <div className="rounded-lg border border-warning/32 bg-warning-surface px-3 py-2 text-xs text-warning-foreground">
-          <p>{t("history.rewindSkipped")}</p>
-          <ul className="mt-1 font-mono">
-            {result.skippedLinks.map((link) => (
-              <li key={link} className="truncate" title={link}>
-                {link}
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
     </div>
   );
 }

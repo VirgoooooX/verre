@@ -19,26 +19,19 @@ use crate::mapping::{array, timestamp};
 /// A native command that prints account quota, and how to read its output.
 #[derive(Clone, Copy)]
 pub struct QuotaCommand {
-    args: &'static [&'static str],
-    legacy: Option<LegacyQuotaCommand>,
-    parse: fn(&Value) -> Vec<RateLimit>,
-}
-
-#[derive(Clone, Copy)]
-struct LegacyQuotaCommand {
-    minimum_version: (u32, u32, u32),
-    args: &'static [&'static str],
+    pub args: &'static [&'static str],
+    pub parse: fn(&Value) -> Vec<RateLimit>,
+    #[cfg(windows)]
+    windows_env: &'static [(&'static str, &'static str)],
 }
 
 impl QuotaCommand {
     /// `agy usage --json`, available since Antigravity CLI 1.5.22.
     pub const ANTIGRAVITY: Self = Self {
         args: &["usage", "--json"],
-        legacy: Some(LegacyQuotaCommand {
-            minimum_version: (1, 5, 22),
-            args: &["--print", "/usage", "--output-format", "json"],
-        }),
         parse: antigravity_usage,
+        #[cfg(windows)]
+        windows_env: &[("AGY_CLI_DISABLE_AUTO_UPDATE", "true")],
     };
 }
 
@@ -64,15 +57,6 @@ impl QuotaReader {
         })
     }
 
-    pub(crate) fn command_spec(&self, mut spec: SpawnSpec, version: Option<&str>) -> SpawnSpec {
-        let args = match (self.command.legacy, version.and_then(version_triplet)) {
-            (Some(legacy), Some(version)) if version < legacy.minimum_version => legacy.args,
-            _ => self.command.args,
-        };
-        spec.args = args.iter().map(Into::into).collect();
-        spec
-    }
-
     /// The limits and when they were observed, read again when the last attempt is older than
     /// `max_age`. `None` when the command fails or reports nothing; a failure is also kept for
     /// `max_age`, so an agent without the command is not started again by every caller.
@@ -83,14 +67,17 @@ impl QuotaReader {
                 return last.clone();
             }
         }
-        let reading = run(spec.clone()).await.and_then(|output| {
-            let value = serde_json::from_str(output.trim()).ok().or_else(|| {
-                output
-                    .lines()
-                    .rev()
-                    .find_map(|line| serde_json::from_str(line.trim()).ok())
-            })?;
-            let limits = (self.command.parse)(&value);
+        let mut spec = spec.clone();
+        spec.args = self.command.args.iter().map(Into::into).collect();
+        #[cfg(windows)]
+        spec.env.extend(
+            self.command
+                .windows_env
+                .iter()
+                .map(|&(key, value)| (key.into(), value.into())),
+        );
+        let reading = run(spec).await.and_then(|output| {
+            let limits = (self.command.parse)(&serde_json::from_str(output.trim()).ok()?);
             let observed = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |elapsed| elapsed.as_millis() as i64);
@@ -99,19 +86,6 @@ impl QuotaReader {
         *self.last.lock().unwrap() = Some((Instant::now(), reading.clone()));
         reading
     }
-}
-
-fn version_triplet(version: &str) -> Option<(u32, u32, u32)> {
-    version.split_whitespace().find_map(|word| {
-        let version = word.trim_start_matches('v').split(['-', '+']).next()?;
-        let mut parts = version.split('.');
-        let triple = (
-            parts.next()?.parse().ok()?,
-            parts.next()?.parse().ok()?,
-            parts.next()?.parse().ok()?,
-        );
-        parts.next().is_none().then_some(triple)
-    })
 }
 
 async fn run(spec: SpawnSpec) -> Option<String> {
@@ -146,7 +120,7 @@ async fn run(spec: SpawnSpec) -> Option<String> {
 fn antigravity_usage(value: &Value) -> Vec<RateLimit> {
     if value["status"]
         .as_str()
-        .is_some_and(|status| !status.eq_ignore_ascii_case("success"))
+        .is_some_and(|status| status != "SUCCESS")
     {
         return Vec::new();
     }
@@ -155,20 +129,11 @@ fn antigravity_usage(value: &Value) -> Vec<RateLimit> {
             let name = group["name"].as_str().unwrap_or("Antigravity");
             array(&group["buckets"]).filter_map(move |bucket| {
                 let remaining = bucket["remaining_fraction"].as_f64()?;
-                let raw = bucket["window"]
-                    .as_str()
-                    .or_else(|| bucket["name"].as_str())
-                    .or_else(|| bucket["id"].as_str())?
-                    .trim();
-                let window = match raw.to_ascii_lowercase().as_str() {
-                    "weekly" | "1w" | "7d" => "7d",
-                    "daily" | "24h" => "1d",
-                    "five hour" | "5-hour" | "5h" => "5h",
-                    _ => raw,
+                let window = match bucket["window"].as_str()? {
+                    "weekly" => "7d",
+                    "daily" => "1d",
+                    other => other,
                 };
-                if window.is_empty() {
-                    return None;
-                }
                 Some(RateLimit {
                     label: format!("{name} ({window})"),
                     used_percent: ((1.0 - remaining) * 100.0).clamp(0.0, 100.0),
@@ -185,22 +150,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-
-    #[test]
-    fn selects_the_quota_command_supported_by_the_installed_cli() {
-        let reader = QuotaReader::new(QuotaCommand::ANTIGRAVITY);
-        let args = |version| {
-            reader
-                .command_spec(crate::standard_spec("agy"), version)
-                .args
-        };
-        assert_eq!(
-            args(Some("agy v1.5.21")),
-            ["--print", "/usage", "--output-format", "json"]
-        );
-        assert_eq!(args(Some("agy 1.5.22")), ["usage", "--json"]);
-        assert_eq!(args(None), ["usage", "--json"]);
-    }
 
     #[test]
     fn reads_antigravity_usage_groups_and_windows() {

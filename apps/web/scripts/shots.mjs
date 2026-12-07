@@ -242,6 +242,10 @@ const shots = [
   ["phone-sidebar", `/t/${MAIN}?theme=dark&sidebar=1`, phone],
   ["phone-new-thread", `/new?theme=light`, phone],
   ["phone-raw-log", `/t/${MAIN}?theme=dark&panel=raw`, phone],
+  ["phone-composer", `/t/${LONG}?theme=light&lang=zh`, phone],
+  ["phone-composer-narrow", `/t/${LONG}?theme=dark`, { width: 320, height: 700, scale: 2, mobile: true }],
+  ["phone-composer-remote", `/t/${QUESTION}?theme=light&remote=1`, phone],
+  ["phone-notifications-remote", `/settings/notifications?theme=light&remote=1&lang=zh`, { ...phone, height: 1300 }],
   ["phone-settings", `/settings/remote?theme=dark&pairing=1`, phone],
   ["phone-remote-setup", `/settings/remote?theme=light&setup=1`, phone],
   ["theme-appearance-paper", `/settings/appearance?theme=light&palette=paper&chrome=windows`, desktop],
@@ -359,7 +363,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function capture(name, path, view, actions = []) {
   const lang = path.includes("lang=") ? "" : "&lang=en";
   const url = `http://127.0.0.1:${port}${path}${path.includes("?") ? "&" : "?"}mock=1${lang}`;
-  const { targetId } = await cdp("Target.createTarget", { url: "about:blank" });
+  // A fresh context per shot keeps remembered preferences, such as the last thread, from leaking into the next shot.
+  const { browserContextId } = await cdp("Target.createBrowserContext");
+  const { targetId } = await cdp("Target.createTarget", { url: "about:blank", browserContextId });
   const { sessionId } = await cdp("Target.attachToTarget", { targetId, flatten: true });
   try {
     await cdp("Page.enable", {}, sessionId);
@@ -431,7 +437,7 @@ async function capture(name, path, view, actions = []) {
     if (name.startsWith("handoff-v3") || name.startsWith("sidebar-resize") || name.startsWith("project-")) process.exitCode=1;
     console.log(`✗ ${name}: ${error.message}`);
   } finally {
-    await cdp("Target.closeTarget", { targetId }).catch(() => undefined);
+    await cdp("Target.disposeBrowserContext", { browserContextId }).catch(() => undefined);
   }
 }
 

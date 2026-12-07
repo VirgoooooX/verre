@@ -727,7 +727,6 @@ export class MockTransport implements Transport {
       return project;
     },
     "projects.remove": (params) => {
-      this.desktopOnly();
       const index = this.projects.findIndex((p) => p.path === params.path);
       if (index < 0) throw new RpcFailure("not_found", "Unknown project");
       if ([...this.threads.values()].some((t) => t.summary.cwd === params.path)) return {};
@@ -907,7 +906,7 @@ export class MockTransport implements Transport {
     "threads.rewindFiles": (params) => {
       const thread = this.thread(params.threadId);
       if (!thread.items.some((item) => item.id === params.userMessageId && item.type === "user_message"))
-        return { canRewind: false, dryRun: params.dryRun, error: "No file checkpoint for this message", filesChanged: [], insertions: null, deletions: null, skippedLinks: [] };
+        return { canRewind: false, dryRun: params.dryRun, error: "No file checkpoint for this message", filesChanged: [], insertions: null, deletions: null, skippedLinks: 0 };
       return {
         canRewind: true,
         dryRun: params.dryRun,
@@ -915,7 +914,7 @@ export class MockTransport implements Transport {
         filesChanged: MOCK_GIT_FILES.slice(0, 2).map((file) => file.path),
         insertions: 3,
         deletions: 14,
-        skippedLinks: [],
+        skippedLinks: 0,
       };
     },
     "search.threads": (params) => this.search(params),

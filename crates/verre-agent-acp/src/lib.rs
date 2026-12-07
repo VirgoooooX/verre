@@ -132,23 +132,6 @@ impl AcpAgent {
         detected
     }
 
-    async fn cached_version(&self, spec: &SpawnSpec) -> Option<String> {
-        if let Some(cached) = self.version.lock().unwrap().clone() {
-            return cached;
-        }
-        self.refresh_version(spec).await
-    }
-
-    async fn quota_spec(&self) -> Option<(Arc<quota::QuotaReader>, SpawnSpec)> {
-        let reader = self.quota.as_ref()?;
-        let spec = self.resolved_spec().ok()?;
-        let version = self.cached_version(&spec).await;
-        Some((
-            Arc::clone(reader),
-            reader.command_spec(spec, version.as_deref()),
-        ))
-    }
-
     pub async fn wire_log(&self) -> Option<Arc<WireLog>> {
         self.runtime
             .lock()
@@ -224,7 +207,7 @@ impl AcpAgent {
                 close: supports("close"),
                 delete: supports("delete"),
                 fork: supports("fork"),
-                quota: self.quota_spec().await,
+                quota: self.quota.clone().zip(self.resolved_spec().ok()),
                 context_stores: self.context_stores.clone(),
             },
             methods: array(&initial["authMethods"])
@@ -576,8 +559,10 @@ impl Agent for AcpAgent {
             _ => (AuthState::Unknown, None),
         };
         let quota = async {
-            let (reader, spec) = self.quota_spec().await?;
-            reader.read(&spec, QUOTA_MAX_AGE).await
+            match (&self.quota, &spec) {
+                (Some(reader), Ok(spec)) => reader.read(spec, QUOTA_MAX_AGE).await,
+                _ => None,
+            }
         };
         let (runtime, quota) = tokio::join!(self.runtime(None), quota);
         let (rate_limits, rate_limits_updated_at) =
@@ -1295,7 +1280,10 @@ mod tests {
         );
 
         write_version("1.5.25");
-        assert_eq!(agent.cached_version(&spec).await.as_deref(), Some("1.5.24"));
+        assert_eq!(
+            agent.snapshot().and_then(|s| s.version).as_deref(),
+            Some("1.5.24")
+        );
 
         agent.shutdown().await;
         assert_eq!(agent.snapshot().and_then(|s| s.version), None);

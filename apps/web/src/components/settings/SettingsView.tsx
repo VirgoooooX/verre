@@ -1187,7 +1187,7 @@ function GeneralSection() {
           <LanguageSelect value={language} labelledBy={languageLabelId} onChange={setLanguage} />
         </Row>
       </Group>
-      {remoteClient ? <p className="mt-4 mb-2 text-xs text-muted-foreground">{t("settings.desktopOnly")}</p> : null}
+      {remoteClient ? <p className="mt-4 mb-2 text-xs text-muted-foreground">{t("settings.hostOnly")}</p> : null}
       <Group className={remoteClient ? undefined : "mt-4"}>
         <Row label={t("settings.externalEditor")} hint={t("settings.externalEditorHint")}>
           <EditorSelect value={settings?.externalEditor ?? null} disabled={remoteClient || !settings} onChange={(externalEditor) => void update({ externalEditor })} />
@@ -1684,7 +1684,7 @@ function NotificationsSection() {
           })
           .catch((error) => toast.error(errorMessage(error)));
       } else {
-        toast.info(t("settings.desktopOnly"));
+        toast.info(t("settings.notificationsTestHost"));
       }
     } else if (notif.mode === "sound") {
       toast.success(t("settings.notificationsTestSound"));
@@ -1701,8 +1701,12 @@ function NotificationsSection() {
           </Button>
         }
       />
-      {remoteClient ? <DevicePush /> : null}
-      {remoteClient ? <p className="mb-3 text-xs text-muted-foreground">{t("settings.desktopOnly")}</p> : null}
+      {remoteClient ? (
+        <>
+          <DevicePush />
+          <p className="mt-4 mb-2 text-xs text-muted-foreground">{t("settings.hostOnly")}</p>
+        </>
+      ) : null}
       <Group>
         <Row label={t("settings.notificationsMode")} hint={t("settings.notificationsHint")}>
           <Menu>

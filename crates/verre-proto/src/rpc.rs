@@ -103,7 +103,8 @@ pub enum ServerEvent {
     },
     #[serde(rename = "remote.updated")]
     RemoteUpdated { status: RemoteStatus },
-    /// Local desktop shell request to focus a specific thread (e.g. notification click).
+    /// Local desktop shell request to focus a specific thread (e.g. notification click). Only
+    /// local clients receive it; paired devices stay where they are.
     #[serde(rename = "app.navigate")]
     AppNavigate { thread_id: String },
     /// Download and install progress for in-app desktop updates.
@@ -555,7 +556,10 @@ pub struct RewindFilesResult {
     pub insertions: Option<u64>,
     #[ts(type = "number | null")]
     pub deletions: Option<u64>,
-    pub skipped_links: Vec<String>,
+    /// How many files the agent left alone because a link made restoring them unsafe.
+    /// Only a real rewind reports it; a preview always says 0.
+    #[ts(type = "number")]
+    pub skipped_links: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
