@@ -79,31 +79,15 @@ jobs:
       contents: read
     with:
       revision: ${{ needs.prepare.outputs.revision }}
-      skip_static_cli: true
 
   build:
     needs: prepare
-    name: ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+    name: windows-x64
+    runs-on: windows-latest
     env:
-      RUST_TARGET: ${{ matrix.target }}
-      TARGET_RELEASE_DIR: ${{ matrix.target && format('target/{0}/release', matrix.target) || 'target/release' }}
+      TARGET_RELEASE_DIR: target/release
     outputs:
       updater: ${{ steps.signing.outputs.updater }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: windows-x64
-            os: windows-latest
-          - name: macos-arm64
-            os: macos-latest
-          - name: macos-x64
-            os: macos-latest
-            target: x86_64-apple-darwin
-          - name: linux-x64
-            os: ubuntu-24.04
-
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -141,23 +125,11 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
 
       - name: Cache cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.name }}
-
-      - name: Install Tauri system dependencies (Ubuntu)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential curl wget file libssl-dev \
-            libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev \
-            libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev \
-            patchelf xvfb xauth x11-utils libglib2.0-bin libx11-dev
+          key: windows-x64
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -180,8 +152,6 @@ jobs:
         id: signing
         shell: bash
         env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           WINDOWS_CODESIGN_PFX: ${{ secrets.WINDOWS_CODESIGN_PFX }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           VERRE_UPDATER_PUBKEY: ${{ secrets.VERRE_UPDATER_PUBKEY }}
@@ -192,40 +162,12 @@ jobs:
             exit 1
           fi
           {
-            echo "apple=$(if [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then echo true; else echo false; fi)"
             echo "windows=$(if [ -n "$WINDOWS_CODESIGN_PFX" ]; then echo true; else echo false; fi)"
             echo "updater=$(if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] && [ -n "$VERRE_UPDATER_PUBKEY" ]; then echo true; else echo false; fi)"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Enable macOS signing and notarization (optional)
-        # Tauri signs Verre X.app and the DMG. With notarization credentials it staples the ticket to Verre X.app.
-        #   APPLE_CERTIFICATE            base64-encoded .p12 Developer ID cert
-        #   APPLE_CERTIFICATE_PASSWORD   .p12 password
-        #   APPLE_SIGNING_IDENTITY       e.g. "Developer ID Application: Name (TEAMID)"
-        #   APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID   notarization credentials
-        if: runner.os == 'macOS' && steps.signing.outputs.apple == 'true'
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          {
-            echo "APPLE_CERTIFICATE=$APPLE_CERTIFICATE"
-            echo "APPLE_CERTIFICATE_PASSWORD=$APPLE_CERTIFICATE_PASSWORD"
-            echo "APPLE_SIGNING_IDENTITY=$APPLE_SIGNING_IDENTITY"
-            echo "APPLE_ID=$APPLE_ID"
-            echo "APPLE_PASSWORD=$APPLE_PASSWORD"
-            echo "APPLE_TEAM_ID=$APPLE_TEAM_ID"
-          } >> "$GITHUB_ENV"
-          if [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
-            echo "VERRE_VERIFY_NOTARIZATION=true" >> "$GITHUB_ENV"
-          fi
-
       - name: Configure Windows signing (optional)
-        if: runner.os == 'Windows' && steps.signing.outputs.windows == 'true'
+        if: steps.signing.outputs.windows == 'true'
         shell: pwsh
         env:
           WINDOWS_CODESIGN_PFX: ${{ secrets.WINDOWS_CODESIGN_PFX }}
@@ -273,69 +215,24 @@ jobs:
         working-directory: apps/desktop
         shell: pwsh
         env:
-          APPIMAGE_EXTRACT_AND_RUN: ${{ runner.os == 'Linux' && '1' || '' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           VERRE_UPDATER_PUBKEY: ${{ secrets.VERRE_UPDATER_PUBKEY }}
         run: |
-          $tauriArgs = @("build", "--ci")
-          if ($env:RUST_TARGET) { $tauriArgs += @("--target", $env:RUST_TARGET) }
-          if ($env:RUNNER_OS -eq "Windows") { $tauriArgs += @("--bundles", "nsis") }
+          $tauriArgs = @("build", "--ci", "--bundles", "nsis")
           if ($env:VERRE_WINDOWS_SIGNING_CONFIG) { $tauriArgs += @("--config", $env:VERRE_WINDOWS_SIGNING_CONFIG) }
           if ($env:VERRE_UPDATER_CONFIG) { $tauriArgs += @("--config", $env:VERRE_UPDATER_CONFIG) }
           pnpm dlx @tauri-apps/cli@2.12.6 @tauriArgs
 
-      - name: Test Linux AppImage
-        if: runner.os == 'Linux'
-        shell: bash
-        timeout-minutes: 2
-        env:
-          APPIMAGE_EXTRACT_AND_RUN: "1"
-        run: xvfb-run -a node .github/scripts/smoke-appimage.mjs "$TARGET_RELEASE_DIR"/bundle/appimage/*.AppImage
-
-      - name: Verify macOS bundle layout and signature
-        if: runner.os == 'macOS'
-        env:
-          DISTRIBUTION_SIGNED: ${{ steps.signing.outputs.apple }}
-        run: |
-          bundles="$TARGET_RELEASE_DIR/bundle"
-          app="$bundles/macos/Verre X.app"
-          plist="$app/Contents/Info.plist"
-          test "$(plutil -extract CFBundleIdentifier raw "$plist")" = io.github.virgooooox.verre
-          test "$(plutil -extract CFBundleShortVersionString raw "$plist")" = "${RELEASE_TAG#v}"
-          executable=$(plutil -extract CFBundleExecutable raw "$plist")
-          test -x "$app/Contents/MacOS/$executable"
-          expected_arch=$([ "$RUST_TARGET" = "x86_64-apple-darwin" ] && echo x86_64 || echo arm64)
-          test "$(lipo -archs "$app/Contents/MacOS/$executable" | tr -d '[:space:]')" = "$expected_arch"
-          codesign --verify --strict "$app"
-          if [ "$DISTRIBUTION_SIGNED" = true ]; then
-            codesign --verify --strict "$bundles"/dmg/*.dmg
-          fi
-          if [ "${VERRE_VERIFY_NOTARIZATION:-false}" = true ]; then
-            xcrun stapler validate "$app"
-          fi
-
       - name: Build verre CLI
-        if: runner.os != 'Linux'
         shell: bash
         run: |
           features=claude,codex,acp,antigravity-store
-          if [ -n "$RUST_TARGET" ]; then
-            cargo build --release -p verre-cli --features "$features" --target "$RUST_TARGET"
-          else
-            cargo build --release -p verre-cli --features "$features"
-          fi
-          ext=""
-          [ "$RUNNER_OS" = Windows ] && ext=".exe"
-          cli="$TARGET_RELEASE_DIR/verre$ext"
-          if [ "$RUNNER_OS" = macOS ]; then
-            expected_arch=$([ "$RUST_TARGET" = "x86_64-apple-darwin" ] && echo x86_64 || echo arm64)
-            test "$(lipo -archs "$cli" | tr -d '[:space:]')" = "$expected_arch"
-          fi
-          echo "VERRE_CLI=$cli" >> "$GITHUB_ENV"
+          cargo build --release -p verre-cli --features "$features"
+          echo "VERRE_CLI=$TARGET_RELEASE_DIR/verre.exe" >> "$GITHUB_ENV"
 
       - name: Sign Windows CLI (optional)
-        if: runner.os == 'Windows' && steps.signing.outputs.windows == 'true'
+        if: steps.signing.outputs.windows == 'true'
         shell: pwsh
         run: |
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
@@ -345,7 +242,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "signtool failed for verre.exe" }
 
       - name: Verify Windows installation and signatures
-        if: runner.os == 'Windows'
         shell: pwsh
         timeout-minutes: 3
         run: |
@@ -398,8 +294,6 @@ jobs:
 
       - name: Stage release artifacts
         shell: bash
-        env:
-          ASSET_TARGET: ${{ matrix.name }}
         run: |
           set -eu
           mkdir -p dist-release
@@ -414,46 +308,17 @@ jobs:
             fi
             cp -- "$1" "dist-release/$dest"
           }
-          ext=""
-          case "$RUNNER_OS" in
-            Windows)
-              ext=".exe"
-              copy_as "Verre-X-$VERSION-windows-x64-setup.exe" "$B"/nsis/*.exe
-              set -- "$B"/nsis/*.exe.sig
-              if [ "$#" -eq 1 ] && [ -s "$1" ]; then
-                cp -- "$1" "dist-release/Verre-X-$VERSION-windows-x64-setup.exe.sig"
-              fi
-              ;;
-            macOS)
-              copy_as "Verre-X-$VERSION-$ASSET_TARGET.dmg" "$B"/dmg/*.dmg
-              ditto -c -k --keepParent "$B/macos/Verre X.app" "dist-release/verre-x-portable-$ASSET_TARGET.zip"
-              set -- "$B"/macos/*.app.tar.gz
-              if [ "$#" -eq 1 ] && [ -s "$1" ] && [ -s "$1.sig" ]; then
-                cp -- "$1" "dist-release/verre-x-updater-$ASSET_TARGET.app.tar.gz"
-                cp -- "$1.sig" "dist-release/verre-x-updater-$ASSET_TARGET.app.tar.gz.sig"
-              fi
-              ;;
-            Linux)
-              copy_as "Verre-X-$VERSION-linux-x64.AppImage" "$B"/appimage/*.AppImage
-              set -- "$B"/appimage/*.AppImage.sig
-              if [ "$#" -eq 1 ] && [ -s "$1" ]; then
-                cp -- "$1" "dist-release/Verre-X-$VERSION-linux-x64.AppImage.sig"
-              fi
-              copy_as "Verre-X-$VERSION-linux-x64.deb" "$B"/deb/*.deb
-              ;;
-            *)
-              printf 'Unexpected runner OS: %s\n' "$RUNNER_OS" >&2
-              exit 1
-              ;;
-          esac
-          if [ "$RUNNER_OS" != Linux ]; then
-            test -s "$VERRE_CLI"
-            cp "$VERRE_CLI" "dist-release/verre-x-cli-$ASSET_TARGET$ext"
+          copy_as "Verre-X-$VERSION-windows-x64-setup.exe" "$B"/nsis/*.exe
+          set -- "$B"/nsis/*.exe.sig
+          if [ "$#" -eq 1 ] && [ -s "$1" ]; then
+            cp -- "$1" "dist-release/Verre-X-$VERSION-windows-x64-setup.exe.sig"
           fi
+          test -s "$VERRE_CLI"
+          cp "$VERRE_CLI" "dist-release/verre-x-cli-windows-x64.exe"
           ls -la dist-release
 
       - name: Verify signed Windows in-app upgrade and LAN pairing
-        if: runner.os == 'Windows' && steps.signing.outputs.updater == 'true'
+        if: steps.signing.outputs.updater == 'true'
         shell: pwsh
         timeout-minutes: 18
         env:
@@ -513,7 +378,7 @@ jobs:
       - name: Upload platform release artifacts
         uses: actions/upload-artifact@v6
         with:
-          name: release-${{ matrix.name }}
+          name: release-windows-x64
           path: dist-release/
           if-no-files-found: error
           overwrite: true
@@ -578,83 +443,8 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  linux-cli:
-    needs: prepare
-    name: ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: linux-x64-cli
-            os: ubuntu-24.04
-            target: x86_64-unknown-linux-musl
-            asset: verre-x-cli-linux-x64
-          - name: linux-arm64-cli
-            os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-musl
-            asset: verre-x-cli-linux-arm64
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-        with:
-          ref: ${{ needs.prepare.outputs.revision }}
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      - name: Cache cargo artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 10
-          run_install: false
-
-      - name: Build web UI
-        run: |
-          pnpm --dir apps/web install --frozen-lockfile
-          pnpm --dir apps/web build
-
-      - name: Install musl tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y musl-tools
-
-      - name: Build static CLI
-        env:
-          CC_x86_64_unknown_linux_musl: musl-gcc
-          CC_aarch64_unknown_linux_musl: musl-gcc
-        run: cargo build --release -p verre-cli --features claude,codex,acp,antigravity-store --target ${{ matrix.target }}
-
-      - name: Test on Alpine
-        run: bash .github/scripts/smoke-static-cli.sh target/${{ matrix.target }}/release/verre
-
-      - name: Stage release artifact
-        run: |
-          mkdir -p dist-release
-          cp target/${{ matrix.target }}/release/verre dist-release/${{ matrix.asset }}
-
-      - name: Upload release artifact
-        uses: actions/upload-artifact@v6
-        with:
-          name: release-${{ matrix.name }}
-          path: dist-release/
-          if-no-files-found: error
-          overwrite: true
-
   release:
-    needs: [prepare, verify, build, android, linux-cli]
+    needs: [prepare, verify, build, android]
     runs-on: ubuntu-latest
     concurrency:
       group: verre-release-publication
@@ -681,13 +471,13 @@ jobs:
           sigs=$(find dist-release -maxdepth 1 -name '*.sig' -type f -size +0c | wc -l)
           count=$(find dist-release -maxdepth 1 -name '*' -type f -size +0c | wc -l)
           if [ "$UPDATER_EXPECTED" = "true" ]; then
-            if [ "$sigs" -ne 4 ] || [ "$count" -ne 19 ]; then
-              printf 'Expected 19 release assets with 4 signatures, found count=%s sigs=%s\n' "$count" "$sigs" >&2
+            if [ "$sigs" -ne 1 ] || [ "$count" -ne 4 ]; then
+              printf 'Expected 4 release assets with 1 signature, found count=%s sigs=%s\n' "$count" "$sigs" >&2
               exit 1
             fi
           else
-            if [ "$sigs" -ne 0 ] || [ "$count" -ne 13 ]; then
-              printf 'Expected 13 release assets without desktop updater signatures, found count=%s sigs=%s\n' "$count" "$sigs" >&2
+            if [ "$sigs" -ne 0 ] || [ "$count" -ne 3 ]; then
+              printf 'Expected 3 release assets without desktop updater signature, found count=%s sigs=%s\n' "$count" "$sigs" >&2
               exit 1
             fi
           fi
@@ -719,9 +509,6 @@ jobs:
               pub_date: new Date().toISOString(),
               platforms: {
                 "windows-x86_64": pick(/^Verre-X-.*-windows-x64-setup\.exe$/),
-                "darwin-aarch64": pick(/^verre-x-updater-macos-arm64\.app\.tar\.gz$/),
-                "darwin-x86_64": pick(/^verre-x-updater-macos-x64\.app\.tar\.gz$/),
-                "linux-x86_64": pick(/^Verre-X-.*-linux-x64\.AppImage$/),
               },
             };
             fs.writeFileSync(path.join(dir, "latest.json"), JSON.stringify(manifest, null, 2) + "\n");
@@ -731,10 +518,6 @@ jobs:
           }
           const winExe = `Verre-X-${version}-windows-x64-setup.exe`;
           const androidApk = `Verre-X-${version}-android.apk`;
-          const macArm = `Verre-X-${version}-macos-arm64.dmg`;
-          const macX64 = `Verre-X-${version}-macos-x64.dmg`;
-          const linDeb = `Verre-X-${version}-linux-x64.deb`;
-          const linApp = `Verre-X-${version}-linux-x64.AppImage`;
           const body = [
             "## What's changed",
             "",
@@ -744,20 +527,13 @@ jobs:
             "",
             "| Platform | Download |",
             "|---|---|",
-            `| **Android** | [${androidApk}](${urlOf(androidApk)}) |`,
             `| **Windows (x64)** | [${winExe}](${urlOf(winExe)}) |`,
-            `| **macOS (Apple Silicon)** | [${macArm}](${urlOf(macArm)}) |`,
-            `| **macOS (Intel)** | [${macX64}](${urlOf(macX64)}) |`,
-            `| **Linux (Debian / Ubuntu)** | [${linDeb}](${urlOf(linDeb)}) |`,
-            `| **Linux (AppImage)** | [${linApp}](${urlOf(linApp)}) |`,
+            `| **Android** | [${androidApk}](${urlOf(androidApk)}) |`,
             "",
             "<details>",
-            "<summary>Headless CLI &amp; portable archives</summary>",
+            "<summary>Headless CLI</summary>",
             "",
             `- **Windows CLI:** [verre-x-cli-windows-x64.exe](${urlOf("verre-x-cli-windows-x64.exe")})`,
-            `- **macOS CLI (Apple Silicon / Intel):** [verre-x-cli-macos-arm64](${urlOf("verre-x-cli-macos-arm64")}) · [verre-x-cli-macos-x64](${urlOf("verre-x-cli-macos-x64")})`,
-            `- **Linux CLI, static (x64 / ARM64, also Alpine):** [verre-x-cli-linux-x64](${urlOf("verre-x-cli-linux-x64")}) · [verre-x-cli-linux-arm64](${urlOf("verre-x-cli-linux-arm64")})`,
-            `- **macOS portable \`.app\` zips:** [verre-x-portable-macos-arm64.zip](${urlOf("verre-x-portable-macos-arm64.zip")}) · [verre-x-portable-macos-x64.zip](${urlOf("verre-x-portable-macos-x64.zip")})`,
             "",
             "</details>",
             "",

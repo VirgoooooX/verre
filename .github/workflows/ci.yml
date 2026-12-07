@@ -9,22 +9,14 @@ on:
       revision:
         type: string
         required: true
-      skip_static_cli:
-        type: boolean
-        required: false
-        default: false
 
 permissions:
   contents: read
 
 jobs:
   check:
-    name: ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest, ubuntu-24.04]
+    name: windows-latest
+    runs-on: windows-latest
 
     steps:
       - name: Checkout
@@ -39,16 +31,6 @@ jobs:
 
       - name: Cache cargo artifacts
         uses: Swatinem/rust-cache@v2
-
-      - name: Install Tauri system dependencies (Ubuntu)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential curl wget file libssl-dev \
-            libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev \
-            libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev \
-            patchelf
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -91,7 +73,6 @@ jobs:
         run: cargo test --locked --workspace --all-features
 
       - name: Test production chat and HTTPS remote access in Edge
-        if: runner.os == 'Windows'
         shell: bash
         env:
           VERRE_SMOKE_TLS_PROXY: "1"
@@ -109,46 +90,3 @@ jobs:
           )
           export VERRE_SMOKE_FIXTURE
           node apps/web/scripts/smoke.mjs
-
-  static-cli:
-    if: ${{ !inputs.skip_static_cli }}
-    name: static CLI ${{ matrix.target }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: x86_64-unknown-linux-musl
-            os: ubuntu-24.04
-          - target: aarch64-unknown-linux-musl
-            os: ubuntu-24.04-arm
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-        with:
-          ref: ${{ inputs.revision || github.sha }}
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      - name: Cache cargo artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
-
-      - name: Install musl tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y musl-tools
-
-      - name: Build
-        env:
-          CC_x86_64_unknown_linux_musl: musl-gcc
-          CC_aarch64_unknown_linux_musl: musl-gcc
-        run: cargo build --locked --release -p verre-cli --features claude,codex,acp,antigravity-store --target ${{ matrix.target }}
-
-      - name: Run on Alpine
-        run: bash .github/scripts/smoke-static-cli.sh target/${{ matrix.target }}/release/verre
