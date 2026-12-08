@@ -1,31 +1,30 @@
 import { ArrowUpIcon, CircleAlertIcon, Trash2Icon, XIcon } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { useT } from "~/i18n";
-import { actions, type SideQuestion, useStore } from "~/state/store";
+import { actions, canAskSide, type SideQuestion, useStore } from "~/state/store";
 import { Markdown } from "../chat/Markdown";
 import { Button } from "../ui/button";
 import { Tip } from "../ui/overlay";
 import { Spinner } from "../ui/primitives";
-import { useHeaderChromeClass, useWindowDragProps } from "../WindowChrome";
+import { DrawerHeader } from "./DrawerHeader";
 
 const NONE: SideQuestion[] = [];
 
 export function SidePanel({ threadId }: { threadId: string }) {
   const t = useT();
-  const drag = useWindowDragProps();
-  const chromeClass = useHeaderChromeClass("drawer");
   const entries = useStore((s) => s.sideQuestions[threadId] ?? NONE);
-  const supported = useStore((s) => {
-    const summary = s.threads[threadId] ?? s.open[threadId]?.summary;
-    return !!summary?.resumable && !!s.agents.find((agent) => agent.id === summary.agentId)?.capabilities.sideQuestion;
-  });
-  const [text, setText] = useState("");
+  const supported = useStore((s) => canAskSide(s, threadId));
+  const text = useStore((s) => s.sideDrafts[threadId] ?? "");
+  const setText = (value: string) => actions.setSideDraft(threadId, value);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const pending = entries.some((entry) => entry.answer === null && entry.error === null);
 
   useEffect(() => {
-    if (matchMedia("(pointer: fine)").matches) inputRef.current?.focus();
+    const input = inputRef.current;
+    if (!input || !matchMedia("(pointer: fine)").matches) return;
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
   }, [threadId]);
 
   useLayoutEffect(() => {
@@ -42,7 +41,7 @@ export function SidePanel({ threadId }: { threadId: string }) {
 
   return (
     <>
-      <div {...drag} className={`flex h-(--workspace-topbar-height) shrink-0 items-center gap-2 border-b ps-4 pe-2 ${chromeClass}`}>
+      <DrawerHeader>
         <span className="min-w-0 flex-1 truncate text-sm font-medium">{t("side.title")}</span>
         {entries.length > 0 ? (
           <Tip label={t("side.clear")}>
@@ -56,7 +55,7 @@ export function SidePanel({ threadId }: { threadId: string }) {
             <XIcon />
           </Button>
         </Tip>
-      </div>
+      </DrawerHeader>
       <div ref={listRef} className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
         {entries.length === 0 ? <p className="m-auto max-w-64 text-center text-sm text-muted-foreground">{t("side.empty")}</p> : null}
         {entries.map((entry) => (
@@ -83,6 +82,7 @@ export function SidePanel({ threadId }: { threadId: string }) {
         <div className="flex items-end gap-1.5 rounded-2xl border bg-card/60 p-1.5 focus-within:border-ring/50">
           <textarea
             ref={inputRef}
+            data-side-input={threadId}
             value={text}
             rows={1}
             disabled={!supported}

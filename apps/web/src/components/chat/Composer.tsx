@@ -7,6 +7,7 @@ import { useT } from "~/i18n";
 import { basename } from "~/lib/format";
 import { getDesktopChrome, listenFileDrops, pickSystemFiles } from "~/lib/desktopChrome";
 import { sendsMessage } from "~/lib/keyboard";
+import { insertBlock } from "~/lib/quote";
 import { cn } from "~/lib/utils";
 import { usePrefs } from "~/state/prefs";
 import { type DraftAttachment, actions, emptyDraft, nextAttachmentId, useStore } from "~/state/store";
@@ -90,6 +91,22 @@ function readImage(file: File): Promise<Omit<DraftAttachment, "id">> {
   });
 }
 
+/** Mounted composers by draft key; the newest one for a key takes inserted blocks. */
+const blockInserters = new Map<string, ((block: string) => void)[]>();
+
+/** Puts a block such as a quote into a composer at its caret and focuses it, or at the end of the
+ * stored draft when that composer is not on screen. */
+export function insertComposerBlock(draftKey: string, block: string) {
+  const insert = blockInserters.get(draftKey)?.at(-1);
+  if (insert) {
+    insert(block);
+    return;
+  }
+  actions.updateDraft(draftKey, (current) => ({
+    ...current,
+    text: insertBlock(current.text, current.text.length, current.text.length, block).text,
+  }));
+}
 export interface ComposerProps {
   draftKey: string;
   agentName: string;
@@ -149,9 +166,10 @@ export function Composer(props: ComposerProps) {
   const [sending, setSending] = useState(false);
   const [dragging, setDragging] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const caretRef = useRef<number | null>(null);
+  const triggerCaretRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const suggestionsRef = useRef<HTMLDivElement>(null);
+  const caretRef = useRef<{ draftKey: string; start: number; end: number } | null>(null);
 
   const setDraft = (text: string) => actions.updateDraft(props.draftKey, (current) => ({ ...current, text }));
   const appendAttachments = (images: Omit<DraftAttachment, "id">[]) => {
@@ -160,6 +178,45 @@ export function Composer(props: ComposerProps) {
     actions.updateDraft(props.draftKey, (current) => ({ ...current, attachments: [...current.attachments, ...added] }));
   };
 
+  useEffect(() => {
+    caretRef.current = null;
+  }, [props.draftKey]);
+
+  /** The live selection while the box has focus, else the one it had last, else the end. */
+  const caretIn = (current: string) => {
+    const area = textareaRef.current;
+    if (area && document.activeElement === area) return { start: area.selectionStart, end: area.selectionEnd };
+    const remembered = caretRef.current?.draftKey === props.draftKey ? caretRef.current : null;
+    const start = Math.min(current.length, remembered?.start ?? current.length);
+    return { start, end: Math.min(current.length, Math.max(start, remembered?.end ?? start)) };
+  };
+
+  const insertBlockAtCaret = (block: string) => {
+    const current = useStore.getState().drafts[props.draftKey]?.text ?? "";
+    const { start, end } = caretIn(current);
+    const { text, caret } = insertBlock(current, start, end, block);
+    setDraft(text);
+    caretRef.current = { draftKey: props.draftKey, start: caret, end: caret };
+    const area = textareaRef.current;
+    if (!area || area.disabled) return;
+    area.focus({ preventScroll: true });
+    requestAnimationFrame(() => {
+      if (document.activeElement === area) area.setSelectionRange(caret, caret);
+    });
+  };
+  const insertBlockRef = useRef(insertBlockAtCaret);
+  insertBlockRef.current = insertBlockAtCaret;
+
+  useEffect(() => {
+    const key = props.draftKey;
+    const insert = (block: string) => insertBlockRef.current(block);
+    blockInserters.set(key, [...(blockInserters.get(key) ?? []), insert]);
+    return () => {
+      const rest = (blockInserters.get(key) ?? []).filter((entry) => entry !== insert);
+      if (rest.length) blockInserters.set(key, rest);
+      else blockInserters.delete(key);
+    };
+  }, [props.draftKey]);
   useLayoutEffect(() => {
     const area = textareaRef.current;
     if (!area) return;
@@ -261,7 +318,7 @@ export function Composer(props: ComposerProps) {
   }, [highlight, suggestions]);
 
   const updateTrigger = (text: string, caret: number) => {
-    caretRef.current = caret;
+    triggerCaretRef.current = caret;
     const next = findTrigger(text, caret, trigger);
     if (next?.kind === "mention") {
       const completed = mentioned.some((path) => {
@@ -285,7 +342,7 @@ export function Composer(props: ComposerProps) {
   };
 
   const focusComposer = (caret: number) => {
-    caretRef.current = caret;
+    triggerCaretRef.current = caret;
     requestAnimationFrame(() => {
       textareaRef.current?.focus();
       textareaRef.current?.setSelectionRange(caret, caret);
@@ -493,10 +550,19 @@ export function Composer(props: ComposerProps) {
       actions.updateDraft(props.draftKey, (current) => {
         const keptAttachments = current.attachments.filter((attachment) => !attachments.includes(attachment));
         if (current.text === text) {
+          if (caretRef.current?.draftKey === props.draftKey) {
+            caretRef.current = { draftKey: props.draftKey, start: 0, end: 0 };
+          }
           return { text: "", attachments: keptAttachments, mentioned: [] };
         }
         if (text && current.text.startsWith(text)) {
           const remainder = current.text.slice(text.length).replace(/^\s+/, "");
+          const removed = current.text.length - remainder.length;
+          if (caretRef.current?.draftKey === props.draftKey) {
+            const start = Math.max(0, caretRef.current.start - removed);
+            const end = Math.max(start, caretRef.current.end - removed);
+            caretRef.current = { draftKey: props.draftKey, start, end };
+          }
           return { text: remainder, attachments: keptAttachments, mentioned: [] };
         }
         return { text: current.text, attachments: keptAttachments, mentioned: current.mentioned };
@@ -688,14 +754,31 @@ export function Composer(props: ComposerProps) {
           disabled={props.readOnly && !props.conversation}
           placeholder={props.placeholder}
           onChange={(event) => {
+            caretRef.current = {
+              draftKey: props.draftKey,
+              start: event.target.selectionStart,
+              end: event.target.selectionEnd,
+            };
             setDraft(event.target.value);
             updateTrigger(event.target.value, event.target.selectionStart);
           }}
           onSelect={(event) => {
             const { value, selectionStart } = event.currentTarget;
-            if (selectionStart !== caretRef.current) updateTrigger(value, selectionStart);
+            if (document.activeElement === event.currentTarget) {
+              caretRef.current = {
+                draftKey: props.draftKey,
+                start: selectionStart,
+                end: event.currentTarget.selectionEnd,
+              };
+            }
+            if (selectionStart !== triggerCaretRef.current) updateTrigger(value, selectionStart);
           }}
-          onBlur={() => {
+          onBlur={(event) => {
+            caretRef.current = {
+              draftKey: props.draftKey,
+              start: event.currentTarget.selectionStart,
+              end: event.currentTarget.selectionEnd,
+            };
             setTimeout(() => setTrigger(null), 120);
           }}
           onPaste={(event) => {

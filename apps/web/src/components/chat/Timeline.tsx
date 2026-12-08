@@ -13,6 +13,7 @@ import { OverlayScrollArea } from "~/ext/ui/OverlayScrollArea";
 import { Spinner } from "../ui/primitives";
 import { ThreadCwdContext, UnobservedCallsContext } from "./threadContext";
 import { AnswerFooter, AgentMessage, CompactionProgressRow, CompactionRow, NoticeRow, PlanCard, Reasoning, RequestItem, ToolCallRow, TurnEnd, UserMessage } from "./Items";
+import { SelectionActions } from "./SelectionActions";
 import { planEditFromMessage, planForkFromItem } from "~/ext/handoff/branchDecision";
 import { BranchHandoffDialog, executeImmediateBranchPlan, type ConfirmHandoffPlan } from "~/ext/handoff/BranchHandoffDialog";
 import { stripRefTagsToMarkdown } from "./math";
@@ -1877,6 +1878,7 @@ function ScrollingTimeline({
           {footer}
         </div>
       </OverlayScrollArea>
+      {isPrimary ? <SelectionActions threadId={threadId} scrollerRef={scrollerRef} /> : null}
       {isPrimary && !source && railRoom ? (
         <TurnRail turns={turns} view={turnsInView} atEnd={atBottom} onSelect={revealTurn} onWheel={forwardWheel} />
       ) : null}

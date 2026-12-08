@@ -85,7 +85,7 @@ export function useWindowDragProps(): DragProps {
   };
 }
 
-const TRAFFIC_LIGHTS = "ps-[78px]";
+const TRAFFIC_LIGHTS = "ps-(--traffic-lights-inset)";
 const CAPTION_BUTTONS = "pe-[152px]";
 const CAPTION_BUTTONS_WITH_DRAWER =
   "pe-[max(var(--workspace-gutter),calc(152px_-_var(--verre-drawer-space,152px)))]";
@@ -95,16 +95,16 @@ const CAPTION_BUTTONS_SHELL_CLOSING =
 /** Padding that keeps a top bar's own controls clear of the traffic lights or caption buttons.
  * `main` is the thread header beside an optional right drawer; `main-full` spans to the window edge. */
 export function useHeaderChromeClass(slot: "sidebar" | "main" | "main-full" | "drawer"): string {
-  const { chrome } = useDesktopChrome();
+  const { chrome, fullscreen } = useDesktopChrome();
   const collapsed = usePrefs((s) => s.sidebarCollapsed);
   const routeThreadId = useStore((s) => (s.route.view === "thread" ? s.route.threadId : null));
   const drawerOpen = useStore((s) => Boolean(s.rightDrawer));
   const drawerClosing = useDrawerOccupyingSpace(routeThreadId);
   const desktop = useMediaQuery("(min-width: 48rem)");
   if (chrome === "overlay") {
+    if (fullscreen || slot === "drawer") return "";
     if (slot === "sidebar") return TRAFFIC_LIGHTS;
-    if (slot === "main" || slot === "main-full") return collapsed ? TRAFFIC_LIGHTS : "max-md:ps-[78px]";
-    return "";
+    return collapsed ? TRAFFIC_LIGHTS : "max-md:ps-(--traffic-lights-inset)";
   }
   if (chrome !== "custom" || slot === "sidebar") return "";
   if (slot === "main" && desktop && (drawerOpen || drawerClosing)) return CAPTION_BUTTONS_WITH_DRAWER;
@@ -116,4 +116,11 @@ export function useHeaderChromeClass(slot: "sidebar" | "main" | "main-full" | "d
 export function useIntegratedTitleBar() {
   const { chrome } = useDesktopChrome();
   return chrome === "custom" || chrome === "overlay";
+}
+
+/** Whether the sidebar's title row shows the Verre name. macOS already names the app in the menu
+ * bar, so there the row keeps only the traffic lights and the sidebar toggle, like the system's own
+ * apps, with the toggle where the expand button sits once the sidebar is collapsed. */
+export function useSidebarBrand() {
+  return useDesktopChrome().chrome !== "overlay";
 }
