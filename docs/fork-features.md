@@ -1,6 +1,6 @@
 # Verre X active fork features and optimizations
 
-This document is the current-state inventory of Verre X features, optimizations, and regression invariants that remain active relative to upstream [EveningStudy/verre](https://github.com/EveningStudy/verre) (accumulated from initial fork `0.4.5` through the current `HEAD` on top of upstream `0.6.2` / `0be5295`).
+This document is the current-state inventory of Verre X features, optimizations, and regression invariants that remain active relative to upstream [EveningStudy/verre](https://github.com/EveningStudy/verre) (accumulated from initial fork `0.4.5` through the current `HEAD` on top of upstream `0.6.3` / `4feda58`).
 
 - **Sync decision policy:**
   - Preserve every active fork optimization and regression invariant below.
