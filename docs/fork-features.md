@@ -36,7 +36,7 @@ This document is the current-state inventory of Verre X features, optimizations,
 ## 5. Conversation timeline, diffs, and previews
 
 - **Shared timeline behavior:** [Timeline.tsx](../apps/web/src/components/chat/Timeline.tsx), [ThreadView.tsx](../apps/web/src/components/chat/ThreadView.tsx), [threadFind.tsx](../apps/web/src/components/chat/threadFind.tsx). Shared by both native threads and `LogicalTimeline`: keeps scroll position steady during message sends and tool updates, auto-loads older messages when scrolling to the top edge, anchors in-thread find across native and combined histories, and supports full-size sent-image previews.
-- **Diffs, scrollbars, and links:** Large-file line diff fallback in [lineDiff.ts](../apps/web/src/ext/diff/lineDiff.ts), non-layout-shifting overlay scrollbars in [OverlayScrollArea.tsx](../apps/web/src/ext/ui/OverlayScrollArea.tsx), and workspace-scoped file-link handling for Windows paths and remote preview in [Markdown.tsx](../apps/web/src/components/chat/Markdown.tsx).
+- **Diffs, scrollbars, and links:** Large-file line diff fallback in [lineDiff.ts](../apps/web/src/ext/diff/lineDiff.ts), non-layout-shifting overlay scrollbars in [OverlayScrollArea.tsx](../apps/web/src/ext/ui/OverlayScrollArea.tsx), and remote file-link preview for in-workspace Windows/Unix paths plus allowlisted agent plan/artifact roots (`~/.gemini/antigravity-cli/brain`, `~/.gemini/antigravity/brain`, `~/.codex/plans`, `~/.claude/plans`) in [Markdown.tsx](../apps/web/src/components/chat/Markdown.tsx) and [remote_preview.rs](../crates/verre-core/src/ext/remote_preview.rs).
 
 ## 6. Projects, search, icons, and fork i18n
 

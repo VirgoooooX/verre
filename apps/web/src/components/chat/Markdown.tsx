@@ -151,19 +151,46 @@ function resolveHome(path: string, home: string | undefined) {
   return home.replace(/[\\/]+$/, "") + path.slice(1).replace(/[\\/]/g, separator);
 }
 
-/** Converts an in-workspace path to a workspace-relative path for remote file previews. */
-function relativeToWorkspace(targetPath: string, cwd: string, home: string | undefined): string | null {
-  if (!isAbsolutePath(targetPath)) return /[\\/]$/.test(targetPath) ? null : targetPath;
-  const norm = (value: string) => value.replace(/\\/g, "/").replace(/^\/\/\?\/UNC\//i, "//").replace(/^\/\/\?\//, "");
-  const root = norm(cwd).replace(/\/+$/, "");
-  const full = norm(resolveHome(targetPath, home));
+const REMOTE_ARTIFACT_ROOTS = [
+  ".gemini/antigravity-cli/brain",
+  ".gemini/antigravity/brain",
+  ".codex/plans",
+  ".claude/plans",
+];
+
+function normalizeForMatch(value: string) {
+  return value.replace(/\\/g, "/").replace(/^\/\/\?\/UNC\//i, "//").replace(/^\/\/\?\//, "");
+}
+
+function relativeUnderRoot(full: string, root: string, windows: boolean): string | null {
   if (!root || full.endsWith("/")) return null;
   const prefix = `${root}/`;
-  const windows = WINDOWS_ABSOLUTE.test(root) || UNC_PATH.test(cwd) || WINDOWS_ABSOLUTE.test(full) || UNC_PATH.test(targetPath);
   const matched = windows ? full.toLowerCase().startsWith(prefix.toLowerCase()) : full.startsWith(prefix);
   if (!matched) return null;
   const relative = full.slice(prefix.length);
   return relative && !relative.split("/").includes("..") ? relative : null;
+}
+
+/** Converts an in-workspace path to a workspace-relative path for remote file previews. */
+function relativeToWorkspace(targetPath: string, cwd: string, home: string | undefined): string | null {
+  if (!isAbsolutePath(targetPath)) return /[\\/]$/.test(targetPath) ? null : targetPath;
+  const root = normalizeForMatch(cwd).replace(/\/+$/, "");
+  const full = normalizeForMatch(resolveHome(targetPath, home));
+  const windows = WINDOWS_ABSOLUTE.test(root) || UNC_PATH.test(cwd) || WINDOWS_ABSOLUTE.test(full) || UNC_PATH.test(targetPath);
+  return relativeUnderRoot(full, root, windows);
+}
+
+/** Allows remote read-only preview of agent plan/artifact files under the host's allowlisted roots. */
+function remoteArtifactPath(targetPath: string, home: string | undefined): string | null {
+  if (!home || !isAbsolutePath(targetPath)) return null;
+  const resolved = resolveHome(targetPath, home);
+  const full = normalizeForMatch(resolved);
+  const homeRoot = normalizeForMatch(home).replace(/\/+$/, "");
+  const windows = WINDOWS_ABSOLUTE.test(homeRoot) || UNC_PATH.test(home) || WINDOWS_ABSOLUTE.test(full) || UNC_PATH.test(resolved);
+  for (const sub of REMOTE_ARTIFACT_ROOTS) {
+    if (relativeUnderRoot(full, `${homeRoot}/${sub}`, windows)) return resolved;
+  }
+  return null;
 }
 
 /** Off for text that does not come from the user's own threads, such as release notes. */
@@ -189,13 +216,15 @@ function ActiveFileRef({ target, variant, children }: { target: FileTarget; vari
   const previewable = !NO_PREVIEW.test(target.path);
   if (!local) {
     const relativePath = cwd && previewable ? relativeToWorkspace(target.path, cwd, home) : null;
+    const artifactPath = !relativePath && previewable ? remoteArtifactPath(target.path, home) : null;
+    const openRemote =
+      relativePath && cwd
+        ? () => actions.openPreviewDrawer(cwd, relativePath, target.line)
+        : artifactPath
+          ? () => actions.openPreviewDrawer("", artifactPath, target.line)
+          : copy;
     return (
-      <button
-        type="button"
-        title={label}
-        className={className}
-        onClick={relativePath && cwd ? () => actions.openPreviewDrawer(cwd, relativePath, target.line) : copy}
-      >
+      <button type="button" title={label} className={className} onClick={openRemote}>
         {children}
       </button>
     );

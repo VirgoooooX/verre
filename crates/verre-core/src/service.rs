@@ -206,9 +206,20 @@ impl Core {
         remote: bool,
     ) -> Result<WorkspaceFileResult> {
         let projects = remote.then(|| self.projects()).transpose()?;
+        let user_home = self.home.user_home().to_path_buf();
         tokio::task::spawn_blocking(move || {
             let raw_cwd = params.cwd.trim();
             let cwd = if let Some(projects) = projects {
+                if raw_cwd.is_empty() {
+                    if let Some((root, relative)) =
+                        crate::ext::remote_preview::resolve_remote_artifact(
+                            &params.path,
+                            &user_home,
+                        )
+                    {
+                        return workspace::read_file(Some(&root), &relative, true);
+                    }
+                }
                 let path = files::directory(Path::new(raw_cwd)).map_err(|_| {
                     AgentError::new(
                         ErrorCode::Unauthorized,
