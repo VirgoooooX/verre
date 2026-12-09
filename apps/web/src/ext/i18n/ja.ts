@@ -18,7 +18,6 @@ export const ja: Record<ExtMessageKey, string> = {
   "item.compactionCompleted": "コンテキストの圧縮が完了しました",
   "item.compactionFailed": "コンテキストの圧縮に失敗しました",
   "item.compactionCancelled": "コンテキストの圧縮をキャンセルしました",
-  "group.failed": "{n} 件失敗",
   "command.status": "会話の状態を表示",
   "command.idle": "待機中",
   "command.planUnavailable": "この会話では計画モードに切り替えられません。",

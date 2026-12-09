@@ -18,7 +18,6 @@ export const de: Record<ExtMessageKey, string> = {
   "item.compactionCompleted": "Kontext komprimiert",
   "item.compactionFailed": "Kontextkomprimierung fehlgeschlagen",
   "item.compactionCancelled": "Kontextkomprimierung abgebrochen",
-  "group.failed": "{n} fehlgeschlagen",
   "command.status": "Sitzungsstatus anzeigen",
   "command.idle": "Bereit",
   "command.planUnavailable": "Der Planmodus ist in dieser Sitzung nicht verfügbar.",

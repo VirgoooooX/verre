@@ -494,7 +494,7 @@ function failureSummary(items: Item[], t: Translate): ReactNode {
   const failed = failedCount(items);
   if (!failed) return null;
   return (
-    <span key="failed" className="text-destructive-foreground">
+    <span key="failed" className="text-[#c80000]/40 dark:text-red-400/38">
       {plural(t, failed, "group.failedOne", "group.failed")}
     </span>
   );
@@ -556,17 +556,11 @@ function WorkGroup({ items, live, threadId, activeTail = false, waiting, reply }
   const [open, setOpen] = useState(false);
   const runningItems = live ? items.filter(isLive) : [];
   const done = live ? items.filter((item) => !isLive(item)) : items;
-  const failures = items.filter((item) => item.type === "tool_call" && item.status === "failed").length;
-  const standalone = items.length === 1 && items[0]!.type !== "agent_message" && failures === 0;
+  const standalone = items.length === 1 && items[0]!.type !== "agent_message" && failedCount(items) === 0;
   useFindReveal(
     (itemId) => !standalone && done.some((item) => item.id === itemId),
     () => setOpen(true),
   );
-  const failureLabel = failures > 0 ? (
-    <span className="text-[#c80000]/40 dark:text-red-400/38">
-      {t("group.failed", { n: failures })}
-    </span>
-  ) : null;
 
   const visibleRows = standalone ? 1 : runningItems.length + Number(done.length > 0);
   return (
@@ -582,10 +576,11 @@ function WorkGroup({ items, live, threadId, activeTail = false, waiting, reply }
               icon={<LayersIcon className="size-4" />}
               expanded={open}
               onToggle={() => setOpen(!open)}
-              label={<WorkSummaryLabel parts={[
-                ...(live ? [plural(t, done.length, "group.completedOne", "group.completed")] : workSummary(done, t)),
-                failureLabel,
-              ]} />}
+              label={<WorkSummaryLabel parts={
+                live
+                  ? [plural(t, done.length, "group.completedOne", "group.completed"), failureSummary(done, t)]
+                  : workSummary(done, t)
+              } />}
             >
               {open ? <GroupItems items={done} threadId={threadId} /> : null}
             </WorkLogRow>

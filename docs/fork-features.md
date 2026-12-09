@@ -73,3 +73,4 @@ Capabilities originally built in Verre X that now use upstream implementations. 
 | LAN access & resuming remote access at launch | `0.6.0` (`b51b5ef`) | Replaced fork LAN layer; fork retains Android Keystore pairing and Windows updater LAN-resume smoke |
 | Antigravity quota (`agy usage --json`) | `0.6.0` (`b51b5ef`) / `0.6.2` (`0be5295`) | Replaced custom quota probe in `0.6.0`; dropped remaining `< 1.5.22` CLI fallback in `0.6.2` to align fully with upstream `quota.rs` (including Windows `AGY_CLI_DISABLE_AUTO_UPDATE=true`) |
 | Stale-search guards | `0.6.0` (`b51b5ef`) | Replaced fork race guard in `CommandPalette` |
+| Work-group failure summary | `0.6.3` (`c52f721`) | Replaced fork `failureLabel` and `ext/i18n` `group.failed` overrides with upstream `failureSummary`; fork retains softer red styling (`text-[#c80000]/40 dark:text-red-400/38`) |

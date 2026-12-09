@@ -18,7 +18,6 @@ export const zh: Record<ExtMessageKey, string> = {
   "item.compactionCompleted": "已完成上下文压缩",
   "item.compactionFailed": "上下文压缩失败",
   "item.compactionCancelled": "已取消上下文压缩",
-  "group.failed": "{n} 步失败",
   "command.status": "查看会话状态",
   "command.idle": "空闲",
   "command.planUnavailable": "当前会话无法切换计划模式。",

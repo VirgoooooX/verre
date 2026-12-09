@@ -18,7 +18,6 @@ export const ko: Record<ExtMessageKey, string> = {
   "item.compactionCompleted": "컨텍스트 압축 완료",
   "item.compactionFailed": "컨텍스트 압축 실패",
   "item.compactionCancelled": "컨텍스트 압축 취소",
-  "group.failed": "{n}단계 실패",
   "command.status": "대화 상태 보기",
   "command.idle": "대기 중",
   "command.planUnavailable": "이 대화에서는 계획 모드로 전환할 수 없습니다.",

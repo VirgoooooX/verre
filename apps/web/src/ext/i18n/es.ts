@@ -18,7 +18,6 @@ export const es: Record<ExtMessageKey, string> = {
   "item.compactionCompleted": "Contexto comprimido",
   "item.compactionFailed": "No se pudo comprimir el contexto",
   "item.compactionCancelled": "Compresión del contexto cancelada",
-  "group.failed": "{n} con error",
   "command.status": "Mostrar el estado de la conversación",
   "command.idle": "Inactiva",
   "command.planUnavailable": "El modo de planificación no está disponible en esta conversación.",

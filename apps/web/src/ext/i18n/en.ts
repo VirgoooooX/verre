@@ -16,7 +16,6 @@ export const en = {
   "item.compactionCompleted": "Context compacted",
   "item.compactionFailed": "Context compaction failed",
   "item.compactionCancelled": "Context compaction cancelled",
-  "group.failed": "{n} failed",
   "command.status": "Show conversation status",
   "command.idle": "Idle",
   "command.planUnavailable": "Plan mode is unavailable in this conversation.",

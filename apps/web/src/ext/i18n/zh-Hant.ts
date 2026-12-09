@@ -18,7 +18,6 @@ export const zhHant: Record<ExtMessageKey, string> = {
   "item.compactionCompleted": "已完成上下文壓縮",
   "item.compactionFailed": "上下文壓縮失敗",
   "item.compactionCancelled": "已取消上下文壓縮",
-  "group.failed": "{n} 個步驟失敗",
   "command.status": "查看會話狀態",
   "command.idle": "閒置",
   "command.planUnavailable": "目前會話無法切換計畫模式。",
