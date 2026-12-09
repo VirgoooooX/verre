@@ -73,7 +73,7 @@ impl Antigravity {
         let acp_records = self.acp_records.lock().unwrap().clone();
         let [desktop_disk, cli_disk] = disk.await.map_err(internal)?;
         let (sessions, disk_error, disk_incomplete) =
-            combine_listings(acp_records, desktop_disk, cli_disk);
+            combine_listings(acp_records, desktop_disk, cli_disk, self.disk_resumable());
         let incomplete =
             disk_error.is_some() || disk_incomplete || (use_acp && !matches!(&acp, Ok(Some(_))));
         if sessions.is_empty() {
@@ -88,12 +88,23 @@ impl Antigravity {
             incomplete,
         })
     }
+
+    /// Whether CLI sessions the agent did not list can be continued. Before the agent has started
+    /// in this process, being installed is the best guess, so a scan that never asked it (or a
+    /// listing that came back empty) does not turn every session read-only; `attach` corrects a
+    /// wrong guess.
+    fn disk_resumable(&self) -> bool {
+        self.acp
+            .can_resume()
+            .unwrap_or_else(|| self.acp.snapshot().is_some_and(|info| info.installed))
+    }
 }
 
 fn combine_listings(
     acp_records: Vec<SessionRecord>,
     desktop_disk: Result<NativeListing>,
     cli_disk: Result<NativeListing>,
+    cli_resumable: bool,
 ) -> (
     Vec<SessionRecord>,
     Option<verre_agent_api::AgentError>,
@@ -114,6 +125,8 @@ fn combine_listings(
                 for (mut record, native_activity) in listing.records {
                     if let Some(acp) = acp_by_id.get(&record.native_id) {
                         merge_acp_record(&mut record, native_activity, acp);
+                    } else if record.source != ThreadSource::Desktop {
+                        record.resumable = cli_resumable;
                     }
                     sessions.insert(record.native_id.clone(), record);
                 }
@@ -286,7 +299,25 @@ impl Agent for Antigravity {
 
 #[cfg(test)]
 mod tests {
+    use verre_agent_acp::SpawnSpec;
+
     use super::*;
+
+    #[test]
+    fn disk_sessions_stay_resumable_until_the_agent_says_otherwise() {
+        let home = tempfile::tempdir().unwrap();
+        let adapter = |program: PathBuf| {
+            Antigravity::new(
+                AcpAgent::new("antigravity", "Antigravity", SpawnSpec::new(program)),
+                home.path().into(),
+            )
+        };
+        let missing = adapter(home.path().join("missing-agy"));
+        assert!(!missing.disk_resumable());
+        let installed = adapter(std::env::current_exe().unwrap());
+        assert_eq!(installed.acp.can_resume(), None);
+        assert!(installed.disk_resumable());
+    }
 
     #[test]
     fn only_cli_records_inherit_protocol_resumability() {
@@ -356,7 +387,7 @@ mod tests {
         ));
 
         let (sessions, disk_error, disk_incomplete) =
-            combine_listings(acp_records, desktop_disk, cli_disk);
+            combine_listings(acp_records, desktop_disk, cli_disk, true);
         assert!(disk_error.is_some());
         assert!(!disk_incomplete);
         let ids: Vec<_> = sessions.iter().map(|r| r.native_id.as_str()).collect();
@@ -375,10 +406,31 @@ mod tests {
         });
 
         let (sessions, disk_error, disk_incomplete) =
-            combine_listings(acp_records, Ok(NativeListing::default()), cli_disk);
+            combine_listings(acp_records, Ok(NativeListing::default()), cli_disk, true);
         assert!(disk_error.is_none());
         assert!(disk_incomplete);
         let ids: Vec<_> = sessions.iter().map(|r| r.native_id.as_str()).collect();
         assert_eq!(ids, vec!["acp-only"]);
+    }
+
+    #[test]
+    fn disk_only_cli_sessions_follow_resume_capability() {
+        for cli_resumable in [false, true] {
+            let mut desktop_record = sample_record("desktop", "Desktop", ThreadSource::Desktop);
+            desktop_record.resumable = false;
+            let desktop = NativeListing {
+                records: vec![(desktop_record, None)],
+                skipped_ids: HashSet::new(),
+            };
+            let cli = NativeListing {
+                records: vec![(sample_record("cli", "CLI", ThreadSource::Cli), None)],
+                skipped_ids: HashSet::new(),
+            };
+            let (sessions, _, _) = combine_listings(vec![], Ok(desktop), Ok(cli), cli_resumable);
+            assert_eq!(sessions[0].native_id, "cli");
+            assert_eq!(sessions[0].resumable, cli_resumable);
+            assert_eq!(sessions[1].native_id, "desktop");
+            assert!(!sessions[1].resumable);
+        }
     }
 }

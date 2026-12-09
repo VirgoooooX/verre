@@ -1,6 +1,6 @@
 # Verre X active fork features and optimizations
 
-This document is the current-state inventory of Verre X features, optimizations, and regression invariants that remain active relative to upstream [EveningStudy/verre](https://github.com/EveningStudy/verre) (accumulated from initial fork `0.4.5` through the current `HEAD` on top of upstream `0.6.3` / `4feda58`).
+This document is the current-state inventory of Verre X features, optimizations, and regression invariants that remain active relative to upstream [EveningStudy/verre](https://github.com/EveningStudy/verre) (accumulated from initial fork `0.4.5` through the current `HEAD` on top of upstream `0.6.4` / `6e2fb5a`).
 
 - **Sync decision policy:**
   - Preserve every active fork optimization and regression invariant below.
@@ -74,3 +74,4 @@ Capabilities originally built in Verre X that now use upstream implementations. 
 | Antigravity quota (`agy usage --json`) | `0.6.0` (`b51b5ef`) / `0.6.2` (`0be5295`) | Replaced custom quota probe in `0.6.0`; dropped remaining `< 1.5.22` CLI fallback in `0.6.2` to align fully with upstream `quota.rs` (including Windows `AGY_CLI_DISABLE_AUTO_UPDATE=true`) |
 | Stale-search guards | `0.6.0` (`b51b5ef`) | Replaced fork race guard in `CommandPalette` |
 | Work-group failure summary | `0.6.3` (`c52f721`) | Replaced fork `failureLabel` and `ext/i18n` `group.failed` overrides with upstream `failureSummary`; fork retains softer red styling (`text-[#c80000]/40 dark:text-red-400/38`) |
+| Antigravity session recovery and option caching | `0.6.4` (`8f3b8d5`) | The upstream listing refresh and cache safeguards also apply to fork sessions. The fork still filters empty preparation sessions, keeps per-model reasoning defaults, and requires confirmation of explicit option changes and saved permission or mode choices. |
