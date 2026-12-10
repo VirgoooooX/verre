@@ -115,7 +115,6 @@ struct Turn {
     active_tools: HashSet<String>,
     user: Option<Vec<ContentBlock>>,
     user_item_id: Option<String>,
-    usage: Option<TokenUsage>,
     steering: Steering,
     compaction_command: Option<CompactionCommand>,
 }
@@ -561,7 +560,7 @@ impl AcpSession {
                         && turn.active_tools.is_empty()
                 })
             {
-                Self::finish_prompt(&mut state, StopReason::EndTurn);
+                Self::finish_prompt(&mut state, StopReason::EndTurn, None);
                 drop(state);
                 session.refresh_context();
                 session.refresh_quota();
@@ -629,7 +628,11 @@ impl AcpSession {
                     "end_turn" | "max_tokens" | "max_turn_requests" | "refusal"
                 )
             });
-        let end_item_id = Self::finish_prompt(&mut state, reason);
+        let usage = reply
+            .as_ref()
+            .ok()
+            .and_then(|value| completed_prompt_usage(&value["usage"]));
+        let end_item_id = Self::finish_prompt(&mut state, reason, usage);
         if confirmed {
             state.emit(SessionEvent::TurnConfirmed { end_item_id });
         }
@@ -711,7 +714,7 @@ impl AcpSession {
         });
     }
 
-    fn finish_prompt(state: &mut State, reason: StopReason) -> String {
+    fn finish_prompt(state: &mut State, reason: StopReason, usage: Option<TokenUsage>) -> String {
         state.flush_user();
         state.end_message();
         state.clear_steering();
@@ -722,7 +725,7 @@ impl AcpSession {
             end_item_id.clone(),
             ItemKind::TurnEnd {
                 stop_reason: reason,
-                usage: turn.usage.clone(),
+                usage,
                 duration_ms: u64::try_from(turn.since.elapsed().as_millis()).ok(),
             },
         );
@@ -902,7 +905,7 @@ impl Session for AcpSession {
                     turn.autonomous && turn.pending == 0 && turn.active_tools.is_empty()
                 })
             {
-                Self::finish_prompt(&mut state, StopReason::EndTurn);
+                Self::finish_prompt(&mut state, StopReason::EndTurn, None);
             }
             let session_running = state.turn.is_some();
             if let Some(turn) = state.turn.as_mut().filter(|_| self.kiro_steering) {
@@ -948,7 +951,6 @@ impl Session for AcpSession {
                         active_tools: HashSet::new(),
                         user: Some(content),
                         user_item_id: None,
-                        usage: None,
                         steering: Steering::default(),
                         compaction_command,
                     });
@@ -993,7 +995,7 @@ impl Session for AcpSession {
                 if state.turn.as_ref().is_some_and(|turn| {
                     turn.id == *expected && turn.autonomous && turn.pending == 0
                 }) {
-                    Self::finish_prompt(&mut state, StopReason::Cancelled);
+                    Self::finish_prompt(&mut state, StopReason::Cancelled, None);
                 }
             }
         } else if let (Some(turn_id), Some(session)) = (turn_id, self.connection.session(&self.id))
@@ -1004,7 +1006,7 @@ impl Session for AcpSession {
                 if let Some(session) = session.upgrade() {
                     let mut state = session.state.lock().unwrap();
                     if state.turn.as_ref().is_some_and(|turn| turn.id == turn_id) {
-                        Self::finish_prompt(&mut state, StopReason::Cancelled);
+                        Self::finish_prompt(&mut state, StopReason::Cancelled, None);
                     }
                 }
             });
@@ -1238,7 +1240,6 @@ impl State {
             active_tools: HashSet::new(),
             user: None,
             user_item_id: None,
-            usage: None,
             steering: Steering::default(),
             compaction_command: None,
         });
@@ -1753,8 +1754,7 @@ impl State {
             return;
         }
         self.usage.total = Some(usage.clone());
-        if let Some(turn) = &mut self.turn {
-            turn.usage = Some(usage.clone());
+        if self.turn.is_some() {
             self.usage.last_turn = Some(usage);
         }
         self.emit(SessionEvent::Usage(self.usage.clone()));
@@ -1770,12 +1770,6 @@ impl State {
                 changed |= snapshot.context_used != used || snapshot.context_window != window;
                 snapshot.context_used = used;
                 snapshot.context_window = window;
-            }
-        }
-        if context.is_none() {
-            if let Some(usage) = self.turn.as_mut().and_then(|turn| turn.usage.as_mut()) {
-                usage.context_used = None;
-                usage.context_window = None;
             }
         }
         if changed {
@@ -1826,8 +1820,58 @@ fn replay_turns(items: Vec<ItemDraft>) -> Vec<ItemDraft> {
     replay
 }
 
+fn completed_prompt_usage(value: &Value) -> Option<TokenUsage> {
+    let total = value["totalTokens"].as_u64()?;
+    let output = value["outputTokens"].as_u64()?;
+    let input = value["inputTokens"].as_u64()?;
+    let cached = value["cachedReadTokens"].as_u64();
+    let written = value["cachedWriteTokens"].as_u64().unwrap_or(0);
+    let thought = value["thoughtTokens"].as_u64();
+    let including_cache = input
+        .checked_add(cached.unwrap_or(0))?
+        .checked_add(written)?;
+    let mut breakdowns = [
+        (input, output),
+        (including_cache, output),
+        (input, output.checked_add(thought.unwrap_or(0))?),
+        (including_cache, output.checked_add(thought.unwrap_or(0))?),
+    ]
+    .into_iter()
+    .filter(|&(i, o)| i.checked_add(o) == Some(total));
+    let (input, output) = breakdowns.next()?;
+    if breakdowns.any(|pair| pair != (input, output)) {
+        return None;
+    }
+    Some(TokenUsage {
+        input: Some(input),
+        output: Some(output),
+        cached_input: cached.filter(|&read| read <= input),
+        reasoning: thought,
+        ..TokenUsage::default()
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn prompt_usage_normalizes_inclusive_and_exclusive_cache_counts() {
+        let inclusive = super::completed_prompt_usage(&serde_json::json!({
+            "totalTokens": 120, "inputTokens": 100, "outputTokens": 20, "cachedReadTokens": 70
+        }))
+        .unwrap();
+        let exclusive = super::completed_prompt_usage(&serde_json::json!({
+            "totalTokens": 120, "inputTokens": 25, "outputTokens": 20,
+            "cachedReadTokens": 70, "cachedWriteTokens": 5
+        }))
+        .unwrap();
+        assert_eq!(inclusive, exclusive);
+        assert_eq!(inclusive.cached_input, Some(70));
+        assert!(
+            super::completed_prompt_usage(&serde_json::json!({"used": 100, "size": 1000}))
+                .is_none()
+        );
+    }
+
     use tokio::sync::mpsc;
 
     use super::*;
@@ -1911,7 +1955,7 @@ mod tests {
             state.set_commands(&json!([{ "name": "compact" }]));
             assert!(std::iter::from_fn(|| events.try_recv().ok())
                 .any(|event| { event == SessionEvent::compaction_progress(&id, true) }));
-            AcpSession::finish_prompt(&mut state, reason);
+            AcpSession::finish_prompt(&mut state, reason, None);
             let events: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
             assert!(events.contains(&SessionEvent::compaction_progress(&id, false)));
             assert!(events.iter().any(|event| matches!(event, SessionEvent::Item(draft)
@@ -1938,7 +1982,7 @@ mod tests {
                     "test",
                 );
             }
-            AcpSession::finish_prompt(&mut state, StopReason::EndTurn);
+            AcpSession::finish_prompt(&mut state, StopReason::EndTurn, None);
             let outcomes: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
                 .filter_map(|event| match event {
                     SessionEvent::Item(draft)
@@ -2071,7 +2115,7 @@ mod tests {
             .unwrap();
         assert!(fourth.1 > third.1);
 
-        AcpSession::finish_prompt(&mut state, StopReason::EndTurn);
+        AcpSession::finish_prompt(&mut state, StopReason::EndTurn, None);
         assert!(state.turn.is_none());
         let drained: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
         assert!(!drained
@@ -2145,7 +2189,7 @@ mod tests {
             true,
             "antigravity",
         );
-        AcpSession::finish_prompt(&mut state, StopReason::EndTurn);
+        AcpSession::finish_prompt(&mut state, StopReason::EndTurn, None);
         assert!(state.turn.is_none());
         assert!(state.is_late_terminal_tool_update(&json!({
             "toolCallId": "done",

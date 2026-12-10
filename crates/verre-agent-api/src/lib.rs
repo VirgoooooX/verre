@@ -254,6 +254,7 @@ pub enum SessionEvent {
     Options(Vec<ConfigOption>),
     Commands(Vec<SlashCommand>),
     Usage(ThreadUsage),
+    ContextUsage(Option<(u64, u64)>),
     /// Full replacement of the messages the agent itself holds in its native queue.
     Queue(Vec<QueuedMessage>),
     AuthRequired,

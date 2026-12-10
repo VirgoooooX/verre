@@ -44,7 +44,8 @@ struct State {
     settings_revision: u64,
     counter: u64,
     usage: ThreadUsage,
-    usage_turn: Option<String>,
+    turn_usage_baseline: Option<verre_proto::TokenUsage>,
+    turn_usage: Option<verre_proto::TokenUsage>,
     selected: BTreeMap<String, String>,
     items: HashMap<String, ItemDraft>,
     compactions: HashMap<String, Option<String>>,
@@ -53,6 +54,15 @@ struct State {
     pending: HashMap<String, Pending>,
     pending_users: VecDeque<String>,
     user_aliases: HashMap<String, String>,
+}
+
+impl State {
+    fn clear_context_usage(&mut self) {
+        if let Some(last) = &mut self.usage.last_turn {
+            last.context_used = None;
+            last.context_window = None;
+        }
+    }
 }
 
 impl Live {
@@ -324,7 +334,8 @@ impl Live {
         state.last_completed = None;
         state.usage.last_turn = None;
         state.usage.total = None;
-        state.usage_turn = None;
+        state.turn_usage_baseline = None;
+        state.turn_usage = None;
         state.items.clear();
         state.reasoning.clear();
         state.pending_users.clear();
@@ -399,7 +410,12 @@ impl Live {
         match method {
             "turn/started" => {
                 state.revision += 1;
-                state.active = string(&params["turn"], "id");
+                let active = string(&params["turn"], "id");
+                if state.active != active {
+                    state.turn_usage_baseline = state.usage.total.clone();
+                    state.turn_usage = None;
+                }
+                state.active = active;
                 self.emit(SessionEvent::Status(status(&state, &Value::Null)));
             }
             "turn/completed" => {
@@ -435,9 +451,12 @@ impl Live {
                     state.manual_compaction = false;
                     self.emit(SessionEvent::compaction_progress(MANUAL_COMPACTION, false));
                 }
-                let usage = (state.usage_turn.as_deref() == id)
-                    .then(|| state.usage.last_turn.clone())
-                    .flatten();
+                let usage = if confirmed {
+                    state.turn_usage_baseline = None;
+                    state.turn_usage.take()
+                } else {
+                    None
+                };
                 if let Some(end) = mapping::turn_end(turn, usage) {
                     let end_item_id = end.id.clone();
                     self.emit(SessionEvent::Item(end));
@@ -470,6 +489,7 @@ impl Live {
             "thread/settings/updated" => {
                 let settings = &params["threadSettings"];
                 state.settings_revision += 1;
+                let previous = state.selected.get("model").cloned();
                 for (id, value) in [
                     ("model", &settings["model"]),
                     ("effort", &settings["effort"]),
@@ -483,7 +503,11 @@ impl Live {
                     }
                 }
                 update_access(&mut state.selected, settings, "sandboxPolicy");
-                self.emit(SessionEvent::Model(state.selected.get("model").cloned()));
+                let model = state.selected.get("model").cloned();
+                if previous != model {
+                    state.clear_context_usage();
+                }
+                self.emit(SessionEvent::Model(model));
                 self.emit(SessionEvent::Options(self.catalog.options(&state.selected)));
             }
             "thread/name/updated" => {
@@ -494,9 +518,21 @@ impl Live {
             "thread/tokenUsage/updated" => {
                 let usage = &params["tokenUsage"];
                 let window = usage["modelContextWindow"].as_u64();
-                state.usage.last_turn = mapping::tokens(&usage["last"], window);
+                state.usage.last_turn = mapping::tokens(&usage["last"], window).map(|mut last| {
+                    last.context_used = usage["last"]["totalTokens"].as_u64();
+                    last
+                });
                 state.usage.total = mapping::tokens(&usage["total"], window);
-                state.usage_turn = turn.map(str::to_owned);
+                if turn.is_some() && state.active.as_deref() == turn {
+                    if let (Some(total), Some(last)) =
+                        (state.usage.total.clone(), state.usage.last_turn.clone())
+                    {
+                        let baseline = state
+                            .turn_usage_baseline
+                            .get_or_insert_with(|| mapping::usage_since(&total, &last));
+                        state.turn_usage = Some(mapping::usage_since(&total, baseline));
+                    }
+                }
                 self.emit(SessionEvent::Usage(state.usage.clone()));
             }
             "item/started" | "item/completed" => {
@@ -1007,10 +1043,11 @@ impl Session for Live {
             return Ok(self.catalog.options(&state.selected));
         }
         let options = self.catalog.options(&selected);
-        state.selected = selected;
-        if option_id == "model" {
+        if option_id == "model" && state.selected.get("model") != selected.get("model") {
+            state.clear_context_usage();
             self.emit(SessionEvent::Model(Some(value.into())));
         }
+        state.selected = selected;
         self.emit(SessionEvent::Options(options.clone()));
         Ok(options)
     }

@@ -582,6 +582,17 @@ pub(crate) fn turn_end(turn: &Value, usage: Option<TokenUsage>) -> Option<ItemDr
     })
 }
 
+pub fn usage_since(total: &TokenUsage, baseline: &TokenUsage) -> TokenUsage {
+    let diff = |end: Option<u64>, start: Option<u64>| end?.checked_sub(start?);
+    TokenUsage {
+        input: diff(total.input, baseline.input),
+        cached_input: diff(total.cached_input, baseline.cached_input),
+        output: diff(total.output, baseline.output),
+        reasoning: diff(total.reasoning, baseline.reasoning),
+        ..TokenUsage::default()
+    }
+}
+
 pub(crate) fn tokens(raw: &Value, window: Option<u64>) -> Option<TokenUsage> {
     raw.as_object()?;
     Some(TokenUsage {

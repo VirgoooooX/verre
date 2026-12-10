@@ -28,6 +28,8 @@ import {
 } from "lucide-react";
 import { memo, useLayoutEffect, useRef, useState } from "react";
 import type { ItemOf, ToolKind } from "~/api/types";
+import { AnswerStats } from "~/ext/answer-stats/AnswerStats";
+import { usePrefs } from "~/state/prefs";
 import { QuestionPanel } from "~/ext/questions/QuestionPanel";
 import { htmlLangTag, type Translate, useLang, useT } from "~/i18n";
 import { clockTime, formatDuration, formatTokens } from "~/lib/format";
@@ -625,6 +627,7 @@ export const TurnEnd = memo(function TurnEnd({
 }) {
   const t = useT();
   const forkText = forkLabel ?? t("item.forkFromHere");
+  const showStats = usePrefs((s) => s.showAnswerStats);
   const stopLabel = item.stopReason !== "end_turn" ? t(`item.stop.${item.stopReason}`) : null;
   const duration = item.durationMs != null ? t("item.turnEnd", { duration: formatDuration(item.durationMs) }) : null;
   const tokens =
@@ -636,7 +639,7 @@ export const TurnEnd = memo(function TurnEnd({
 
   const meta = duration ?? tokens;
   return (
-    <div className="group/turn-footer flex items-center gap-2 px-0.5 pt-0.5 text-[11px] tabular-nums text-muted-foreground/75">
+    <div className="group/turn-footer flex flex-wrap items-center gap-x-2 gap-y-0 px-0.5 pt-0.5 text-[11px] tabular-nums text-muted-foreground/75">
       {stopLabel ? (
         <span className={cn("font-medium", item.stopReason === "error" ? "text-error-foreground" : "text-warning-foreground")}>
           {stopLabel}
@@ -659,7 +662,9 @@ export const TurnEnd = memo(function TurnEnd({
           ) : null}
         </div>
       ) : null}
-      {meta ? (
+      {showStats && (duration || item.usage?.input != null || item.usage?.output != null) ? (
+        <AnswerStats item={item} />
+      ) : meta ? (
         duration && tokens ? (
           <Tip label={tokens}>
             <span className="cursor-default select-none">{duration}</span>

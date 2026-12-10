@@ -495,8 +495,8 @@ export function Composer(props: ComposerProps) {
       if (statusCommand && props.conversation) {
         if (attachments.length || mentioned.length) throw new Error("Native commands do not accept attachments");
         const session = props.conversation;
-        const used = props.usage?.lastTurn?.contextUsed ?? props.usage?.lastTurn?.input;
-        const contextWindow = props.usage?.lastTurn?.contextWindow ?? props.usage?.total?.contextWindow;
+        const used = props.usage?.lastTurn?.contextUsed;
+        const contextWindow = props.usage?.lastTurn?.contextWindow;
         const limits = rateLimitSource(props.usage, props.switchingHarness ? undefined : props.agent).limits;
         setCommandResult([
           [session.agentId, session.model].filter(Boolean).join(" · "),

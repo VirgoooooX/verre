@@ -30,7 +30,7 @@ use verre_proto::{
 };
 
 pub use binary::resolve_binary;
-pub use mapping::user_content;
+pub use mapping::{usage_since, user_content};
 
 const SOURCE_KINDS: &[&str] = &[
     "cli",

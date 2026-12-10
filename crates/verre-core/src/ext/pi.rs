@@ -78,8 +78,46 @@ fn safe_log(line: &str) -> bool {
     !(value["type"] == "response"
         && matches!(
             value["command"].as_str(),
-            Some("get_available_models" | "get_state" | "get_commands")
+            Some("get_available_models" | "get_state" | "get_commands" | "get_session_stats")
         ))
+}
+
+fn add_message_usage(total: &mut Option<TokenUsage>, usage: &Value) {
+    let read = usage["cacheRead"].as_u64();
+    let write = usage["cacheWrite"].as_u64();
+    let output = usage["output"].as_u64();
+    let input = usage["input"]
+        .as_u64()
+        .zip(read)
+        .zip(write)
+        .and_then(|((input, read), write)| input.checked_add(read)?.checked_add(write));
+    let mut next = TokenUsage {
+        input,
+        output,
+        cached_input: read,
+        reasoning: usage["reasoning"].as_u64(),
+        ..TokenUsage::default()
+    };
+    if let Some(previous) = total.as_ref() {
+        let add = |left: Option<u64>, right: Option<u64>| left?.checked_add(right?);
+        next.input = add(previous.input, next.input);
+        next.output = add(previous.output, next.output);
+        next.cached_input = add(previous.cached_input, next.cached_input);
+        next.reasoning = add(previous.reasoning, next.reasoning);
+    }
+    *total = Some(next);
+}
+
+/// Pi reports the live context estimate only through `get_session_stats`;
+/// per-message usage never carries the window size.
+fn context_usage(stats: &Value) -> Option<(u64, u64)> {
+    let context = &stats["contextUsage"];
+    Some((
+        context["tokens"].as_u64()?,
+        context["contextWindow"]
+            .as_u64()
+            .filter(|&window| window > 0)?,
+    ))
 }
 
 struct PendingDialog {
@@ -101,7 +139,8 @@ struct Live {
     message: Option<String>,
     started: Option<Instant>,
     reason: Option<StopReason>,
-    usage: Option<TokenUsage>,
+    context_request: Option<String>,
+    turn_usage: Option<TokenUsage>,
     text_started: bool,
     thinking_started: bool,
     tools: HashMap<String, ToolCall>,
@@ -216,6 +255,9 @@ impl Rpc {
                         str_at(&record, "error").unwrap_or("Pi command rejected"),
                     ))
                 };
+                if record["command"] == "get_session_stats" {
+                    self.merge_context_usage(str_at(&record, "id"), response.as_ref().ok());
+                }
                 let pending =
                     str_at(&record, "id").and_then(|id| self.pending.lock().unwrap().remove(id));
                 if let Some(tx) = pending {
@@ -269,6 +311,9 @@ impl Rpc {
                 } else {
                     live.auto_compaction.take().unwrap_or_else(compaction_id)
                 };
+                if outcome == Some(CompactionOutcome::Completed) {
+                    self.invalidate_context(&mut live);
+                }
                 self.finish_compaction(id, live.turn.as_deref(), outcome, error);
             }
             Some("agent_start") => {
@@ -283,8 +328,7 @@ impl Rpc {
                     Some("user") => {
                         live.turn = Some(message_id(message));
                         live.reason = None;
-                        live.usage = None;
-                        live.started = Some(Instant::now());
+                        live.started.get_or_insert_with(Instant::now);
                     }
                     Some("assistant") => {
                         live.message = Some(message_id(message));
@@ -353,12 +397,7 @@ impl Rpc {
                 if message["role"] == "assistant" {
                     live.reason = Some(stop_reason(message));
                     let usage = &message["usage"];
-                    live.usage = Some(TokenUsage {
-                        input: usage["input"].as_u64(),
-                        output: usage["output"].as_u64(),
-                        cached_input: usage["cacheRead"].as_u64(),
-                        ..Default::default()
-                    });
+                    add_message_usage(&mut live.turn_usage, usage);
                     live.message = None;
                 }
             }
@@ -403,7 +442,10 @@ impl Rpc {
                     ItemKind::ToolCall(value),
                 )));
             }
-            Some("agent_settled") => self.settle(record["aborted"] == true, None),
+            Some("agent_settled") => {
+                self.settle(record["aborted"] == true, None);
+                self.refresh_context_usage().await;
+            }
             Some("queue_update") => self.emit(SessionEvent::Queue(native_queue(&record))),
             _ => {}
         }
@@ -469,13 +511,14 @@ impl Rpc {
                 reason,
                 Some(crate::now()),
                 duration,
-                live.usage.take(),
+                live.turn_usage.take(),
             );
             let id = end.id.clone();
             self.emit(SessionEvent::Item(end));
             self.emit(SessionEvent::TurnConfirmed { end_item_id: id });
         }
         live.started = None;
+        live.turn_usage = None;
         live.message = None;
         live.reason = None;
         live.tools.clear();
@@ -725,6 +768,31 @@ impl Rpc {
     async fn state(&self) -> Result<Value> {
         self.request(json!({"type":"get_state"})).await
     }
+    /// Only writes the request: this runs on the stdout reader task, which
+    /// must stay free to deliver the reply that `on_record` merges.
+    async fn refresh_context_usage(&self) {
+        let id = self.id();
+        self.live.lock().unwrap().context_request = Some(id.clone());
+        if self
+            .write(&json!({"id": id, "type": "get_session_stats"}))
+            .await
+            .is_err()
+        {
+            self.merge_context_usage(Some(&id), None);
+        }
+    }
+    fn merge_context_usage(&self, id: Option<&str>, data: Option<&Value>) {
+        let mut live = self.live.lock().unwrap();
+        if id.is_some() && id == live.context_request.as_deref() {
+            live.context_request = None;
+            self.emit(SessionEvent::ContextUsage(data.and_then(context_usage)));
+        }
+    }
+
+    fn invalidate_context(&self, live: &mut Live) {
+        live.context_request = None;
+        self.emit(SessionEvent::ContextUsage(None));
+    }
     async fn option(&self, id: &str, value: &str) -> Result<()> {
         let command = match id {
             "model" => {
@@ -890,6 +958,7 @@ impl PiAgent {
             rpc.option("thinking", value).await?;
         }
         let options = rpc.options().await?;
+        rpc.refresh_context_usage().await;
         let session = Arc::new(PiSession {
             id,
             rpc,
@@ -1152,6 +1221,9 @@ impl Session for PiSession {
                     Ok(_) => (CompactionOutcome::Completed, None),
                     Err(error) => (CompactionOutcome::Failed, Some(error.message)),
                 };
+                if outcome == CompactionOutcome::Completed {
+                    rpc.invalidate_context(&mut live);
+                }
                 rpc.finish_compaction(id, None, Some(outcome), error);
             }
         });
@@ -1159,10 +1231,17 @@ impl Session for PiSession {
     }
     async fn set_option(&self, id: &str, value: &str) -> Result<Vec<ConfigOption>> {
         self.rpc.option(id, value).await?;
+        if id == "model" {
+            self.rpc
+                .invalidate_context(&mut self.rpc.live.lock().unwrap());
+        }
         let options = self.rpc.options().await?;
         let result = options.options.clone();
         *self.options.lock().unwrap() = options;
         self.rpc.emit(SessionEvent::Options(result.clone()));
+        if id == "model" {
+            self.rpc.refresh_context_usage().await;
+        }
         Ok(result)
     }
     async fn respond(&self, id: &str, resolution: RequestResolution) -> Result<()> {
@@ -1207,5 +1286,40 @@ mod tests {
     fn native_queue_tolerates_missing_buckets() {
         let messages = native_queue(&json!({"type": "queue_update", "steering": []}));
         assert!(messages.is_empty());
+    }
+
+    #[test]
+    fn answer_usage_sums_model_calls_and_counts_cache_reads_once() {
+        let mut total = None;
+        super::add_message_usage(
+            &mut total,
+            &json!({
+                "input": 10, "output": 5, "cacheRead": 30, "cacheWrite": 2
+            }),
+        );
+        super::add_message_usage(
+            &mut total,
+            &json!({
+                "input": 20, "output": 7, "cacheRead": 40, "cacheWrite": 4
+            }),
+        );
+        let total = total.unwrap();
+        assert_eq!(total.input, Some(106));
+        assert_eq!(total.output, Some(12));
+        assert_eq!(total.cached_input, Some(70));
+    }
+
+    #[test]
+    fn context_usage_requires_both_tokens_and_window() {
+        use super::context_usage;
+        assert_eq!(
+            context_usage(&json!({"contextUsage": {"tokens": 60000, "contextWindow": 200000}})),
+            Some((60000, 200000))
+        );
+        assert_eq!(context_usage(&json!({"tokens": {"input": 5}})), None);
+        assert_eq!(
+            context_usage(&json!({"contextUsage": {"tokens": null, "contextWindow": 200000}})),
+            None
+        );
     }
 }

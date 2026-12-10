@@ -1,6 +1,6 @@
 # Verre X active fork features and optimizations
 
-This document is the current-state inventory of Verre X `0.6.5` features, optimizations, and regression invariants relative to upstream [EveningStudy/verre](https://github.com/EveningStudy/verre) `0.6.4` / `6e2fb5a`.
+This document is the current-state inventory of Verre X `0.6.6` features, optimizations, and regression invariants relative to upstream [EveningStudy/verre](https://github.com/EveningStudy/verre) `0.6.4` / `6e2fb5a`.
 
 - **Sync decision policy:**
   - Preserve every active fork optimization and regression invariant below.
@@ -25,6 +25,7 @@ This document is the current-state inventory of Verre X `0.6.5` features, optimi
 
 ## 3. Composer, model picker, and `@` mentions
 
+- **Answer statistics:** The opt-in [answer footer](../apps/web/src/ext/answer-stats/AnswerStats.tsx) shows elapsed time and average output rate. Its details show the completed turn’s token breakdown and cache hit rate when available. Keep context-window occupancy and account quota separate from the turn statistics. The composer requires an agent-reported context count and window. Pi refreshes them on live attachment, turn completion, and model changes, and clears its reading after compaction. Detached Pi history uses the latest context already observed by this host session when available.
 - **Unified harness & model picker:** [HarnessModelPicker.tsx](../apps/web/src/ext/model-picker/HarnessModelPicker.tsx), [ComposerUsage.tsx](../apps/web/src/ext/model-picker/ComposerUsage.tsx), [service_ext.rs](../crates/verre-core/src/ext/service_ext.rs). Combines harness, model, reasoning effort, permission policy, favorites, and quota pools; keeps the composer stable across harness switches with usage surfaced cleanly; applies host defaults, per-model reasoning defaults, and per-project permission overrides. Because `Composer.tsx` replaces upstream's multi-`OptionPicker` control row with `HarnessModelPicker`, Verre X intentionally omits upstream's `composerFit.ts` overflow-measurement code.
 - **Directory browsing in `@` mention menu:** [files.rs](../crates/verre-core/src/files.rs), [Composer.tsx](../apps/web/src/components/chat/Composer.tsx), `FsFindParams` / `FsFindResult` in [rpc.rs](../crates/verre-proto/src/rpc.rs). Supports browsing workspace directories inside the composer `@` menu and removes the active `@` file mention when cancelling.
 - **No built-in voice engine:** Removes upstream offline dictation, custom transcription endpoints, microphone controls, and `crates/verre-core/src/voice*` / `VoiceButton.tsx` / `audioRecorder.ts`. System dictation and IMEs work directly in the composer; older config files containing voice settings remain readable.

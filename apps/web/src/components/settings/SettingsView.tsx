@@ -74,6 +74,7 @@ import {
   setChatWidth,
   setCodeWrap,
   setComposerShowContext,
+  setShowAnswerStats,
   setComposerShowLimits,
   setFontMono,
   setFontSans,
@@ -1231,6 +1232,7 @@ function ThreadsSection() {
   const showLimits = usePrefs((s) => s.composerShowLimits);
   const usageDisplay = usePrefs((s) => s.usageDisplay);
   const showContext = usePrefs((s) => s.composerShowContext);
+  const showAnswerStats = usePrefs((s) => s.showAnswerStats);
   const sidebarOrder = usePrefs((s) => s.sidebarOrder);
   const hideDisabled = usePrefs((s) => s.hideDisabledAgentHistory);
   const limitsMode: "off" | UsageDisplay = showLimits ? usageDisplay : "off";
@@ -1256,6 +1258,9 @@ function ThreadsSection() {
         </Row>
         <Row label={t("settings.composerShowContext")}>
           <Switch checked={showContext} aria-label={t("settings.composerShowContext")} onCheckedChange={setComposerShowContext} />
+        </Row>
+        <Row label={t("answerStats.setting")}>
+          <Switch checked={showAnswerStats} aria-label={t("answerStats.setting")} onCheckedChange={setShowAnswerStats} />
         </Row>
       </Group>
       <SubTitle>{t("settings.sidebarHistory")}</SubTitle>

@@ -326,13 +326,15 @@ pub(super) fn user_entry_after_turn(path: &Path, turn: &str) -> Result<Option<St
 fn transcript(rows: &[Value]) -> Transcript {
     let mut items = Vec::new();
     let mut turn: Option<String> = None;
-    let mut last_assistant: Option<(StopReason, Option<i64>, Option<u64>)> = None;
+    let mut last_assistant: Option<(StopReason, Option<i64>)> = None;
     let mut tools = BTreeMap::<String, ToolCall>::new();
+    let mut usage = None;
     let finish = |items: &mut Vec<ItemDraft>,
                   turn: &Option<String>,
-                  last: &mut Option<(StopReason, Option<i64>, Option<u64>)>| {
-        if let (Some(turn), Some((reason, ts, duration))) = (turn, last.take()) {
-            items.push(ItemDraft::turn_end(turn, reason, ts, duration, None));
+                  last: &mut Option<(StopReason, Option<i64>)>,
+                  usage: &mut Option<verre_proto::TokenUsage>| {
+        if let (Some(turn), Some((reason, ts))) = (turn, last.take()) {
+            items.push(ItemDraft::turn_end(turn, reason, ts, None, usage.take()));
         }
     };
     for row in active_branch(rows) {
@@ -342,11 +344,12 @@ fn transcript(rows: &[Value]) -> Transcript {
         let message = &row["message"];
         match message["role"].as_str() {
             Some("user") => {
-                finish(&mut items, &turn, &mut last_assistant);
+                finish(&mut items, &turn, &mut last_assistant, &mut usage);
                 turn = Some(message_id(message));
                 items.extend(message_items(message, turn.as_deref()));
             }
             Some("assistant") => {
+                super::add_message_usage(&mut usage, &message["usage"]);
                 items.extend(message_items(message, turn.as_deref()));
                 for part in message["content"]
                     .as_array()
@@ -371,11 +374,7 @@ fn transcript(rows: &[Value]) -> Transcript {
                         ));
                     }
                 }
-                last_assistant = Some((
-                    stop_reason(message),
-                    message["timestamp"].as_i64(),
-                    message["durationMs"].as_u64(),
-                ));
+                last_assistant = Some((stop_reason(message), message["timestamp"].as_i64()));
             }
             Some("toolResult") => {
                 if let Some(id) = str_at(message, "toolCallId") {
@@ -410,7 +409,7 @@ fn transcript(rows: &[Value]) -> Transcript {
             _ => {}
         }
     }
-    finish(&mut items, &turn, &mut last_assistant);
+    finish(&mut items, &turn, &mut last_assistant, &mut usage);
     Transcript {
         items,
         ..Default::default()

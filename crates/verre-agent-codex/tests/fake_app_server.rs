@@ -334,7 +334,12 @@ fn app_server() {
                 send(event(
                     "thread/tokenUsage/updated",
                     json!({"threadId": "thread-1", "turnId": "turn-1",
-                    "tokenUsage": {"last": {"inputTokens": 10}, "total": {"inputTokens": 20}, "modelContextWindow": 100}}),
+                    "tokenUsage": {"last": {"inputTokens": 10, "outputTokens": 4}, "total": {"inputTokens": 20, "outputTokens": 9}, "modelContextWindow": 100}}),
+                ));
+                send(event(
+                    "thread/tokenUsage/updated",
+                    json!({"threadId": "thread-1", "turnId": "turn-1",
+                    "tokenUsage": {"last": {"inputTokens": 11, "outputTokens": 3, "totalTokens": 14}, "total": {"inputTokens": 31, "outputTokens": 12}, "modelContextWindow": 100}}),
                 ));
                 send(event(
                     "account/rateLimits/updated",
@@ -741,19 +746,24 @@ async fn test_adapter() {
     loop {
         match recv(&mut events).await {
             SessionEvent::Usage(usage) if usage.rate_limits.len() == 2 => {
-                assert_eq!(usage.last_turn.unwrap().input, Some(10));
+                let last = usage.last_turn.unwrap();
+                assert_eq!(last.input, Some(11));
+                assert_eq!(last.context_used, Some(14));
+                assert_eq!(last.context_window, Some(100));
                 assert_eq!(usage.rate_limits[0].used_percent, 7.0);
                 assert_eq!(usage.rate_limits[1].used_percent, 32.0);
                 merged_usage = true;
             }
             SessionEvent::Item(item) => {
-                if matches!(
-                    item.kind,
-                    ItemKind::TurnEnd {
-                        stop_reason: StopReason::Cancelled,
-                        ..
-                    }
-                ) {
+                if let ItemKind::TurnEnd {
+                    stop_reason: StopReason::Cancelled,
+                    usage,
+                    ..
+                } = item.kind
+                {
+                    let usage = usage.expect("turn totals");
+                    assert_eq!(usage.input, Some(21));
+                    assert_eq!(usage.output, Some(7));
                     break;
                 }
             }

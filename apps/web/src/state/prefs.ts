@@ -136,6 +136,7 @@ export interface PrefsData {
   composerShowLimits?: boolean;
   /** Show the context-window ring in the composer footer. */
   composerShowContext?: boolean;
+  showAnswerStats?: boolean;
   /** Whether rate limits read as percent remaining (default) or percent used. */
   usageDisplay?: UsageDisplay;
   favoriteModels?: {agentId:string;value:string;label:string}[];
@@ -335,6 +336,7 @@ interface UiPrefs {
   paperGrain: boolean;
   composerShowLimits: boolean;
   composerShowContext: boolean;
+  showAnswerStats: boolean;
   usageDisplay: UsageDisplay;
   keybindings: Record<string, string>;
   sendKey: SendKeyPref;
@@ -377,6 +379,7 @@ function derived(prefs: PrefsData): UiPrefs {
     paperGrain: prefs.paperGrain === true,
     composerShowLimits: prefs.composerShowLimits !== false,
     composerShowContext: prefs.composerShowContext !== false,
+    showAnswerStats: prefs.showAnswerStats === true,
     usageDisplay: prefs.usageDisplay === "used" ? "used" : "remaining",
     keybindings: keybindings(prefs.keybindings),
     sendKey: pick(prefs.sendKey, SEND_KEY_PREFS, "enter", null),
@@ -672,6 +675,11 @@ export function setDrawerWidth(width: number) {
 export function setComposerShowLimits(composerShowLimits: boolean) {
   savePrefs({ composerShowLimits });
   usePrefs.setState({ composerShowLimits });
+}
+
+export function setShowAnswerStats(showAnswerStats: boolean) {
+  savePrefs({ showAnswerStats });
+  usePrefs.setState({ showAnswerStats });
 }
 
 export function setComposerShowContext(composerShowContext: boolean) {

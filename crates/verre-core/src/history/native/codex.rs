@@ -423,6 +423,21 @@ pub(in crate::history) fn fallback(root: &Path, id: &str) -> Result<Option<Trans
     if let Some(mut transcript) = projection {
         if let Ok(rollout) = rollout {
             transcript.usage = rollout.usage;
+            let mut ends: HashMap<_, _> = rollout
+                .items
+                .into_iter()
+                .filter(|item| matches!(item.kind, ItemKind::TurnEnd { .. }))
+                .filter_map(|item| Some((item.turn_id.clone()?, item)))
+                .collect();
+            let mut items = Vec::new();
+            for item in std::mem::take(&mut transcript.items).into_iter().rev() {
+                if let Some(end) = item.turn_id.as_ref().and_then(|turn| ends.remove(turn)) {
+                    items.push(end);
+                }
+                items.push(item);
+            }
+            items.reverse();
+            transcript.items = items;
         }
         return Ok(Some(transcript));
     }
@@ -455,6 +470,7 @@ fn read_rollouts(parts: &[PathBuf], id: &str, include_items: bool) -> Result<Tra
     let mut positions = HashMap::new();
     let mut usage = ThreadUsage::default();
     let mut turn_usage = None;
+    let mut turn_baseline = None;
     for path in parts {
         let part = path
             .file_name()
@@ -464,18 +480,20 @@ fn read_rollouts(parts: &[PathBuf], id: &str, include_items: bool) -> Result<Tra
             let payload = &row["payload"];
             if row["type"] == "event_msg" && payload["type"] == "token_count" {
                 if let Some(snapshot) = rollout_usage(&payload["info"]) {
-                    turn_usage.clone_from(&snapshot.last_turn);
+                    if let (Some(total), Some(last)) = (&snapshot.total, &snapshot.last_turn) {
+                        let baseline = turn_baseline
+                            .get_or_insert_with(|| verre_agent_codex::usage_since(total, last));
+                        turn_usage = Some(verre_agent_codex::usage_since(total, baseline));
+                    }
                     usage = snapshot;
                 }
-                continue;
-            }
-            if !include_items {
                 continue;
             }
             let ts = timestamp(&row["timestamp"]);
             let kind = match payload["type"].as_str() {
                 Some("task_started") if row["type"] == "event_msg" => {
                     turn_usage = None;
+                    turn_baseline = usage.total.clone();
                     continue;
                 }
                 Some("task_complete") if row["type"] == "event_msg" => {
@@ -510,6 +528,7 @@ fn read_rollouts(parts: &[PathBuf], id: &str, include_items: bool) -> Result<Tra
                     }
                     continue;
                 }
+                _ if !include_items => continue,
                 Some("item_started" | "item_completed") if row["type"] == "event_msg" => {
                     if let Some(item) = rollout_item(payload, ts) {
                         upsert_rollout_item(&mut items, &mut positions, item);
@@ -1239,8 +1258,9 @@ mod tests {
                 stop_reason: StopReason::EndTurn,
                 duration_ms: Some(3222),
                 usage: Some(TokenUsage {
-                    input: Some(12),
-                    output: Some(3),
+                    input: Some(32),
+                    cached_input: Some(13),
+                    output: Some(7),
                     ..
                 }),
             }

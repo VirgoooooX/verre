@@ -1057,7 +1057,7 @@ impl Thread {
                 None
             }
             SessionEvent::Model(model) => {
-                state.summary.model = model;
+                state.report_model(model);
                 None
             }
             SessionEvent::Options(options) => {
@@ -1079,7 +1079,11 @@ impl Thread {
                         usage.rate_limits.clone(),
                     );
                 }
-                state.usage = usage;
+                state.update_usage(usage);
+                None
+            }
+            SessionEvent::ContextUsage(context) => {
+                state.set_context_usage(context);
                 None
             }
             SessionEvent::Queue(messages) => {
@@ -2477,9 +2481,54 @@ impl Timeline {
         self.seq += 1;
     }
 
+    fn report_model(&mut self, model: Option<String>) {
+        if self.summary.model.is_some() && self.summary.model != model {
+            self.set_context_usage(None);
+        }
+        self.summary.model = model;
+    }
+
+    fn set_context_usage(&mut self, context: Option<(u64, u64)>) {
+        if let Some((used, window)) = context {
+            let last = self.usage.last_turn.get_or_insert_with(TokenUsage::default);
+            last.context_used = Some(used);
+            last.context_window = Some(window);
+        } else if let Some(last) = &mut self.usage.last_turn {
+            last.context_used = None;
+            last.context_window = None;
+        }
+    }
+
+    fn update_usage(&mut self, usage: ThreadUsage) {
+        self.usage.total = usage.total;
+        self.usage.rate_limits = usage.rate_limits;
+        self.update_last_usage(usage.last_turn);
+    }
+
+    fn update_last_usage(&mut self, snapshot: Option<TokenUsage>) {
+        let completed = self
+            .items
+            .iter()
+            .rev()
+            .find_map(|item| match &item.kind {
+                ItemKind::TurnEnd { usage, .. } => Some(usage.as_ref()),
+                _ => None,
+            })
+            .flatten();
+        if let Some(completed) = completed {
+            let context = snapshot
+                .as_ref()
+                .and_then(|usage| usage.context_used.zip(usage.context_window));
+            self.usage.last_turn = Some(completed.clone());
+            self.set_context_usage(context);
+        } else {
+            self.usage.last_turn = snapshot;
+        }
+    }
+
     fn merge_history_usage(&mut self, usage: ThreadUsage) {
         if usage.last_turn.is_some() {
-            self.usage.last_turn = usage.last_turn;
+            self.update_last_usage(usage.last_turn);
         }
         if usage.total.is_some() {
             self.usage.total = usage.total;
@@ -2708,7 +2757,12 @@ impl Timeline {
                     ThreadStatus::Idle
                 };
                 if let Some(usage) = usage {
+                    let context = usage.context_used.zip(usage.context_window).or_else(|| {
+                        let previous = self.usage.last_turn.as_ref()?;
+                        previous.context_used.zip(previous.context_window)
+                    });
                     self.usage.last_turn = Some(usage.clone());
+                    self.set_context_usage(context);
                 }
             }
         }
@@ -2759,6 +2813,12 @@ impl Timeline {
     /// Options the agent's session reported; `remember_options` decides whether they are
     /// remembered for the thread.
     fn set_options(&mut self, options: &[ConfigOption]) {
+        if let Some(model) = options
+            .iter()
+            .find(|option| option.category == ConfigCategory::Model)
+        {
+            self.report_model(Some(model.current_value.clone()));
+        }
         self.show_options(options);
         self.options_live = true;
         self.options_dirty = true;
@@ -3344,6 +3404,52 @@ mod tests {
         assert_eq!(state.items[0].turn_id.as_deref(), Some("turn-1"));
         assert_eq!(state.items[1].turn_id.as_deref(), Some("turn-1"));
         assert!(state.merge_history(history).is_empty());
+    }
+
+    #[test]
+    fn context_updates_preserve_complete_turn_counts() {
+        for agent in ["pi", "codex", "gemini"] {
+            let mut state = Timeline::new(new_summary(agent, "t1", "t1".into(), None));
+            state.set_context_usage(Some((150, 1000)));
+            state.item(ItemDraft::turn_end(
+                "t1",
+                StopReason::EndTurn,
+                None,
+                Some(500),
+                Some(TokenUsage {
+                    input: Some(300),
+                    output: Some(30),
+                    cached_input: Some(100),
+                    ..TokenUsage::default()
+                }),
+            ));
+            assert_eq!(
+                state.usage.last_turn.as_ref().unwrap().context_used,
+                Some(150)
+            );
+            state.update_usage(ThreadUsage {
+                last_turn: Some(TokenUsage {
+                    input: Some(50),
+                    output: Some(4),
+                    context_used: Some(54),
+                    context_window: Some(2000),
+                    ..TokenUsage::default()
+                }),
+                ..ThreadUsage::default()
+            });
+            let usage = state.usage.last_turn.as_ref().unwrap();
+            assert_eq!(usage.input, Some(300));
+            assert_eq!(usage.output, Some(30));
+            assert_eq!(usage.cached_input, Some(100));
+            assert_eq!(usage.context_used, Some(54));
+            assert_eq!(usage.context_window, Some(2000));
+
+            state.set_context_usage(None);
+            let usage = state.usage.last_turn.unwrap();
+            assert_eq!(usage.output, Some(30));
+            assert_eq!(usage.context_used, None);
+            assert_eq!(usage.context_window, None);
+        }
     }
 
     #[test]

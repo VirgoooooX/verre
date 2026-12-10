@@ -46,8 +46,8 @@ export function ComposerUsage({ agent, usage, modelId }: { agent?: AgentInfo | n
   const showLimits=usePrefs(s=>s.composerShowLimits);
   const display=usePrefs(s=>s.usageDisplay);
   const now=useNow(30_000);
-  const used=usage?.lastTurn?.contextUsed ?? usage?.lastTurn?.input ?? null;
-  const window=usage?.lastTurn?.contextWindow ?? usage?.total?.contextWindow ?? null;
+  const used=usage?.lastTurn?.contextUsed ?? null;
+  const window=usage?.lastTurn?.contextWindow ?? null;
   const ratio=showContext && used!==null && window!==null && window>0 ? Math.max(0,Math.min(1,used/window)) : null;
   const source=rateLimitSource(usage,agent);
   const limits=showLimits?source.limits:[];
