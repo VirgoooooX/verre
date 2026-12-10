@@ -1,6 +1,7 @@
 //! Direct Pi stdio JSONL transport; no ACP bridge, injected extension, or alternate runtime.
 mod history;
 
+use crate::sessions::NATIVE_QUEUE_ID_PREFIX;
 use history::{
     item, message_id, message_items, refresh_tool_display, stop_reason, str_at, tool, tool_id,
 };
@@ -25,8 +26,9 @@ use verre_proto::{
     rpc::{AuthenticateResult, ErrorCode},
     AgentAuth, AgentCapabilities, AgentInfo, AgentKind, AuthState, CompactionOutcome,
     ConfigCategory, ConfigChoice, ConfigOption, ContentBlock, InteractionRequest, ItemKind,
-    NoticeLevel, PermissionOption, PermissionOptionKind, Question, QuestionChoice, RequestBody,
-    RequestResolution, SlashCommand, StopReason, ThreadStatus, TokenUsage, ToolCall, ToolStatus,
+    NoticeLevel, PermissionOption, PermissionOptionKind, Question, QuestionChoice, QueuedMessage,
+    RequestBody, RequestResolution, SlashCommand, StopReason, ThreadStatus, TokenUsage, ToolCall,
+    ToolStatus,
 };
 
 const DEADLINE: Duration = Duration::from_secs(45);
@@ -48,6 +50,25 @@ fn unavailable(error: impl std::fmt::Display) -> AgentError {
 }
 fn bad(message: impl Into<String>) -> AgentError {
     AgentError::new(ErrorCode::BadRequest, message)
+}
+/// Pi's native queue tracks plain text per bucket; expose it as Verre queue entries.
+fn native_queue(record: &Value) -> Vec<QueuedMessage> {
+    let mut messages = Vec::new();
+    for (bucket, key) in [("s", "steering"), ("f", "followUp")] {
+        let Some(items) = record[key].as_array() else {
+            continue;
+        };
+        for (index, item) in items.iter().enumerate() {
+            let Some(text) = item.as_str() else {
+                continue;
+            };
+            messages.push(QueuedMessage {
+                id: format!("{NATIVE_QUEUE_ID_PREFIX}{bucket}:{index}"),
+                content: vec![ContentBlock::Text { text: text.into() }],
+            });
+        }
+    }
+    messages
 }
 fn safe_log(line: &str) -> bool {
     let Ok(value) = serde_json::from_str::<Value>(line) else {
@@ -370,6 +391,7 @@ impl Rpc {
                 )));
             }
             Some("agent_settled") => self.settle(record["aborted"] == true, None),
+            Some("queue_update") => self.emit(SessionEvent::Queue(native_queue(&record))),
             _ => {}
         }
     }
@@ -675,7 +697,7 @@ impl Rpc {
             .collect();
         Ok(AgentOptions { options, commands })
     }
-    async fn prompt(&self, blocks: Vec<ContentBlock>) -> Result<()> {
+    async fn prompt(&self, blocks: Vec<ContentBlock>, during_turn: bool) -> Result<()> {
         let mut text = Vec::new();
         let mut images = Vec::new();
         for block in blocks {
@@ -690,14 +712,18 @@ impl Rpc {
                 ContentBlock::Image { .. } => return Err(bad("Pi requires inline image data")),
             }
         }
+        let mut command = json!({
+            "type":"prompt","message":text.join("\n"),"images":images,"streamingBehavior":"steer"
+        });
+        if during_turn {
+            return self.request(command).await.map(|_| ());
+        }
         self.process.begin_user_work();
         self.emit(SessionEvent::Status(ThreadStatus::Running));
+        command["id"] = json!(self.id());
         // A prompt may be blocked by an extension dialog. Return after the write so the core
         // can attach the event sink before waiting on the native response.
-        self.write(
-            &json!({"id":self.id(),"type":"prompt","message":text.join("\n"),"images":images}),
-        )
-        .await
+        self.write(&command).await
     }
 }
 
@@ -797,6 +823,7 @@ impl Agent for PiAgent {
             },
             capabilities: AgentCapabilities {
                 image_input: true,
+                mid_turn_input: true,
                 resume: true,
                 list_sessions: true,
                 fork: verre_proto::ForkCapabilities {
@@ -967,11 +994,11 @@ impl Session for PiSession {
     fn current_options(&self) -> Option<Vec<ConfigOption>> {
         Some(self.options.lock().unwrap().options.clone())
     }
-    fn can_send_during_turn(&self, _: &[ContentBlock], _: bool) -> bool {
-        false
-    }
     async fn send(&self, content: Vec<ContentBlock>) -> Result<()> {
-        self.rpc.prompt(content).await
+        self.rpc.prompt(content, false).await
+    }
+    async fn send_during_turn(&self, content: Vec<ContentBlock>) -> Result<()> {
+        self.rpc.prompt(content, true).await
     }
     async fn interrupt(&self) -> Result<()> {
         self.rpc.request(json!({"type":"clear_queue"})).await?;
@@ -1031,5 +1058,36 @@ impl Session for PiSession {
     }
     fn background_processes(&self) -> usize {
         self.rpc.process.background_processes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::native_queue;
+    use serde_json::json;
+    use verre_proto::ContentBlock;
+
+    #[test]
+    fn native_queue_maps_steering_then_follow_ups() {
+        let record = json!({
+            "type": "queue_update",
+            "steering": ["first", "second"],
+            "followUp": ["later"],
+        });
+        let messages = native_queue(&record);
+        let ids: Vec<_> = messages.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["nq:s:0", "nq:s:1", "nq:f:0"]);
+        assert_eq!(
+            messages[2].content,
+            vec![ContentBlock::Text {
+                text: "later".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn native_queue_tolerates_missing_buckets() {
+        let messages = native_queue(&json!({"type": "queue_update", "steering": []}));
+        assert!(messages.is_empty());
     }
 }

@@ -626,7 +626,7 @@ export function Composer(props: ComposerProps) {
             >
               <span className="shrink-0 font-medium text-foreground/80">{t("composer.queued")}</span>
               <span className="min-w-0 flex-1 truncate">{queuedPreview(entry.content)}</span>
-              {props.onCancelQueued ? (
+              {props.onCancelQueued && !entry.id.startsWith("nq:") ? (
                 <button
                   type="button"
                   aria-label={t("composer.cancelQueued")}

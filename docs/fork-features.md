@@ -21,6 +21,7 @@ This document is the current-state inventory of Verre X features, optimizations,
 ## 2. Native Pi adapter
 
 - **Direct stdio RPC & history:** [pi.rs](../crates/verre-core/src/ext/pi.rs), [pi/history.rs](../crates/verre-core/src/ext/pi/history.rs), `AgentKind::Pi` in [verre-proto](../crates/verre-proto/src/lib.rs). Runs `pi --mode rpc`, reads native history read-only, and supports native branching, cloning, and compaction.
+- **Mid-turn steering:** Pi receives prompts with `streamingBehavior: "steer"` and decides whether to start a run or enqueue the input. Verre waits for Pi's acceptance of mid-turn sends. Native `queue_update` entries appear in the composer as read-only text because Pi can clear both native queues but cannot cancel one item. The core holds its fallback queue separately and allows single-item cancellation for that queue.
 
 ## 3. Composer, model picker, and `@` mentions
 

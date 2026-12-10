@@ -8,8 +8,8 @@ use tokio::sync::mpsc;
 use verre_proto::{
     rpc::{AuthenticateResult, ErrorCode, RewindFilesResult, RpcError},
     AgentInfo, ConfigCategory, ConfigOption, ContentBlock, HistoryEditCapabilities, ItemKind,
-    MentionTarget, RequestResolution, SlashCommand, ThreadSource, ThreadStatus, ThreadUsage,
-    ToolStatus,
+    MentionTarget, QueuedMessage, RequestResolution, SlashCommand, ThreadSource, ThreadStatus,
+    ThreadUsage, ToolStatus,
 };
 
 pub use async_trait::async_trait;
@@ -254,6 +254,8 @@ pub enum SessionEvent {
     Options(Vec<ConfigOption>),
     Commands(Vec<SlashCommand>),
     Usage(ThreadUsage),
+    /// Full replacement of the messages the agent itself holds in its native queue.
+    Queue(Vec<QueuedMessage>),
     AuthRequired,
     Closed {
         error: Option<String>,
@@ -514,6 +516,9 @@ pub trait Session: Send + Sync + 'static {
         Ok(())
     }
     async fn send(&self, content: Vec<ContentBlock>) -> Result<()>;
+    async fn send_during_turn(&self, content: Vec<ContentBlock>) -> Result<()> {
+        self.send(content).await
+    }
     async fn interrupt(&self) -> Result<()>;
     async fn set_option(&self, option_id: &str, value: &str) -> Result<Vec<ConfigOption>>;
     async fn respond(&self, request_id: &str, resolution: RequestResolution) -> Result<()>;

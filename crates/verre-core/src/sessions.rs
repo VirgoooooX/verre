@@ -19,6 +19,8 @@ use crate::{bad_request, internal, links::Projection, not_found, now, page_limit
 const DORMANT_THREADS: usize = 64;
 const RETAINED_EVENTS: usize = 256;
 const RETAINED_SENDS: usize = 256;
+/// Id prefix of queue entries whose message the agent holds in its own native queue.
+pub(crate) const NATIVE_QUEUE_ID_PREFIX: &str = "nq:";
 static NEXT_FAILURE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Default)]
@@ -51,6 +53,7 @@ struct Timeline {
     pending: HashMap<String, usize>,
     compactions: HashSet<String>,
     queue: VecDeque<QueuedMessage>,
+    native_queue: Vec<QueuedMessage>,
     queue_seq: u64,
     accepted_sends: VecDeque<(String, String)>,
     options: Vec<ConfigOption>,
@@ -832,7 +835,7 @@ impl Thread {
         (
             state.summary.clone(),
             state.items.clone(),
-            state.active() || !state.queue.is_empty(),
+            state.active() || state.has_queued(),
         )
     }
 
@@ -848,7 +851,7 @@ impl Thread {
                 state.options.clone(),
                 state.commands.clone(),
                 state.usage.clone(),
-                state.queue.iter().cloned().collect(),
+                state.queued_messages(),
                 !state.compactions.is_empty(),
             )
         };
@@ -1079,23 +1082,20 @@ impl Thread {
                 state.usage = usage;
                 None
             }
+            SessionEvent::Queue(messages) => {
+                state.native_queue = messages;
+                Some(ThreadEvent::Queue {
+                    messages: state.queued_messages(),
+                })
+            }
             SessionEvent::AuthRequired => None,
             SessionEvent::Closed { error } => {
-                let was_active =
-                    state.active() || !state.pending.is_empty() || !state.queue.is_empty();
+                let was_active = state.active() || state.has_queued();
                 let shutting_down = core.is_shutting_down();
                 closed_session = state.session.take();
                 state.summary.live = false;
                 state.generation += 1;
-                if !state.queue.is_empty() {
-                    state.queue.clear();
-                    state.emit(
-                        &core,
-                        ThreadEvent::Queue {
-                            messages: Vec::new(),
-                        },
-                    );
-                }
+                state.clear_queues(&core);
                 state.cancel_pending(&core, |_| true);
                 state.clear_compactions(&core);
                 if error.is_some() && was_active && !shutting_down {
@@ -1400,7 +1400,7 @@ impl Thread {
                 let id = format!("q:{}", state.queue_seq);
                 state.queue.push_back(QueuedMessage { id, content });
                 state.record_send(attempt);
-                let messages = state.queue.iter().cloned().collect();
+                let messages = state.queued_messages();
                 state.emit(&core, ThreadEvent::Queue { messages });
                 return Ok(true);
             }
@@ -1463,8 +1463,14 @@ impl Thread {
                     }
                 }
             }
-            core.user_agent_call(&agent_id, || session.send(content.clone()))
-                .await
+            core.user_agent_call(&agent_id, || async {
+                if was_active {
+                    session.send_during_turn(content.clone()).await
+                } else {
+                    session.send(content.clone()).await
+                }
+            })
+            .await
         }
         .await;
         if let Err(error) = result {
@@ -1507,7 +1513,7 @@ impl Thread {
                     return;
                 };
                 let queued = state.queue.pop_front().unwrap();
-                let messages = state.queue.iter().cloned().collect();
+                let messages = state.queued_messages();
                 state.emit(&core, ThreadEvent::Queue { messages });
                 (session, queued.content)
             };
@@ -1524,7 +1530,7 @@ impl Thread {
         state.queue.retain(|entry| entry.id != queue_id);
         let removed = state.queue.len() != before;
         if removed {
-            let messages = state.queue.iter().cloned().collect();
+            let messages = state.queued_messages();
             state.emit(&core, ThreadEvent::Queue { messages });
         }
         removed
@@ -1535,15 +1541,7 @@ impl Thread {
         let core = self.core();
         let session = {
             let mut state = self.state.lock().unwrap();
-            if !state.queue.is_empty() {
-                state.queue.clear();
-                state.emit(
-                    &core,
-                    ThreadEvent::Queue {
-                        messages: Vec::new(),
-                    },
-                );
-            }
+            state.clear_queues(&core);
             state.session.clone()
         };
         if let Some(session) = session {
@@ -2128,15 +2126,7 @@ impl Thread {
                 return Ok(());
             };
             state.generation += 1;
-            if !state.queue.is_empty() {
-                state.queue.clear();
-                state.emit(
-                    &core,
-                    ThreadEvent::Queue {
-                        messages: Vec::new(),
-                    },
-                );
-            }
+            state.clear_queues(&core);
             state.cancel_pending(&core, |_| true);
             state.clear_compactions(&core);
             state.summary.live = false;
@@ -2306,6 +2296,7 @@ impl Timeline {
             raw_saved_at: None,
             pending: HashMap::new(),
             queue: VecDeque::new(),
+            native_queue: Vec::new(),
             queue_seq: 0,
             compactions: HashSet::new(),
             accepted_sends: VecDeque::new(),
@@ -2350,6 +2341,31 @@ impl Timeline {
         }
     }
 
+    fn has_queued(&self) -> bool {
+        !self.queue.is_empty() || !self.native_queue.is_empty()
+    }
+
+    fn queued_messages(&self) -> Vec<QueuedMessage> {
+        self.native_queue
+            .iter()
+            .chain(&self.queue)
+            .cloned()
+            .collect()
+    }
+
+    fn clear_queues(&mut self, core: &Core) {
+        if self.has_queued() {
+            self.queue.clear();
+            self.native_queue.clear();
+            self.emit(
+                core,
+                ThreadEvent::Queue {
+                    messages: Vec::new(),
+                },
+            );
+        }
+    }
+
     fn active(&self) -> bool {
         matches!(
             self.status,
@@ -2366,7 +2382,7 @@ impl Timeline {
     }
 
     fn editable_history(&self) -> Result<ThreadSummary> {
-        if self.active() || !self.queue.is_empty() || self.side_questions > 0 {
+        if self.active() || self.has_queued() || self.side_questions > 0 {
             return Err(AgentError::new(
                 ErrorCode::Busy,
                 "Wait for the current turn, queued messages and side questions to finish before editing history",
@@ -2383,7 +2399,7 @@ impl Timeline {
 
     fn can_release_idle(&self, idle: Duration) -> bool {
         !self.active()
-            && self.queue.is_empty()
+            && !self.has_queued()
             && self.side_questions == 0
             && self.last_activity.elapsed() >= idle
     }
@@ -3494,6 +3510,42 @@ mod tests {
         state.summary.live = true;
         let generation = state.generation;
         (Arc::new(Thread::new(core, state)), generation)
+    }
+
+    #[cfg(feature = "pi")]
+    #[tokio::test]
+    async fn native_queue_does_not_block_steering_or_get_drained_by_core() {
+        let root = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(root.path().join(".verre"), root.path().into()).unwrap();
+        let pi: Arc<dyn verre_agent_api::Agent> =
+            Arc::new(crate::ext::pi::PiAgent::new(None, root.path().into()));
+        let core = Core::new(home, crate::registry::Registry::new([pi]).unwrap());
+        let mut state = Timeline::new(new_summary("pi", "c1", "c1".into(), None));
+        state.session = Some(Arc::new(Quiet { stuck: false }));
+        state.status = ThreadStatus::Running;
+        let generation = state.generation;
+        let thread = Arc::new(Thread::new(&core, state));
+        let native_id = format!("{NATIVE_QUEUE_ID_PREFIX}s:0");
+        let text = |text: &str| vec![ContentBlock::Text { text: text.into() }];
+        thread.handle(
+            generation,
+            SessionEvent::Queue(vec![QueuedMessage {
+                id: native_id.clone(),
+                content: text("First steer"),
+            }]),
+        );
+
+        assert!(thread.send(text("Second steer"), None).await.unwrap());
+        assert!(thread.state.lock().unwrap().queue.is_empty());
+        assert!(!thread.cancel_queued(&native_id));
+
+        thread.handle(generation, SessionEvent::Status(ThreadStatus::Idle));
+        assert!(!thread.ready_to_send());
+        thread.send_queued().await;
+        assert_eq!(
+            thread.state.lock().unwrap().queued_messages()[0].id,
+            native_id
+        );
     }
 
     fn options(ids: &[&str], model: &str) -> Vec<ConfigOption> {
