@@ -5,13 +5,17 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Fork version matching the upstream release
+        description: Verre X release tag
         required: true
       revision:
         description: Candidate commit SHA. Omit to prepare a draft for an existing tag.
         type: string
       publish:
         description: Promote the tested candidate to main and publish it
+        type: boolean
+        default: false
+      fork_patch:
+        description: Publish a fork patch without a matching upstream release
         type: boolean
         default: false
       highlights:
@@ -43,6 +47,7 @@ jobs:
         env:
           CANDIDATE: ${{ inputs.revision }}
           PUBLISH: ${{ inputs.publish }}
+          FORK_PATCH: ${{ inputs.fork_patch }}
           HIGHLIGHTS: ${{ inputs.highlights }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -52,12 +57,14 @@ jobs:
             [[ "$CANDIDATE" =~ ^[0-9a-f]{40}$ ]]
             revision=$(git rev-parse --verify "$CANDIDATE^{commit}")
             git merge-base --is-ancestor origin/main "$revision"
-            upstream=EveningStudy/verre
-            gh api "repos/$upstream/releases/tags/$RELEASE_TAG" \
-              --jq 'if .draft or .prerelease then error("Expected a stable upstream release") else .tag_name end' |
-              grep -Fx "$RELEASE_TAG"
-            git fetch --no-tags "https://github.com/$upstream.git" "refs/tags/$RELEASE_TAG"
-            git merge-base --is-ancestor 'FETCH_HEAD^{commit}' "$revision"
+            if [[ "$FORK_PATCH" != true ]]; then
+              upstream=EveningStudy/verre
+              gh api "repos/$upstream/releases/tags/$RELEASE_TAG" \
+                --jq 'if .draft or .prerelease then error("Expected a stable upstream release") else .tag_name end' |
+                grep -Fx "$RELEASE_TAG"
+              git fetch --no-tags "https://github.com/$upstream.git" "refs/tags/$RELEASE_TAG"
+              git merge-base --is-ancestor 'FETCH_HEAD^{commit}' "$revision"
+            fi
           else
             revision=$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")
           fi
