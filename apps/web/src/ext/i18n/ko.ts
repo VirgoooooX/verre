@@ -1,6 +1,8 @@
 import type { ExtMessageKey } from "./en";
 
 export const ko: Record<ExtMessageKey, string> = {
+  "questions.submit": "답변 제출",
+  "questions.next": "다음 질문",
   "handoff.viewNative": "네이티브 세션 보기",
   "handoff.viewCombined": "통합 대화 보기",
   "sidebar.resize": "사이드바 너비 조절 (더블 클릭으로 초기화)",

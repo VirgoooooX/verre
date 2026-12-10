@@ -207,6 +207,31 @@ fn app_server() {
                 }));
                 json!({"turn": {"id": "turn-1", "status": "inProgress"}})
             }
+            "turn/start" if scenario.as_deref() == Some("async-question") => {
+                let input = &params["input"][0]["text"];
+                if input == "ask a question" {
+                    send(event(
+                        "turn/started",
+                        json!({"threadId": "thread-1", "turn": {"id": "turn-1"}}),
+                    ));
+                    send(event(
+                        "item/completed",
+                        json!({"threadId": "thread-1", "turnId": "turn-1", "item": {
+                            "type": "agentMessage", "id": "question-1", "text": "",
+                            "delivery": "async",
+                            "questions": [{"title": "Where is the image?", "options": ["Search"]}]
+                        }}),
+                    ));
+                    send(event(
+                        "turn/completed",
+                        json!({"threadId": "thread-1", "turn": {"id": "turn-1", "status": "completed"}}),
+                    ));
+                    json!({"turn": {"id": "turn-1", "status": "inProgress"}})
+                } else {
+                    assert_eq!(input, "C:\\Pictures\\image.png");
+                    json!({"turn": {"id": "turn-2", "status": "inProgress"}})
+                }
+            }
             "turn/start" if params["threadId"] == "thread-1" => {
                 assert_eq!(
                     params,
@@ -487,6 +512,7 @@ fn text(text: &str) -> ContentBlock {
 async fn test_adapter() {
     test_info_rate_limits().await;
     test_child_approval_routing().await;
+    test_async_question_after_turn_end().await;
     let agent = CodexAgent::new(Some(env::current_exe().unwrap()));
     let info = agent.info().await;
     assert_eq!(info.version.as_deref(), Some("0.169.0"));
@@ -933,6 +959,55 @@ async fn test_child_approval_routing() {
                     ..
                 }
             ) {
+                break;
+            }
+        }
+    }
+    session.detach().await;
+    agent.shutdown().await;
+}
+
+async fn test_async_question_after_turn_end() {
+    let mut spec = SpawnSpec::new(env::current_exe().unwrap());
+    spec.args.push("async-question".into());
+    let agent = CodexAgent::from_spec(Some(spec));
+    let (sink, mut events) = mpsc::unbounded_channel();
+    let session = agent
+        .start(
+            StartRequest {
+                cwd: PathBuf::from("scratch"),
+                options: BTreeMap::new(),
+                content: vec![text("ask a question")],
+            },
+            sink,
+        )
+        .await
+        .unwrap();
+    let request = loop {
+        if let SessionEvent::Item(item) = recv(&mut events).await {
+            if let ItemKind::Request(request) = item.kind {
+                break request;
+            }
+        }
+    };
+    while !matches!(recv(&mut events).await, SessionEvent::TurnConfirmed { .. }) {}
+    assert!(matches!(&request.body, RequestBody::Questions { questions }
+        if questions[0].text == "Where is the image?" && questions[0].allow_free_text));
+    let answer = RequestResolution::Answered {
+        answers: [("0".into(), vec!["C:\\Pictures\\image.png".into()])].into(),
+    };
+    session
+        .respond(&request.request_id, answer.clone())
+        .await
+        .unwrap();
+    assert!(session
+        .respond(&request.request_id, answer.clone())
+        .await
+        .is_err());
+    loop {
+        if let SessionEvent::Item(item) = recv(&mut events).await {
+            if let ItemKind::Request(resolved) = item.kind {
+                assert_eq!(resolved.resolution, Some(answer));
                 break;
             }
         }

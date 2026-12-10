@@ -2,8 +2,6 @@ import {
   BotIcon,
   BrainIcon,
   CheckIcon,
-  ChevronLeftIcon,
-  ChevronRightIcon,
   CircleAlertIcon,
   CircleCheckIcon,
   CircleDashedIcon,
@@ -29,7 +27,8 @@ import {
   XIcon,
 } from "lucide-react";
 import { memo, useLayoutEffect, useRef, useState } from "react";
-import type { ItemOf, Question, ToolKind } from "~/api/types";
+import type { ItemOf, ToolKind } from "~/api/types";
+import { QuestionPanel } from "~/ext/questions/QuestionPanel";
 import { htmlLangTag, type Translate, useLang, useT } from "~/i18n";
 import { clockTime, formatDuration, formatTokens } from "~/lib/format";
 import { cn, copyText } from "~/lib/utils";
@@ -490,6 +489,7 @@ export const RequestItem = memo(function RequestItem({ item, threadId, shortcuts
       />
     );
   }
+  if (item.body.type === "questions") return <QuestionPanel key={item.requestId} item={item} threadId={threadId} />;
   return (
     <div className="overflow-hidden rounded-xl border border-warning/40 bg-warning-surface/60 shadow-composer">
       <div className="flex items-start gap-2.5 px-3.5 pt-3">
@@ -504,172 +504,24 @@ export const RequestItem = memo(function RequestItem({ item, threadId, shortcuts
           ) : null}
         </div>
       </div>
-      {item.body.type === "permission" ? (
-        <div className="flex flex-wrap gap-2 px-3.5 pt-3 pb-3 ps-10">
-          {item.body.options.map((option, index) => (
-            <Button
-              key={option.id}
-              size="sm"
-              variant={option.kind.startsWith("reject") ? "outline" : index === 0 ? "default" : "outline"}
-              onClick={() => void actions.respond(threadId, item.requestId, { type: "selected", optionId: option.id })}
-            >
-              {option.label}
-              {shortcuts && index < 9 ? (
-                <Kbd className="-me-1 h-4 min-w-4 bg-current/12 px-1 text-[10px] text-current opacity-70 max-sm:hidden">{index + 1}</Kbd>
-              ) : null}
-            </Button>
-          ))}
-        </div>
-      ) : (
-        <QuestionsForm item={item} questions={item.body.questions} threadId={threadId} />
-      )}
+      <div className="flex flex-wrap gap-2 px-3.5 pt-3 pb-3 ps-10">
+        {item.body.options.map((option, index) => (
+          <Button
+            key={option.id}
+            size="sm"
+            variant={option.kind.startsWith("reject") ? "outline" : index === 0 ? "default" : "outline"}
+            onClick={() => void actions.respond(threadId, item.requestId, { type: "selected", optionId: option.id })}
+          >
+            {option.label}
+            {shortcuts && index < 9 ? (
+              <Kbd className="-me-1 h-4 min-w-4 bg-current/12 px-1 text-[10px] text-current opacity-70 max-sm:hidden">{index + 1}</Kbd>
+            ) : null}
+          </Button>
+        ))}
+      </div>
     </div>
   );
 });
-
-function QuestionsForm({ item, questions, threadId }: { item: ItemOf<"request">; questions: Question[]; threadId: string }) {
-  const t = useT();
-  const [answers, setAnswers] = useState<Record<string, string[]>>({});
-  const [free, setFree] = useState<Record<string, string>>({});
-  const [step, setStep] = useState(0);
-  const isAnswered = (q: Question) => (answers[q.id]?.length ?? 0) > 0 || Boolean((free[q.id] ?? "").trim());
-  const complete = questions.every((q) => !q.required || isAnswered(q));
-  const total = questions.length;
-  const activeIndex = total > 0 ? Math.min(step, total - 1) : 0;
-  const activeQuestion = questions[activeIndex];
-  const toggle = (question: Question, label: string) => {
-    const current = answers[question.id] ?? [];
-    const next = question.multiSelect ? (current.includes(label) ? current.filter((l) => l !== label) : [...current, label]) : [label];
-    setAnswers({ ...answers, [question.id]: next });
-  };
-  const submit = () => {
-    if (!complete) return;
-    const result: Record<string, string[]> = {};
-    for (const question of questions) {
-      const text = (free[question.id] ?? "").trim();
-      const values = [...(answers[question.id] ?? []), ...(text ? [text] : [])];
-      if (values.length > 0) result[question.id] = values;
-    }
-    void actions.respond(threadId, item.requestId, { type: "answered", answers: result });
-  };
-  return (
-    <form
-      className="flex flex-col gap-3 px-3.5 pt-3 pb-3 ps-10"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (complete) {
-          submit();
-        } else if (activeIndex < total - 1) {
-          setStep(activeIndex + 1);
-        }
-      }}
-    >
-      {total > 1 ? (
-        <div className="flex items-center gap-2">
-          <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-0.5">
-            {questions.map((q, index) => {
-              const answered = isAnswered(q);
-              const active = index === activeIndex;
-              return (
-                <button
-                  key={q.id}
-                  type="button"
-                  aria-current={active ? "step" : undefined}
-                  title={q.header && q.header !== q.text ? `${q.header}: ${q.text}` : q.text}
-                  onClick={() => setStep(index)}
-                  className={cn(
-                    "inline-flex h-6 shrink-0 items-center gap-1 rounded-md border px-2 text-xs transition-colors",
-                    active
-                      ? "border-primary bg-primary/12 font-medium text-foreground ring-1 ring-primary/30"
-                      : answered
-                        ? "border-primary/40 bg-primary/8 text-foreground hover:bg-primary/12"
-                        : q.required
-                          ? "border-input bg-background/70 text-muted-foreground hover:bg-accent"
-                          : "border-dashed border-input bg-background/40 text-muted-foreground hover:bg-accent",
-                  )}
-                >
-                  {answered ? <CheckIcon className="size-3 text-primary" /> : null}
-                  <span>{index + 1}</span>
-                </button>
-              );
-            })}
-          </div>
-          <span className="shrink-0 font-mono text-xs text-muted-foreground">
-            {activeIndex + 1} / {total}
-          </span>
-        </div>
-      ) : null}
-      {activeQuestion ? (
-        <fieldset key={activeQuestion.id} className="flex flex-col gap-1.5">
-          <legend className="mb-1.5 flex flex-wrap items-baseline gap-1.5 text-sm">
-            {activeQuestion.header && activeQuestion.header !== activeQuestion.text ? (
-              <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{activeQuestion.header}</span>
-            ) : null}
-            <span className="text-foreground">{activeQuestion.text}</span>
-            {!activeQuestion.required ? <span className="text-xs text-muted-foreground">({t("request.optional")})</span> : null}
-          </legend>
-          {activeQuestion.choices.length > 0 ? (
-            <div className="flex flex-wrap gap-1.5">
-              {activeQuestion.choices.map((choice) => {
-                const selected = answers[activeQuestion.id]?.includes(choice.label) ?? false;
-                return (
-                  <button
-                    key={choice.label}
-                    type="button"
-                    aria-pressed={selected}
-                    onClick={() => toggle(activeQuestion, choice.label)}
-                    className={cn(
-                      "flex min-w-0 flex-col items-start rounded-lg border px-2.5 py-1.5 text-left text-sm transition-colors",
-                      selected ? "border-primary/60 bg-primary/8 text-foreground ring-1 ring-primary/30" : "border-input bg-background/70 hover:bg-accent",
-                    )}
-                  >
-                    <span className="flex items-center gap-1.5 font-medium">
-                      {activeQuestion.multiSelect ? (
-                        <span className={cn("flex size-3.5 items-center justify-center rounded-[3px] border", selected && "border-primary bg-primary text-primary-foreground")}>
-                          {selected ? <CheckIcon className="size-2.5" /> : null}
-                        </span>
-                      ) : null}
-                      {choice.label}
-                    </span>
-                    {choice.description ? <span className="text-xs text-muted-foreground">{choice.description}</span> : null}
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
-          {activeQuestion.allowFreeText ? (
-            <input
-              value={free[activeQuestion.id] ?? ""}
-              onChange={(event) => setFree({ ...free, [activeQuestion.id]: event.target.value })}
-              placeholder={t("request.otherPlaceholder")}
-              className="h-8 w-full max-w-sm rounded-md border border-input bg-background/70 px-2.5 text-sm outline-none placeholder:text-placeholder focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/24"
-            />
-          ) : null}
-        </fieldset>
-      ) : null}
-      <div className="flex flex-wrap items-center gap-2">
-        {total > 1 ? (
-          <div className="flex items-center gap-1">
-            <Button size="sm" type="button" variant="outline" disabled={activeIndex === 0} onClick={() => setStep(activeIndex - 1)}>
-              <ChevronLeftIcon className="size-3.5" />
-              {t("request.previous")}
-            </Button>
-            <Button size="sm" type="button" variant="outline" disabled={activeIndex >= total - 1} onClick={() => setStep(activeIndex + 1)}>
-              {t("request.next")}
-              <ChevronRightIcon className="size-3.5" />
-            </Button>
-          </div>
-        ) : null}
-        <Button size="sm" type="submit" disabled={!complete}>
-          {t("request.submit")}
-        </Button>
-        <Button size="sm" type="button" variant="ghost-muted" onClick={() => void actions.respond(threadId, item.requestId, { type: "cancelled" })}>
-          {t("request.dismiss")}
-        </Button>
-      </div>
-    </form>
-  );
-}
 
 export const NoticeRow = memo(function NoticeRow({ item }: { item: ItemOf<"notice"> }) {
   const Icon = item.level === "error" ? CircleAlertIcon : item.level === "warning" ? TriangleAlertIcon : InfoIcon;

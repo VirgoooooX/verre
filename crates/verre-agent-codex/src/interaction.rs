@@ -27,6 +27,7 @@ enum Response {
         cancel: Value,
     },
     Questions(Vec<Question>),
+    AsyncQuestions(Vec<Question>),
     Form(Value),
 }
 
@@ -39,6 +40,98 @@ pub(crate) fn key(id: &Id) -> String {
 }
 
 impl Pending {
+    pub(crate) fn from_async_item(raw: &Value, turn: Option<&str>) -> Option<Self> {
+        if raw["type"] != "agentMessage" || raw["delivery"] != "async" {
+            return None;
+        }
+        let item_id = string(raw, "id")?;
+        let questions: Vec<_> = array(&raw["questions"])
+            .iter()
+            .enumerate()
+            .filter_map(|(index, question)| {
+                let text = string(question, "title").filter(|text| !text.trim().is_empty())?;
+                Some(Question {
+                    id: index.to_string(),
+                    header: None,
+                    text,
+                    choices: array(&question["options"])
+                        .iter()
+                        .filter_map(|option| {
+                            Some(QuestionChoice {
+                                label: option.as_str()?.into(),
+                                description: None,
+                                preview: None,
+                            })
+                        })
+                        .collect(),
+                    multi_select: false,
+                    allow_free_text: true,
+                    required: true,
+                })
+            })
+            .collect();
+        if questions.is_empty() {
+            return None;
+        }
+        let id = Id::String(format!("async-question:{item_id}"));
+        let title = questions[0].text.clone();
+        Some(Self {
+            item: ItemDraft {
+                id: item_id,
+                ts: None,
+                turn_id: turn.map(str::to_owned),
+                kind: ItemKind::Request(InteractionRequest {
+                    request_id: key(&id),
+                    call_id: None,
+                    title,
+                    detail: None,
+                    body: RequestBody::Questions {
+                        questions: questions.clone(),
+                    },
+                    resolution: None,
+                }),
+            },
+            id,
+            response: Response::AsyncQuestions(questions),
+            responding: false,
+        })
+    }
+
+    pub(crate) fn async_answer(
+        &self,
+        resolution: &RequestResolution,
+    ) -> Option<Result<Option<String>>> {
+        let Response::AsyncQuestions(questions) = &self.response else {
+            return None;
+        };
+        if matches!(resolution, RequestResolution::Cancelled) {
+            return Some(Ok(None));
+        }
+        Some((|| {
+            let RequestResolution::Answered { answers } = resolution else {
+                return Err(bad_request("Expected Codex question answers"));
+            };
+            if answers.len() != questions.len() {
+                return Err(bad_request("Answer every Codex question"));
+            }
+            let mut replies = Vec::with_capacity(questions.len());
+            for question in questions {
+                let Some([answer]) = answers.get(&question.id).map(Vec::as_slice) else {
+                    return Err(bad_request("Expected one answer per Codex question"));
+                };
+                if answer.trim().is_empty() {
+                    return Err(bad_request("Codex answers cannot be empty"));
+                }
+                replies.push(if questions.len() == 1 {
+                    answer.clone()
+                } else {
+                    format!("Question: {}\nAnswer: {answer}", question.text)
+                });
+            }
+            Ok(Some(replies.join("\n\n")))
+        })())
+    }
+
     pub(crate) fn new(id: Id, method: &str, params: &Value) -> Option<Self> {
         let mut detail = string(params, "reason");
         let (title, body, response) = match method {
@@ -126,6 +219,7 @@ impl Pending {
                                     Some(QuestionChoice {
                                         label: string(option, "label")?,
                                         description: string(option, "description"),
+                                        preview: None,
                                     })
                                 })
                                 .collect(),
@@ -378,6 +472,7 @@ fn form_choices(field: &Value) -> Vec<(QuestionChoice, Value)> {
                     QuestionChoice {
                         label: value.to_string(),
                         description: None,
+                        preview: None,
                     },
                     json!(value),
                 )
@@ -402,6 +497,7 @@ fn form_choices(field: &Value) -> Vec<(QuestionChoice, Value)> {
                     QuestionChoice {
                         label,
                         description: string(entry, "description"),
+                        preview: None,
                     },
                     json!(value),
                 ))
@@ -421,6 +517,7 @@ fn form_choices(field: &Value) -> Vec<(QuestionChoice, Value)> {
                 QuestionChoice {
                     label: label.into(),
                     description: None,
+                    preview: None,
                 },
                 entry.clone(),
             ))

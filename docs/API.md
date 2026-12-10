@@ -55,7 +55,7 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `threads.interrupt` | `ThreadIdParams` | `Empty` | |
 | `threads.compact` | `{threadId, instructions?}` | `Empty` | Requests native compaction of the active, idle session when its agent reports `manualCompaction`. Pi accepts optional summary instructions. ACP commands use the normal prompt path. The response semantics follow the agent. Use the timeline's compaction outcome to confirm completion. |
 | `threads.setOption` | `ThreadSetOptionParams` | `OptionsResult` | Model, mode, thinking level, ... |
-| `threads.respond` | `ThreadRespondParams` | `Empty` | Answers a permission request or question. |
+| `threads.respond` | `ThreadRespondParams` | `Empty` | Answers a permission request or question. Codex async questions use the native message flow while the session remains attached. |
 | `projects.archiveThreads` | `ProjectAddParams` | `ProjectArchiveResult` | Archives inactive, unpinned root threads in the specified project in one Verre-local state update. |
 | `threads.update` | `ThreadUpdateParams` | `ThreadResult` | Verre-local title, archive and pin flags. Never modifies the agent's own store. |
 | `threads.acknowledgeFailure` | `ThreadAcknowledgeFailureParams` | `ThreadResult` | Clears the reminder if the supplied failure ID still matches the thread. The runtime status and conversation are preserved. |

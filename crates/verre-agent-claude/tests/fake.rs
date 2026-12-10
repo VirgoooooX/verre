@@ -11,8 +11,8 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 use verre_agent_api::{process::SpawnSpec, Agent, SessionEvent, StartRequest};
 use verre_agent_claude::ClaudeAgent;
 use verre_proto::{
-    rpc::ErrorCode, ContentBlock, ItemKind, NoticeLevel, RawDirection, RequestResolution,
-    StopReason, ThreadSource, ThreadStatus, ToolContent, ToolKind, ToolStatus,
+    rpc::ErrorCode, ContentBlock, ItemKind, NoticeLevel, RawDirection, RequestBody,
+    RequestResolution, StopReason, ThreadSource, ThreadStatus, ToolContent, ToolKind, ToolStatus,
 };
 
 const PROMPT: &str = "  Original prompt: \"你好\"\r\n\n  ";
@@ -205,7 +205,17 @@ async fn test() {
                     ItemKind::Request(request)
                         if request.request_id == step && request.resolution.is_none() =>
                     {
-                        break
+                        if step == "questions" {
+                            let RequestBody::Questions { questions } = request.body else {
+                                panic!("expected a Claude question");
+                            };
+                            assert!(questions[0].multi_select);
+                            assert_eq!(
+                                questions[0].choices[0].preview.as_deref(),
+                                Some("Example preview")
+                            );
+                        }
+                        break;
                     }
                     ItemKind::Request(request) if request.resolution.is_some() => resolved = true,
                     _ => {}
@@ -856,7 +866,10 @@ fn fake(args: &[String]) {
                         permission(
                             "questions",
                             "AskUserQuestion",
-                            json!({"questions":[{"question":"Which?","multiSelect":true}]}),
+                            json!({"questions":[{"question":"Which?","multiSelect":true,"options":[
+                                {"label":"A","description":"First option","preview":"Example preview"},
+                                {"label":"B","description":"Second option"}
+                            ]}]}),
                             json!([]),
                         );
                     }

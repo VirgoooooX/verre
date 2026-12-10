@@ -1,6 +1,8 @@
 import type { ExtMessageKey } from "./en";
 
 export const zh: Record<ExtMessageKey, string> = {
+  "questions.submit": "提交回答",
+  "questions.next": "下一题",
   "handoff.viewNative": "查看原生会话",
   "handoff.viewCombined": "查看合并对话",
   "sidebar.resize": "拖动调整侧边栏宽度，双击恢复默认",

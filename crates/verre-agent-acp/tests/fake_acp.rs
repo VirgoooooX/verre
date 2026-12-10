@@ -1195,12 +1195,15 @@ async fn antigravity_turbo_mode() {
         if let SessionEvent::Item(item) = events.recv().await.unwrap() {
             match item.kind {
                 ItemKind::Request(request) if request.resolution.is_none() => {
-                    assert!(matches!(request.body, RequestBody::Permission { .. }));
+                    let RequestBody::Questions { questions } = &request.body else {
+                        panic!("expected the native question instead of an approval");
+                    };
                     session
                         .respond(
                             &request.request_id,
-                            RequestResolution::Selected {
-                                option_id: "b".into(),
+                            RequestResolution::Answered {
+                                answers: [(questions[0].id.clone(), vec!["Option B".into()])]
+                                    .into(),
                             },
                         )
                         .await

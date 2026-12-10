@@ -1444,9 +1444,13 @@ export const actions = {
   },
 
   async respond(threadId: string, requestId: string, resolution: RequestResolution) {
-    await client()
-      .request("threads.respond", { threadId, requestId, resolution })
-      .catch((error) => toast.error(errorMessage(error)));
+    try {
+      await client().request("threads.respond", { threadId, requestId, resolution });
+      return true;
+    } catch (error) {
+      toast.error(errorMessage(error));
+      return false;
+    }
   },
 
   async setOption(threadId: string, optionId: string, value: string) {

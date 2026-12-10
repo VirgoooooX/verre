@@ -1,6 +1,8 @@
 import type { ExtMessageKey } from "./en";
 
 export const ja: Record<ExtMessageKey, string> = {
+  "questions.submit": "回答を送信",
+  "questions.next": "次の質問",
   "handoff.viewNative": "ネイティブセッションを表示",
   "handoff.viewCombined": "統合された会話を表示",
   "sidebar.resize": "サイドバーの幅を調整（ダブルクリックでリセット）",

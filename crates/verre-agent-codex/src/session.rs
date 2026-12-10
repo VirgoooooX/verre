@@ -592,6 +592,18 @@ impl Live {
     }
 
     fn item_update(&self, state: &mut State, raw: &Value, turn: Option<&str>, started: bool) {
+        if !started {
+            if let Some(pending) = Pending::from_async_item(raw, turn) {
+                let key = interaction::key(&pending.id);
+                if let std::collections::hash_map::Entry::Vacant(entry) = state.pending.entry(key) {
+                    state.items.remove(&pending.item.id);
+                    self.emit(SessionEvent::Item(pending.item.clone()));
+                    entry.insert(pending);
+                    self.emit(SessionEvent::Status(ThreadStatus::AwaitingInput));
+                }
+                return;
+            }
+        }
         if raw["type"] == "contextCompaction" {
             let Some(id) = raw["id"].as_str() else { return };
             if turn.is_some() && turn == state.last_completed.as_deref() && started {
@@ -1005,6 +1017,25 @@ impl Session for Live {
 
     async fn respond(&self, request_id: &str, resolution: RequestResolution) -> Result<()> {
         let _response = self.responses.lock().await;
+        let async_answer = {
+            let state = self.state.lock().unwrap();
+            check_open(&state)?;
+            let pending = state.pending.get(request_id).ok_or_else(|| {
+                AgentError::new(ErrorCode::NotFound, "Codex request is no longer pending")
+            })?;
+            pending.async_answer(&resolution).transpose()?
+        };
+        if let Some(answer) = async_answer {
+            if let Some(text) = answer {
+                self.send(vec![ContentBlock::Text { text }]).await?;
+            }
+            let mut state = self.state.lock().unwrap();
+            if let Some(pending) = state.pending.remove(request_id) {
+                self.emit(SessionEvent::Item(pending.resolved(resolution)));
+                self.emit(SessionEvent::Status(status(&state, &Value::Null)));
+            }
+            return Ok(());
+        }
         let (id, payload) = {
             let mut state = self.state.lock().unwrap();
             check_open(&state)?;
@@ -1031,8 +1062,8 @@ impl Session for Live {
     }
 
     async fn detach(&self) {
-        let _operation = self.operations.lock().await;
         let _response = self.responses.lock().await;
+        let _operation = self.operations.lock().await;
         if self.state.lock().unwrap().closed {
             return;
         }

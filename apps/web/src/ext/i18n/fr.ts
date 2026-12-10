@@ -1,6 +1,8 @@
 import type { ExtMessageKey } from "./en";
 
 export const fr: Record<ExtMessageKey, string> = {
+  "questions.submit": "Envoyer la réponse",
+  "questions.next": "Question suivante",
   "handoff.viewNative": "Afficher la session native",
   "handoff.viewCombined": "Afficher la conversation fusionnée",
   "sidebar.resize": "Redimensionner la barre latérale (double-clic pour réinitialiser)",

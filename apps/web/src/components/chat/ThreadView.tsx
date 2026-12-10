@@ -24,7 +24,7 @@ import {
   UnplugIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ContentBlock, ConfigOption, SlashCommand, ThreadSummary } from "~/api/types";
+import type { ContentBlock, ConfigOption, ItemOf, SlashCommand, ThreadSummary } from "~/api/types";
 import { client } from "~/api/client";
 import type { HandoffGroup } from "~/api/protocol";
 import { useT } from "~/i18n";
@@ -105,6 +105,8 @@ export function ThreadView({ threadId }: { threadId: string }) {
     for (const item of s.open[threadId]?.items ?? []) if (item.type === "tool_call" && item.childThreadIds[0]) return item.childThreadIds[0];
     return undefined;
   });
+  const pending = useMemo(() => activeThread?.items.filter(isPendingRequest) ?? [], [activeThread?.items]);
+  const answering = pending[0]?.body.type === "questions";
   useEffect(() => {
     if (!firstChild || !expandChildrenOnLoad) return;
     expandChildrenOnLoad = false;
@@ -143,9 +145,11 @@ export function ThreadView({ threadId }: { threadId: string }) {
             <div className="shrink-0 px-(--workspace-gutter) pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
               {thread ? (
                 <>
-                  {activeThread ? <DockedRequests thread={activeThread} /> : null}
+                  {activeThread ? <DockedRequests pending={pending} threadId={activeThread.summary.id} /> : null}
                   {groupError ? <div className="mx-auto mb-2 flex max-w-(--chat-content-max-width) gap-2 text-xs text-destructive">{groupError}<Button size="xs" variant="outline" onClick={() => setAttempt((n) => n + 1)}>Retry</Button></div> : null}
-                  <ThreadComposer root={thread} activeThread={activeThread} group={group} onGroup={setGroup} choice={choice} setChoice={setChoice} />
+                  <div hidden={answering}>
+                    <ThreadComposer root={thread} activeThread={activeThread} group={group} onGroup={setGroup} choice={choice} setChoice={setChoice} />
+                  </div>
                 </>
               ) : null}
             </div>
@@ -166,13 +170,13 @@ function editable(target: EventTarget | null) {
 
 /** Questions and approvals the agent is waiting on sit above the composer, outside the scroller,
  * so reading back through the thread never hides them. */
-function DockedRequests({ thread }: { thread: OpenThread }) {
-  const pending = useMemo(() => thread.items.filter(isPendingRequest), [thread.items]);
-  const threadId = thread.summary.id;
+function DockedRequests({ pending, threadId }: { pending: ItemOf<"request">[]; threadId: string }) {
   const first = pending[0];
+  const question = first?.body.type === "questions";
+  const visible = question ? [first] : pending.filter((item) => item.body.type === "permission");
 
   useEffect(() => {
-    if (!first || first.body.type !== "permission") return;
+    if (first?.body.type !== "permission") return;
     const options = first.body.options;
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || !/^[1-9]$/.test(event.key)) return;
@@ -190,8 +194,8 @@ function DockedRequests({ thread }: { thread: OpenThread }) {
 
   if (pending.length === 0) return null;
   return (
-    <div className="mx-auto mb-2 flex max-h-[45vh] w-full max-w-(--chat-content-max-width) flex-col gap-2 overflow-y-auto">
-      {pending.map((item, index) => (
+    <div className={cn("mx-auto flex w-full max-w-(--chat-content-max-width) flex-col gap-2", !question && "mb-2 max-h-[45vh] overflow-y-auto")}>
+      {visible.map((item, index) => (
         <div key={item.id} data-item-id={item.id} data-docked-request>
           <RequestItem item={item} threadId={threadId} shortcuts={index === 0} />
         </div>

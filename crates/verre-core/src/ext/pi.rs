@@ -1,5 +1,6 @@
 //! Direct Pi stdio JSONL transport; no ACP bridge, injected extension, or alternate runtime.
 mod history;
+mod question;
 
 use crate::sessions::NATIVE_QUEUE_ID_PREFIX;
 use history::{
@@ -84,6 +85,15 @@ fn safe_log(line: &str) -> bool {
 struct PendingDialog {
     request: InteractionRequest,
     method: String,
+    route: Option<question::Route>,
+}
+
+struct CustomAnswer {
+    request_id: String,
+    resolution: RequestResolution,
+    title: String,
+    text: String,
+    result: oneshot::Sender<Result<()>>,
 }
 #[derive(Default)]
 struct Live {
@@ -96,6 +106,7 @@ struct Live {
     thinking_started: bool,
     tools: HashMap<String, ToolCall>,
     dialogs: HashMap<String, PendingDialog>,
+    custom_answer: Option<CustomAnswer>,
     auto_compaction: Option<String>,
     manual_compaction: Option<String>,
 }
@@ -106,6 +117,7 @@ struct Rpc {
     next: AtomicU64,
     pending: Mutex<HashMap<String, Reply>>,
     live: Mutex<Live>,
+    responses: tokio::sync::Mutex<()>,
     sink: Option<EventSink>,
 }
 impl Rpc {
@@ -133,6 +145,7 @@ impl Rpc {
             next: AtomicU64::new(1),
             pending: Mutex::new(HashMap::new()),
             live: Mutex::new(Live::default()),
+            responses: tokio::sync::Mutex::new(()),
             sink,
         });
         let weak = Arc::downgrade(&rpc);
@@ -432,6 +445,7 @@ impl Rpc {
     }
     fn settle(&self, aborted: bool, forced: Option<StopReason>) {
         let mut live = self.live.lock().unwrap();
+        live.custom_answer = None;
         for (id, mut dialog) in live.dialogs.drain() {
             dialog.request.resolution = Some(RequestResolution::Cancelled);
             self.emit(SessionEvent::Item(item(
@@ -496,7 +510,45 @@ impl Rpc {
                 .await;
             return;
         }
-        let body = if method == "confirm" {
+        let custom_answer = {
+            let mut live = self.live.lock().unwrap();
+            if method == "input"
+                && live
+                    .custom_answer
+                    .as_ref()
+                    .is_some_and(|answer| title.starts_with(&answer.title))
+            {
+                live.custom_answer.take()
+            } else {
+                None
+            }
+        };
+        if let Some(answer) = custom_answer {
+            let result = self
+                .write(&json!({"type":"extension_ui_response","id":id,"value":answer.text}))
+                .await;
+            if result.is_ok() {
+                self.resolve_dialog(&answer.request_id, answer.resolution);
+            }
+            let _ = answer.result.send(result);
+            return;
+        }
+        let mut live = self.live.lock().unwrap();
+        let matched = live.tools.values().find_map(|tool| {
+            if tool.name.as_deref() != Some("ask_user_question") {
+                return None;
+            }
+            question::match_question(id, method, title, &record, tool.input.as_ref()?)
+        });
+        let mut route = None;
+        let mut request_title = title.to_owned();
+        let body = if let Some((question, mapping)) = matched {
+            route = Some(mapping);
+            request_title = question.text.clone();
+            RequestBody::Questions {
+                questions: vec![question],
+            }
+        } else if method == "confirm" {
             RequestBody::Permission {
                 options: vec![
                     PermissionOption {
@@ -520,6 +572,7 @@ impl Rpc {
                 .map(|label| QuestionChoice {
                     label: label.into(),
                     description: None,
+                    preview: None,
                 })
                 .collect();
             RequestBody::Questions {
@@ -537,17 +590,17 @@ impl Rpc {
         let request = InteractionRequest {
             request_id: id.into(),
             call_id: None,
-            title: title.into(),
+            title: request_title,
             detail: str_at(&record, "message").map(str::to_owned),
             body,
             resolution: None,
         };
-        let mut live = self.live.lock().unwrap();
         live.dialogs.insert(
             id.into(),
             PendingDialog {
                 request: request.clone(),
                 method: method.into(),
+                route,
             },
         );
         self.emit(SessionEvent::Item(item(
@@ -559,32 +612,98 @@ impl Rpc {
         self.emit(SessionEvent::Status(ThreadStatus::AwaitingInput));
     }
     async fn respond(&self, id: &str, resolution: RequestResolution) -> Result<()> {
-        let method = self
-            .live
-            .lock()
-            .unwrap()
-            .dialogs
-            .get(id)
-            .map(|d| d.method.clone())
-            .ok_or_else(|| bad("Pi extension request is no longer pending"))?;
+        let _response = self.responses.lock().await;
         let mut value = json!({"type":"extension_ui_response","id":id});
-        match &resolution {
-            RequestResolution::Cancelled => value["cancelled"] = json!(true),
-            RequestResolution::Selected { option_id }
-                if method == "confirm" && matches!(option_id.as_str(), "yes" | "no") =>
-            {
-                value["confirmed"] = json!(option_id == "yes")
+        let mut follow_up = None;
+        {
+            let mut live = self.live.lock().unwrap();
+            let dialog = live
+                .dialogs
+                .get(id)
+                .ok_or_else(|| bad("Pi extension request is no longer pending"))?;
+            match (&resolution, &dialog.request.body) {
+                (RequestResolution::Cancelled, _) => value["cancelled"] = json!(true),
+                (RequestResolution::Selected { option_id }, RequestBody::Permission { .. })
+                    if matches!(option_id.as_str(), "yes" | "no") =>
+                {
+                    value["confirmed"] = json!(option_id == "yes");
+                }
+                (RequestResolution::Answered { answers }, RequestBody::Questions { questions }) => {
+                    let answers = answers.get(id).map(Vec::as_slice).unwrap_or_default();
+                    let question = &questions[0];
+                    match &dialog.route {
+                        Some(question::Route::Multiple) => {
+                            value["value"] = json!(question::multiple_answer(question, answers));
+                        }
+                        Some(question::Route::Select {
+                            lines,
+                            custom,
+                            follow_up: title,
+                        }) => {
+                            let [answer] = answers else {
+                                return Err(bad("Expected one Pi answer"));
+                            };
+                            if let Some(index) = question
+                                .choices
+                                .iter()
+                                .position(|choice| &choice.label == answer)
+                            {
+                                value["value"] = json!(lines[index]);
+                            } else if !answer.trim().is_empty() {
+                                if live.custom_answer.is_some() {
+                                    return Err(bad("Pi is still opening the answer field"));
+                                }
+                                let (result, reply) = oneshot::channel();
+                                value["value"] = json!(custom);
+                                let pending = CustomAnswer {
+                                    request_id: id.into(),
+                                    resolution: resolution.clone(),
+                                    title: title.clone(),
+                                    text: answer.clone(),
+                                    result,
+                                };
+                                live.custom_answer = Some(pending);
+                                follow_up = Some(reply);
+                            } else {
+                                return Err(bad("Missing extension answer"));
+                            }
+                        }
+                        None => {
+                            let [answer] = answers else {
+                                return Err(bad("Expected one Pi answer"));
+                            };
+                            if dialog.method == "select"
+                                && !question
+                                    .choices
+                                    .iter()
+                                    .any(|choice| &choice.label == answer)
+                            {
+                                return Err(bad("Invalid Pi extension choice"));
+                            }
+                            value["value"] = json!(answer);
+                        }
+                    }
+                }
+                _ => return Err(bad("Invalid Pi extension answer")),
             }
-            RequestResolution::Answered { answers } if method != "confirm" => {
-                let answer = answers
-                    .get(id)
-                    .and_then(|a| a.first())
-                    .ok_or_else(|| bad("Missing extension answer"))?;
-                value["value"] = json!(answer);
-            }
-            _ => return Err(bad("Invalid Pi extension answer")),
         }
-        self.write(&value).await?;
+        if let Err(error) = self.write(&value).await {
+            if follow_up.is_some() {
+                self.live.lock().unwrap().custom_answer = None;
+            }
+            return Err(error);
+        }
+        if let Some(reply) = follow_up {
+            return tokio::time::timeout(DEADLINE, reply)
+                .await
+                .map_err(|_| bad("Pi did not open the answer field"))?
+                .map_err(|_| bad("Pi closed the answer field"))?;
+        }
+        self.resolve_dialog(id, resolution);
+        Ok(())
+    }
+
+    fn resolve_dialog(&self, id: &str, resolution: RequestResolution) {
         let mut live = self.live.lock().unwrap();
         if let Some(mut dialog) = live.dialogs.remove(id) {
             dialog.request.resolution = Some(resolution);
@@ -602,7 +721,6 @@ impl Rpc {
                 ThreadStatus::Idle
             }));
         }
-        Ok(())
     }
     async fn state(&self) -> Result<Value> {
         self.request(json!({"type":"get_state"})).await

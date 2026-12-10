@@ -1,4 +1,6 @@
 export const en = {
+  "questions.submit": "Submit answer",
+  "questions.next": "Next question",
   "handoff.viewNative": "View native session",
   "handoff.viewCombined": "View combined conversation",
   "sidebar.resize": "Resize sidebar (double-click to reset)",

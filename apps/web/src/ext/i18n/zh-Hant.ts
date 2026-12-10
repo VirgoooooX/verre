@@ -1,6 +1,8 @@
 import type { ExtMessageKey } from "./en";
 
 export const zhHant: Record<ExtMessageKey, string> = {
+  "questions.submit": "送出回答",
+  "questions.next": "下一題",
   "handoff.viewNative": "檢視原生工作階段",
   "handoff.viewCombined": "檢視合併對話",
   "sidebar.resize": "拖曳調整側邊欄寬度，按兩下恢復預設",

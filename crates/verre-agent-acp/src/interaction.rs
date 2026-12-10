@@ -21,6 +21,7 @@ pub fn cancelled(method: &str) -> Value {
 
 pub enum Interaction {
     Permission(Option<Value>),
+    QuestionOptions(BTreeMap<String, String>),
     Form(BTreeMap<String, Field>),
 }
 
@@ -29,6 +30,7 @@ pub struct Field {
     kind: &'static str,
     multiple: bool,
     required: bool,
+    other: Option<String>,
 }
 
 impl Interaction {
@@ -36,9 +38,57 @@ impl Interaction {
         method: &str,
         params: &Value,
         request_id: String,
-        kiro: bool,
+        agent_id: &str,
     ) -> std::result::Result<(Self, InteractionRequest), RemoteError> {
-        let (kind, call_id, title, detail, body) = if method == PERMISSION {
+        let kiro = agent_id == "kiro";
+        let antigravity = agent_id == "antigravity";
+        let (kind, call_id, title, detail, body) = if method == PERMISSION
+            && antigravity
+            && params["toolCall"]["toolCallId"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("interaction_"))
+        {
+            let tool = &params["toolCall"];
+            let title = string(tool, "title").unwrap_or_else(|| "Agent question".into());
+            let mut values = BTreeMap::new();
+            let choices: Vec<_> = array(&params["options"])
+                .filter_map(|option| {
+                    let value = string(option, "optionId").filter(|value| !value.is_empty())?;
+                    let mut label = string(option, "name")
+                        .filter(|label| !label.is_empty())
+                        .unwrap_or_else(|| value.clone());
+                    if values.contains_key(&label) {
+                        label = format!("{label} ({value})");
+                    }
+                    values.insert(label.clone(), value);
+                    Some(QuestionChoice {
+                        label,
+                        description: None,
+                        preview: None,
+                    })
+                })
+                .collect();
+            if choices.is_empty() {
+                return Err(invalid("Antigravity question has no choices"));
+            }
+            (
+                Self::QuestionOptions(values),
+                string(tool, "toolCallId"),
+                title.clone(),
+                None,
+                RequestBody::Questions {
+                    questions: vec![Question {
+                        id: request_id.clone(),
+                        header: None,
+                        text: title,
+                        choices,
+                        multi_select: false,
+                        allow_free_text: false,
+                        required: true,
+                    }],
+                },
+            )
+        } else if method == PERMISSION {
             let tool = &params["toolCall"];
             let context = &params["_meta"]["kiro"]["consent"];
             let consent = if kiro && context.is_object() {
@@ -69,24 +119,68 @@ impl Interaction {
             )
         } else {
             let schema = &params["requestedSchema"];
-            if !matches!(params["mode"].as_str(), Some("form") | None)
-                || !schema["properties"].is_object()
-            {
+            let Some(properties) = schema["properties"]
+                .as_object()
+                .filter(|_| matches!(params["mode"].as_str(), Some("form") | None))
+            else {
                 return Err(invalid("Only session-scoped form elicitation is supported"));
-            }
+            };
             let mut fields = BTreeMap::new();
             let mut questions = Vec::new();
-            for (id, property) in schema["properties"].as_object().into_iter().flatten() {
+            let mut paired = BTreeMap::new();
+            if antigravity {
+                for (id, property) in properties {
+                    let choices = if property["type"] == "array" {
+                        &property["items"]
+                    } else {
+                        property
+                    };
+                    if id
+                        .strip_prefix('q')
+                        .is_none_or(|index| index.parse::<u32>().is_err())
+                        || !["enum", "oneOf", "anyOf"]
+                            .iter()
+                            .any(|key| choices[*key].is_array())
+                    {
+                        continue;
+                    }
+                    let other_id = format!("{id}_other");
+                    let other = &schema["properties"][&other_id];
+                    if other["title"] == "Other" && other["type"] == "string" {
+                        paired.insert(id.as_str(), other_id);
+                    }
+                }
+            }
+            for (id, property) in properties {
+                if paired.values().any(|other| other == id) {
+                    continue;
+                }
                 let required = array(&schema["required"]).any(|field| field.as_str() == Some(id));
-                let (field, question) = parse_field(id, property, required)?;
+                let (mut field, mut question) = parse_field(id, property, required)?;
+                if let Some(other) = paired.get(id.as_str()) {
+                    field.other = Some(other.clone());
+                    question.allow_free_text = true;
+                }
                 fields.insert(id.clone(), field);
                 questions.push(question);
             }
+            if antigravity
+                && questions.iter().all(|question| {
+                    question
+                        .id
+                        .strip_prefix('q')
+                        .is_some_and(|index| index.parse::<u32>().is_ok())
+                })
+            {
+                questions
+                    .sort_by_key(|question| question.id[1..].parse::<u32>().unwrap_or_default());
+            }
+            let message = string(params, "message");
             (
                 Self::Form(fields),
                 string(params, "toolCallId"),
-                string(params, "message").unwrap_or_else(|| "Agent question".into()),
-                None,
+                message.clone().unwrap_or_else(|| "Agent question".into()),
+                message,
                 RequestBody::Questions { questions },
             )
         };
@@ -104,16 +198,29 @@ impl Interaction {
     }
 
     pub fn cancel(&self) -> Value {
-        cancelled(if matches!(self, Self::Permission(_)) {
-            PERMISSION
-        } else {
-            "elicitation/create"
-        })
+        cancelled(
+            if matches!(self, Self::Permission(_) | Self::QuestionOptions(_)) {
+                PERMISSION
+            } else {
+                "elicitation/create"
+            },
+        )
     }
 
     pub fn reply(&self, body: &RequestBody, resolution: &RequestResolution) -> Result<Value> {
         match (self, body, resolution) {
             (_, _, RequestResolution::Cancelled) => Ok(self.cancel()),
+            (
+                Self::QuestionOptions(options),
+                RequestBody::Questions { questions },
+                RequestResolution::Answered { answers },
+            ) => {
+                let Some([answer]) = answers.get(&questions[0].id).map(Vec::as_slice) else {
+                    return Err(bad_answer());
+                };
+                let option_id = options.get(answer).ok_or_else(bad_answer)?;
+                Ok(json!({ "outcome": { "outcome": "selected", "optionId": option_id } }))
+            }
             (
                 Self::Permission(consent),
                 RequestBody::Permission { options },
@@ -139,7 +246,20 @@ impl Interaction {
                 }
                 for (id, field) in fields {
                     if let Some(values) = answers.get(id).filter(|values| !values.is_empty()) {
-                        content.insert(id.clone(), field.answer(values)?);
+                        if let Some(other) = &field.other {
+                            let (selected, typed): (Vec<_>, Vec<_>) = values
+                                .iter()
+                                .cloned()
+                                .partition(|value| field.choices.contains_key(value));
+                            if !selected.is_empty() {
+                                content.insert(id.clone(), field.answer(&selected)?);
+                            }
+                            if !typed.is_empty() {
+                                content.insert(other.clone(), Value::String(typed.join("\n")));
+                            }
+                        } else {
+                            content.insert(id.clone(), field.answer(values)?);
+                        }
                     } else if field.required {
                         return Err(bad_answer());
                     }
@@ -234,6 +354,7 @@ fn parse_field(
         choices.push(QuestionChoice {
             label: display,
             description: None,
+            preview: None,
         });
     };
     for choice in array(&variants["oneOf"]).chain(array(&variants["anyOf"])) {
@@ -268,6 +389,7 @@ fn parse_field(
             kind,
             multiple,
             required,
+            other: None,
         },
         Question {
             id: id.to_owned(),
@@ -329,6 +451,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn antigravity_questions_round_trip_through_both_native_methods() {
+        let params = json!({
+            "toolCall": {"toolCallId": "interaction_1", "title": "Where?"},
+            "options": [{"optionId": "here", "name": "This project", "kind": "allow_once"}],
+        });
+        let (protocol, request) =
+            Interaction::parse(PERMISSION, &params, "p".into(), "antigravity").unwrap();
+        let RequestBody::Questions { questions } = &request.body else {
+            panic!("expected a question");
+        };
+        assert!(!questions[0].allow_free_text);
+        let answers = [("p".into(), vec!["This project".into()])].into();
+        assert_eq!(
+            protocol
+                .reply(&request.body, &RequestResolution::Answered { answers })
+                .unwrap(),
+            json!({"outcome": {"outcome": "selected", "optionId": "here"}})
+        );
+
+        let params = json!({
+            "mode": "form",
+            "requestedSchema": {
+                "type": "object",
+                "required": ["q1"],
+                "properties": {
+                    "q1": {"type": "string", "title": "Where?", "enum": ["here"]},
+                    "q1_other": {"type": "string", "title": "Other"},
+                    "q2": {"type": "array", "title": "Which?", "items": {"type": "string", "enum": ["A", "B"]}},
+                    "q2_other": {"type": "string", "title": "Other"},
+                    "q10": {"type": "boolean", "title": "Continue?"}
+                }
+            }
+        });
+        let (protocol, request) =
+            Interaction::parse("elicitation/create", &params, "form".into(), "antigravity")
+                .unwrap();
+        let RequestBody::Questions { questions } = &request.body else {
+            panic!("expected questions");
+        };
+        assert_eq!(
+            questions
+                .iter()
+                .map(|question| question.id.as_str())
+                .collect::<Vec<_>>(),
+            ["q1", "q2", "q10"]
+        );
+        assert!(questions[0].allow_free_text);
+        assert!(questions[1].multi_select && questions[1].allow_free_text);
+        let answers = [
+            ("q1".into(), vec!["D:/Output".into()]),
+            ("q2".into(), vec!["B".into(), "C".into()]),
+        ]
+        .into();
+        assert_eq!(
+            protocol
+                .reply(&request.body, &RequestResolution::Answered { answers })
+                .unwrap(),
+            json!({"action": "accept", "content": {"q1_other": "D:/Output", "q2": ["B"], "q2_other": "C"}})
+        );
+    }
+
+    #[test]
     fn kiro_persistent_consent_uses_only_the_offered_workspace_and_resource() {
         let cwd = std::env::current_dir().unwrap();
         let mut params = json!({
@@ -346,7 +530,7 @@ mod tests {
             option_id: option_id.to_owned(),
         };
         let (protocol, request) =
-            Interaction::parse(PERMISSION, &params, "p".into(), true).unwrap();
+            Interaction::parse(PERMISSION, &params, "p".into(), "kiro").unwrap();
         assert_eq!(request.detail.as_deref(), Some("npm run test"));
         assert_eq!(
             protocol
@@ -365,7 +549,7 @@ mod tests {
         );
         params["_meta"]["kiro"]["consent"]["triggeringResource"] = Value::Null;
         let (protocol, request) =
-            Interaction::parse(PERMISSION, &params, "p".into(), true).unwrap();
+            Interaction::parse(PERMISSION, &params, "p".into(), "kiro").unwrap();
         assert!(protocol
             .reply(&request.body, &selection("always-accept"))
             .is_err());
@@ -394,7 +578,7 @@ mod tests {
             }
         });
         let (protocol, request) =
-            Interaction::parse("elicitation/create", &params, "q".into(), false).unwrap();
+            Interaction::parse("elicitation/create", &params, "q".into(), "antigravity").unwrap();
         let RequestBody::Questions { questions } = &request.body else {
             panic!("expected questions");
         };

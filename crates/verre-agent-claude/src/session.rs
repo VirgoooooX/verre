@@ -961,6 +961,7 @@ impl State {
                                 Some(QuestionChoice {
                                     label: string(option, "label")?.into(),
                                     description: string(option, "description").map(str::to_owned),
+                                    preview: string(option, "preview").map(str::to_owned),
                                 })
                             })
                             .collect(),

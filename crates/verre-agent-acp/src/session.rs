@@ -500,12 +500,8 @@ impl AcpSession {
             return Ok(Some(cancelled(method)));
         }
         let id = state.id("request");
-        let (protocol, request) = Interaction::parse(
-            method,
-            params,
-            id.clone(),
-            self.connection.agent_id == "kiro",
-        )?;
+        let (protocol, request) =
+            Interaction::parse(method, params, id.clone(), &self.connection.agent_id)?;
         if matches!(&request.body, verre_proto::RequestBody::Permission { options } if options.is_empty())
         {
             return Ok(Some(cancelled(method)));
