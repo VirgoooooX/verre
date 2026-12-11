@@ -6,12 +6,13 @@ import { htmlLangTag, useLang, useT } from "~/i18n";
 import { formatDuration, formatTokens } from "~/lib/format";
 import { usePrefs } from "~/state/prefs";
 import { formatLiveSpeed, liveSpeed } from "./liveSpeed";
+import { speedBarFill, speedTextColor } from "./speedStyle";
 
 export function LiveWorkingLabel({ threadId, duration }: { threadId: string; duration: string }) {
   const t = useT();
   const showStats = usePrefs((s) => s.showAnswerStats);
   return (
-    <span className="inline-flex flex-wrap items-baseline gap-x-1.5 tabular-nums">
+    <span className="inline-flex flex-wrap items-baseline gap-x-1.5 text-xs tabular-nums">
       <span className="live-tool-shine">{t("item.working", { duration })}</span>
       {showStats ? <LiveSpeedSuffix threadId={threadId} /> : null}
     </span>
@@ -22,10 +23,30 @@ function LiveSpeedSuffix({ threadId }: { threadId: string }) {
   const locale = htmlLangTag(useLang());
   const now = useNow(500);
   const rate = liveSpeed.rate(threadId, now);
-  return rate == null ? null : <span className="text-xs text-muted-foreground">· {formatLiveSpeed(rate, locale)}</span>;
+  if (rate == null) return null;
+  return (
+    <span className="text-muted-foreground">
+      ·{" "}
+      <span className="transition-colors duration-500" style={{ color: speedTextColor(rate, "muted") }}>
+        {formatLiveSpeed(rate, locale)}
+      </span>
+    </span>
+  );
 }
 
-export function AnswerStats({ item }: { item: ItemOf<"turn_end"> }) {
+function SpeedHairline({ rate }: { rate: number }) {
+  const { percent, color } = speedBarFill(rate);
+  return (
+    <span aria-hidden className="relative block h-[3px] w-full overflow-hidden rounded-full bg-muted-foreground/20 dark:bg-muted-foreground/15">
+      <span
+        className="absolute inset-y-0 left-0 rounded-full transition-[width,background-color] duration-300"
+        style={{ width: `max(${percent}%, 3px)`, backgroundColor: color }}
+      />
+    </span>
+  );
+}
+
+export function AnswerStats({ item, threadId }: { item: ItemOf<"turn_end">; threadId?: string }) {
   const t = useT();
   const locale = htmlLangTag(useLang());
   const input = item.usage?.input ?? null;
@@ -33,31 +54,37 @@ export function AnswerStats({ item }: { item: ItemOf<"turn_end"> }) {
   const cached = item.usage?.cachedInput ?? null;
   const duration = item.durationMs == null ? null : formatDuration(item.durationMs);
   const total = input != null && output != null ? input + output : null;
-  const rate = output != null && output > 0 && item.durationMs != null && item.durationMs > 0
-    ? output * 1000 / item.durationMs : null;
+  const resolvedSpeed = liveSpeed.turnSpeed(threadId, item);
   const cache = input != null && input > 0 && cached != null && cached <= input ? cached / input : null;
   const format = (value: number) => value.toLocaleString(locale);
-  const speed = rate == null ? null : `${rate.toLocaleString(locale, { maximumFractionDigits: 1 })} token/s`;
+  const speedText = resolvedSpeed == null
+    ? null
+    : `${resolvedSpeed.estimated ? "~" : ""}${resolvedSpeed.rate.toLocaleString(locale, { maximumFractionDigits: 1 })} token/s`;
   const cacheText = cache == null ? null : cache.toLocaleString(locale, { style: "percent", maximumFractionDigits: 1 });
-  const summary = [
-    duration,
-    speed != null ? speed
-      : total != null ? t("answerStats.tokensShort", { value: formatTokens(total) }) : null,
-  ].filter(Boolean).join(" · ") || t("answerStats.title");
+  const fallbackTokens = speedText == null && total != null ? t("answerStats.tokensShort", { value: formatTokens(total) }) : null;
   const tokenRows = [
     [t("answerStats.total"), total == null ? null : format(total)],
     [t("answerStats.input"), input == null ? null : format(input)],
     [t("answerStats.output"), output == null ? null : format(output)],
   ].filter((row): row is [string, string] => row[1] != null);
-  const timingRows = [
-    [t("answerStats.duration"), duration],
-    [t("answerStats.average"), speed],
-  ].filter((row): row is [string, string] => row[1] != null);
   const hasTokenSection = tokenRows.length > 0 || cacheText != null;
+  const hasTimingSection = duration != null || (resolvedSpeed != null && speedText != null);
   return (
     <Popover>
       <PopoverTrigger openOnHover className="-mx-1 min-h-6 cursor-pointer whitespace-nowrap rounded-sm px-1 text-left text-xs/none text-muted-foreground hover:bg-accent/60 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring data-[popup-open]:bg-accent/60 pointer-coarse:min-h-11">
-        {summary}
+        {duration != null || speedText != null || fallbackTokens != null ? (
+          <>
+            {duration}
+            {duration != null && (speedText != null || fallbackTokens != null) ? " · " : null}
+            {resolvedSpeed != null && speedText != null ? (
+              <span style={{ color: speedTextColor(resolvedSpeed.rate, "muted") }}>{speedText}</span>
+            ) : (
+              fallbackTokens
+            )}
+          </>
+        ) : (
+          t("answerStats.title")
+        )}
       </PopoverTrigger>
       <PopoverPopup side="top" align="start" initialFocus={false} className="w-60 max-w-[calc(100vw-2rem)] overflow-hidden p-0">
         <div className="flex items-center justify-between border-b border-border/60 px-3 py-2">
@@ -81,14 +108,25 @@ export function AnswerStats({ item }: { item: ItemOf<"turn_end"> }) {
               ) : null}
             </div>
           ) : null}
-          {timingRows.length > 0 ? (
+          {hasTimingSection ? (
             <div className="flex flex-col gap-1.5 px-3 py-2.5 text-xs tabular-nums">
-              {timingRows.map(([label, value]) => (
-                <div key={label} className="flex items-center justify-between gap-3">
-                  <span className="text-muted-foreground">{label}</span>
-                  <span className="font-medium text-foreground/80">{value}</span>
+              {duration != null ? (
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-muted-foreground">{t("answerStats.duration")}</span>
+                  <span className="font-medium text-foreground/80">{duration}</span>
                 </div>
-              ))}
+              ) : null}
+              {resolvedSpeed != null && speedText != null ? (
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="min-w-0 text-muted-foreground">{t("answerStats.average")}</span>
+                    <span className="shrink-0 font-medium" style={{ color: speedTextColor(resolvedSpeed.rate, "popover") }}>
+                      {speedText}
+                    </span>
+                  </div>
+                  <SpeedHairline rate={resolvedSpeed.rate} />
+                </div>
+              ) : null}
             </div>
           ) : null}
         </div>

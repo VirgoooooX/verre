@@ -416,7 +416,7 @@ function ItemView({
     case "compaction":
       return <CompactionRow item={item} />;
     case "turn_end":
-      return <TurnEnd item={item} answerText={answerText} isLast={isLastTurn} onFork={onFork} forkLabel={forkLabel} />;
+      return <TurnEnd item={item} threadId={threadId} answerText={answerText} isLast={isLastTurn} onFork={onFork} forkLabel={forkLabel} />;
   }
 }
 

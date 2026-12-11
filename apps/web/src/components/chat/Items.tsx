@@ -616,12 +616,14 @@ export const AnswerFooter = memo(function AnswerFooter({
 
 export const TurnEnd = memo(function TurnEnd({
   item,
+  threadId,
   answerText,
   isLast,
   onFork,
   forkLabel,
 }: {
   item: ItemOf<"turn_end">;
+  threadId?: string;
   answerText?: string;
   isLast?: boolean;
   onFork?: () => void;
@@ -665,7 +667,7 @@ export const TurnEnd = memo(function TurnEnd({
         </div>
       ) : null}
       {showStats && (duration || item.usage?.input != null || item.usage?.output != null) ? (
-        <AnswerStats item={item} />
+        <AnswerStats item={item} threadId={threadId} />
       ) : meta ? (
         duration && tokens ? (
           <Tip label={tokens}>

@@ -27,7 +27,7 @@ import type {
   UpdateCheckResult,
   WorktreesResult,
 } from "~/api/types";
-import { clearLiveSpeed, observeLiveSpeed } from "~/ext/answer-stats/liveSpeed";
+import { clearLiveSpeed, observeLiveSpeed, pauseLiveSpeed } from "~/ext/answer-stats/liveSpeed";
 import { translate } from "~/i18n";
 import { getDesktopChrome, subscribeDesktopChrome } from "~/lib/desktopChrome";
 import { normalizePathKey } from "~/lib/format";
@@ -456,7 +456,8 @@ function mergeSummaries(threads: ThreadSummary[]) {
   let unreadChanged = false;
   for (const thread of threads) {
     next[thread.id] = thread;
-    if (thread.status !== "running") clearLiveSpeed(thread.id);
+    if (thread.status === "awaiting_input") pauseLiveSpeed(thread.id);
+    else if (thread.status !== "running") clearLiveSpeed(thread.id);
     summaryUpdatedAt.set(thread.id, version);
     summaryRemovedAt.delete(thread.id);
     if (thread.archived && unreadCompleted[thread.id]) {
