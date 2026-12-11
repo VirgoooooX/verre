@@ -37,6 +37,10 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       revision: ${{ steps.revision.outputs.sha }}
+      build_android: ${{ steps.android.outputs.build }}
+      android_apk_name: ${{ steps.android.outputs.apk_name }}
+      android_apk_url: ${{ steps.android.outputs.apk_url }}
+      android_apk_tag: ${{ steps.android.outputs.apk_tag }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -52,7 +56,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          if [[ "$FORK_PATCH" == true || -z "$CANDIDATE" ]]; then
+            [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-x\.[1-9][0-9]*)?$ ]]
+          else
+            [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          fi
           if [[ -n "$CANDIDATE" ]]; then
             [[ "$CANDIDATE" =~ ^[0-9a-f]{40}$ ]]
             revision=$(git rev-parse --verify "$CANDIDATE^{commit}")
@@ -71,13 +79,80 @@ jobs:
           if [[ "$PUBLISH" == true ]]; then
             [[ "$GITHUB_REF" == refs/heads/main && -n "$CANDIDATE" && "$HIGHLIGHTS" =~ [^[:space:]] ]]
             latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
-            [[ "$RELEASE_TAG" != "$latest" ]]
-            [[ "$(printf '%s\n' "$latest" "$RELEASE_TAG" | sort -V | tail -n 1)" == "$RELEASE_TAG" ]]
+            node -e '
+              const parse = (raw) => {
+                const m = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?$/.exec(raw.trim());
+                if (!m) process.exit(1);
+                return { core: [+m[1], +m[2], +m[3]], pre: m[4] ? m[4].split(".") : null };
+              };
+              const cmpPre = (a, b) => {
+                if (!a && !b) return 0;
+                if (!a) return 1;
+                if (!b) return -1;
+                for (let i = 0; i < Math.max(a.length, b.length); i++) {
+                  if (i >= a.length) return -1;
+                  if (i >= b.length) return 1;
+                  const ai = /^\d+$/.test(a[i]) ? +a[i] : a[i];
+                  const bi = /^\d+$/.test(b[i]) ? +b[i] : b[i];
+                  if (ai === bi) continue;
+                  if (typeof ai === "number" && typeof bi === "number") return ai - bi;
+                  if (typeof ai === "number") return -1;
+                  if (typeof bi === "number") return 1;
+                  return ai < bi ? -1 : 1;
+                }
+                return 0;
+              };
+              const cur = parse(process.argv[1]);
+              const next = parse(process.argv[2]);
+              for (let i = 0; i < 3; i++) {
+                if (next.core[i] !== cur.core[i]) process.exit(next.core[i] > cur.core[i] ? 0 : 1);
+              }
+              process.exit(cmpPre(next.pre, cur.pre) > 0 ? 0 : 1);
+            ' "$latest" "$RELEASE_TAG"
           fi
           if [[ "$PUBLISH" == true || -z "$CANDIDATE" ]] && git show-ref --quiet --verify "refs/tags/$RELEASE_TAG"; then
             [[ "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" == "$revision" ]]
           fi
           echo "sha=$revision" >> "$GITHUB_OUTPUT"
+
+      - name: Determine Android release requirement
+        id: android
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ steps.revision.outputs.sha }}
+        run: |
+          set -euo pipefail
+          prev_json=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" | \
+            jq -c --arg current "$RELEASE_TAG" \
+            '[.[] | select(.draft == false and .tag_name != $current) | . as $r | (.assets // [])[] | select(.name | test("^Verre-X-.*-android\\.apk$")) | {tag: $r.tag_name, name: .name, url: .browser_download_url}] | first // empty')
+          if [[ -z "$prev_json" ]]; then
+            echo "No prior signed Android APK found; building APK for $RELEASE_TAG"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "apk_name=Verre-X-${RELEASE_TAG#v}-android.apk" >> "$GITHUB_OUTPUT"
+            echo "apk_url=https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/Verre-X-${RELEASE_TAG#v}-android.apk" >> "$GITHUB_OUTPUT"
+            echo "apk_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          prev_tag=$(jq -r '.tag' <<< "$prev_json")
+          prev_name=$(jq -r '.name' <<< "$prev_json")
+          prev_url=$(jq -r '.url' <<< "$prev_json")
+          prev_rev=$(git rev-parse --verify "refs/tags/$prev_tag^{commit}")
+          changed=$(git diff --name-only "$prev_rev" "$REVISION" -- apps/android apps/desktop/src-tauri/icons/android ':!apps/android/README.md')
+          if [[ -n "$changed" ]]; then
+            echo "Android inputs changed since $prev_tag:"
+            printf '%s\n' "$changed"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "apk_name=Verre-X-${RELEASE_TAG#v}-android.apk" >> "$GITHUB_OUTPUT"
+            echo "apk_url=https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/Verre-X-${RELEASE_TAG#v}-android.apk" >> "$GITHUB_OUTPUT"
+            echo "apk_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          else
+            echo "No Android inputs changed since $prev_tag; reusing $prev_name"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "apk_name=$prev_name" >> "$GITHUB_OUTPUT"
+            echo "apk_url=$prev_url" >> "$GITHUB_OUTPUT"
+            echo "apk_tag=$prev_tag" >> "$GITHUB_OUTPUT"
+          fi
 
   verify:
     needs: prepare
@@ -353,7 +428,7 @@ jobs:
             $releaseConfig.version = '0.0.0'
             $releaseConfig.plugins.updater.dangerousInsecureTransportProtocol = $true
             $releaseConfig | ConvertTo-Json -Depth 30 | Set-Content $config -Encoding utf8
-            (Get-Content Cargo.toml -Raw) -replace '(?m)^version = "[0-9.]+".*$', 'version = "0.0.0"' |
+            (Get-Content Cargo.toml -Raw) -replace '(?m)^version = "[^"]+".*$', 'version = "0.0.0"' |
               Set-Content Cargo.toml -Encoding utf8
             (Get-Content $updater -Raw).Replace(
               'https://github.com/VirgoooooX/verre/releases/latest/download/latest.json',
@@ -392,6 +467,7 @@ jobs:
 
   android:
     needs: prepare
+    if: ${{ needs.prepare.outputs.build_android == 'true' }}
     name: Android APK
     runs-on: ubuntu-24.04
     steps:
@@ -441,6 +517,11 @@ jobs:
           badging=$("$tools/aapt" dump badging "$apk")
           grep -F "package: name='io.github.virgooooox.verre'" <<< "$badging"
           grep -F "versionName='${RELEASE_TAG#v}'" <<< "$badging" >/dev/null
+          version_code=$(sed -n "s/.*versionCode='\([0-9][0-9]*\)'.*/\1/p" <<< "$badging")
+          if [ -z "$version_code" ] || [ "$version_code" -le 606 ]; then
+            printf 'Android versionCode must exceed retired v0.6.6 APK (606), got: %s\n' "$version_code" >&2
+            exit 1
+          fi
 
       - name: Upload Android release asset
         uses: actions/upload-artifact@v6
@@ -452,6 +533,7 @@ jobs:
 
   release:
     needs: [prepare, verify, build, android]
+    if: ${{ always() && !cancelled() && needs.prepare.result == 'success' && needs.verify.result == 'success' && needs.build.result == 'success' && (needs.android.result == 'success' || needs.android.result == 'skipped') }}
     runs-on: ubuntu-latest
     concurrency:
       group: verre-release-publication
@@ -471,20 +553,36 @@ jobs:
         env:
           GH_REPO: ${{ github.repository }}
           UPDATER_EXPECTED: ${{ needs.build.outputs.updater }}
+          BUILD_ANDROID: ${{ needs.prepare.outputs.build_android }}
+          ANDROID_APK_NAME: ${{ needs.prepare.outputs.android_apk_name }}
+          ANDROID_APK_URL: ${{ needs.prepare.outputs.android_apk_url }}
+          ANDROID_APK_TAG: ${{ needs.prepare.outputs.android_apk_tag }}
           HIGHLIGHTS: ${{ inputs.highlights }}
           PUBLISH: ${{ inputs.publish }}
         run: |
-          test -s "dist-release/Verre-X-${RELEASE_TAG#v}-android.apk"
+          if [ "$BUILD_ANDROID" = "true" ]; then
+            test -s "dist-release/$ANDROID_APK_NAME"
+            apk_count=1
+          else
+            apks=$(find dist-release -maxdepth 1 -name '*.apk' -type f | wc -l)
+            if [ "$apks" -ne 0 ]; then
+              printf 'Expected no Android APK for host-only release, found %s\n' "$apks" >&2
+              exit 1
+            fi
+            apk_count=0
+          fi
           sigs=$(find dist-release -maxdepth 1 -name '*.sig' -type f -size +0c | wc -l)
           count=$(find dist-release -maxdepth 1 -name '*' -type f -size +0c | wc -l)
           if [ "$UPDATER_EXPECTED" = "true" ]; then
-            if [ "$sigs" -ne 1 ] || [ "$count" -ne 4 ]; then
-              printf 'Expected 4 release assets with 1 signature, found count=%s sigs=%s\n' "$count" "$sigs" >&2
+            expected=$((3 + apk_count))
+            if [ "$sigs" -ne 1 ] || [ "$count" -ne "$expected" ]; then
+              printf 'Expected %s release assets with 1 signature, found count=%s sigs=%s\n' "$expected" "$count" "$sigs" >&2
               exit 1
             fi
           else
-            if [ "$sigs" -ne 0 ] || [ "$count" -ne 3 ]; then
-              printf 'Expected 3 release assets without desktop updater signature, found count=%s sigs=%s\n' "$count" "$sigs" >&2
+            expected=$((2 + apk_count))
+            if [ "$sigs" -ne 0 ] || [ "$count" -ne "$expected" ]; then
+              printf 'Expected %s release assets without desktop updater signature, found count=%s sigs=%s\n' "$expected" "$count" "$sigs" >&2
               exit 1
             fi
           fi
@@ -524,7 +622,9 @@ jobs:
             }
           }
           const winExe = `Verre-X-${version}-windows-x64-setup.exe`;
-          const androidApk = `Verre-X-${version}-android.apk`;
+          const androidApk = process.env.ANDROID_APK_NAME;
+          const androidUrl = process.env.ANDROID_APK_URL;
+          const androidNote = process.env.BUILD_ANDROID === "true" ? "" : ` (compatible APK from ${process.env.ANDROID_APK_TAG})`;
           const body = [
             "## What's changed",
             "",
@@ -535,7 +635,7 @@ jobs:
             "| Platform | Download |",
             "|---|---|",
             `| **Windows (x64)** | [${winExe}](${urlOf(winExe)}) |`,
-            `| **Android** | [${androidApk}](${urlOf(androidApk)}) |`,
+            `| **Android** | [${androidApk}](${androidUrl})${androidNote} |`,
             "",
             "<details>",
             "<summary>Headless CLI</summary>",
@@ -574,8 +674,36 @@ jobs:
         run: |
           set -euo pipefail
           latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
-          [[ "$RELEASE_TAG" != "$latest" ]]
-          [[ "$(printf '%s\n' "$latest" "$RELEASE_TAG" | sort -V | tail -n 1)" == "$RELEASE_TAG" ]]
+          node -e '
+            const parse = (raw) => {
+              const m = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?$/.exec(raw.trim());
+              if (!m) process.exit(1);
+              return { core: [+m[1], +m[2], +m[3]], pre: m[4] ? m[4].split(".") : null };
+            };
+            const cmpPre = (a, b) => {
+              if (!a && !b) return 0;
+              if (!a) return 1;
+              if (!b) return -1;
+              for (let i = 0; i < Math.max(a.length, b.length); i++) {
+                if (i >= a.length) return -1;
+                if (i >= b.length) return 1;
+                const ai = /^\d+$/.test(a[i]) ? +a[i] : a[i];
+                const bi = /^\d+$/.test(b[i]) ? +b[i] : b[i];
+                if (ai === bi) continue;
+                if (typeof ai === "number" && typeof bi === "number") return ai - bi;
+                if (typeof ai === "number") return -1;
+                if (typeof bi === "number") return 1;
+                return ai < bi ? -1 : 1;
+              }
+              return 0;
+            };
+            const cur = parse(process.argv[1]);
+            const next = parse(process.argv[2]);
+            for (let i = 0; i < 3; i++) {
+              if (next.core[i] !== cur.core[i]) process.exit(next.core[i] > cur.core[i] ? 0 : 1);
+            }
+            process.exit(cmpPre(next.pre, cur.pre) > 0 ? 0 : 1);
+          ' "$latest" "$RELEASE_TAG"
           git fetch --no-tags origin main
           git merge-base --is-ancestor FETCH_HEAD HEAD
           if git show-ref --quiet --verify "refs/tags/$RELEASE_TAG"; then
@@ -590,6 +718,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           draft: true
+          prerelease: false
           tag_name: ${{ env.RELEASE_TAG }}
           name: Verre X ${{ env.RELEASE_TAG }}
           body_path: release-body.md
@@ -603,7 +732,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          gh release edit "$RELEASE_TAG" --draft=false --latest
+          gh release edit "$RELEASE_TAG" --draft=false --prerelease=false --latest
           curl --fail --silent --show-error --location --retry 5 --retry-all-errors \
             "https://github.com/$GH_REPO/releases/latest/download/latest.json" -o published-feed.json
           cmp dist-release/latest.json published-feed.json
