@@ -26,7 +26,7 @@ import {
   WrenchIcon,
   XIcon,
 } from "lucide-react";
-import { memo, useLayoutEffect, useRef, useState } from "react";
+import { memo, useDeferredValue, useLayoutEffect, useRef, useState } from "react";
 import type { ItemOf, ToolKind } from "~/api/types";
 import { AnswerStats } from "~/ext/answer-stats/AnswerStats";
 import { usePrefs } from "~/state/prefs";
@@ -222,9 +222,11 @@ export const UserMessage = memo(function UserMessage({
 });
 
 export const AgentMessage = memo(function AgentMessage({ item }: { item: ItemOf<"agent_message"> }) {
+  // A streaming reply is parsed again on each delta; deferring lets React skip stale text when busy.
+  const text = useDeferredValue(item.text);
   return (
     <div data-find-text data-quote-source className="min-w-0 px-0.5 text-sm leading-relaxed text-foreground">
-      {item.text ? <Markdown text={item.text} className={item.streaming ? "streaming" : undefined} /> : null}
+      {text ? <Markdown text={text} className={item.streaming ? "streaming" : undefined} /> : null}
       {item.streaming && !item.text ? <span className="inline-block h-3.5 w-1.5 animate-pulse rounded-[1px] bg-foreground/55" /> : null}
     </div>
   );

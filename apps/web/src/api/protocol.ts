@@ -38,6 +38,8 @@ import type { SearchResult } from "./bindings/SearchResult";
 import type { ServerEvent } from "./bindings/ServerEvent";
 import type { Settings } from "./bindings/Settings";
 import type { SettingsUpdateParams } from "./bindings/SettingsUpdateParams";
+import type { StorageSetParams } from "./bindings/StorageSetParams";
+import type { StorageStatus } from "./bindings/StorageStatus";
 import type { ThreadAcknowledgeFailureParams } from "./bindings/ThreadAcknowledgeFailureParams";
 import type { ThreadForkParams } from "./bindings/ThreadForkParams";
 import type { ThreadDetachParams } from "./bindings/ThreadDetachParams";
@@ -171,6 +173,8 @@ export interface Methods {
   "remote.set": [RemoteSetParams, RemoteStatus];
   "remote.createPairing": [Empty, Pairing];
   "remote.revokeDevice": [RemoteRevokeParams, RemoteStatus];
+  "storage.status": [Empty, StorageStatus];
+  "storage.set": [StorageSetParams, StorageStatus];
 }
 
 export type Method = keyof Methods;

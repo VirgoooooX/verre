@@ -103,6 +103,9 @@ pub enum ServerEvent {
     },
     #[serde(rename = "remote.updated")]
     RemoteUpdated { status: RemoteStatus },
+    /// Settings → Storage changed where quick chats are kept.
+    #[serde(rename = "storage.updated")]
+    StorageUpdated { status: StorageStatus },
     /// Local desktop shell request to focus a specific thread (e.g. notification click). Only
     /// local clients receive it; paired devices stay where they are.
     #[serde(rename = "app.navigate")]
@@ -166,8 +169,11 @@ pub struct AppInfo {
     pub platform: String,
     pub hostname: String,
     pub home_dir: String,
-    /// Verre's only writable location.
+    /// Verre's data folder. Quick chats may be kept elsewhere (`storage.status`).
     pub data_dir: String,
+    /// Every folder whose subfolders are Verre quick chats: the one new chats go to first, then
+    /// the folders earlier ones still run in.
+    pub quick_chat_dirs: Vec<String>,
     /// This connection comes from another device.
     pub remote_client: bool,
 }
@@ -745,6 +751,8 @@ pub enum FilePreviewContent {
     Unsupported {
         reason: String,
     },
+    /// The path names a folder; clients open it in the file manager instead.
+    Directory {},
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -999,6 +1007,48 @@ pub struct CustomAcpAgent {
     pub args: Vec<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+}
+
+/// A folder Verre writes to on the machine running the core.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct StorageFolder {
+    pub path: String,
+    /// Size of the files in it. Links are not followed.
+    #[ts(type = "number")]
+    pub bytes: u64,
+    /// Chosen by the user instead of the default.
+    pub custom: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct StorageStatus {
+    /// The data folder, without the quick chat folders listed below.
+    pub data: StorageFolder,
+    /// Where new quick chats get their folders.
+    pub quick_chats: StorageFolder,
+    /// Every other folder in `AppInfo.quick_chat_dirs`, newest first: quick chats from before
+    /// the location changed keep running there. A folder may since be empty or gone.
+    pub earlier_quick_chats: Vec<StorageFolder>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum StorageKind {
+    QuickChats,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct StorageSetParams {
+    pub kind: StorageKind,
+    /// An absolute path to an empty or missing folder. Omitted returns to the default.
+    pub path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

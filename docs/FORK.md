@@ -1,6 +1,6 @@
 # Verre X fork guide
 
-Verre X extends [EveningStudy/verre](https://github.com/EveningStudy/verre) with cross-agent conversations and integrations for locally installed agents. The last merged upstream commit is [`6e2fb5a`](https://github.com/EveningStudy/verre/commit/6e2fb5aae4fd554fdd8ea4f6e08cc7a20ce83631) (`v0.6.4`), recorded by merge `80179e4`.
+Verre X extends [EveningStudy/verre](https://github.com/EveningStudy/verre) with cross-agent conversations and integrations for locally installed agents. The last merged upstream commit is [`3e1023f`](https://github.com/EveningStudy/verre/commit/3e1023f2ff10eed61d254d8fb673c0b90654694e) (`v0.6.5`).
 
 ## Sync policy
 
@@ -27,6 +27,8 @@ Keep fork-specific behavior in the nearest `ext/` directory. Put code that both 
 | Fork identity and app updates | The app name and identifier live in [Tauri config](../apps/desktop/src-tauri/tauri.conf.json). Keep the [desktop updater](../apps/desktop/src-tauri/src/updater.rs) and [core release lookup](../crates/verre-core/src/updater.rs) pointed at the fork's release feed. The [Windows installer template](../apps/desktop/src-tauri/src/ext/windows/installer.nsi) preserves Handoff’s install and uninstall keys, verified by [smoke-windows-update.mjs](../.github/scripts/smoke-windows-update.mjs). Keep it aligned with the pinned Tauri CLI when updating the bundler. |
 
 ## Shared code to review during a merge
+
+- **Storage and uninstallation.** Settings → Storage uses upstream’s data size reporting and quick chat locations. The fork stores its own state in the data directory and retains its Handoff-compatible uninstaller. User-selected quick chat locations are working folders.
 
 - **Voice input.** Verre X uses system dictation and input methods in the standard composer. The fork removes the upstream offline engine, custom transcription endpoint, and microphone controls and permissions. When merging upstream, check the composer and settings, the core and generated RPC bindings, and desktop packaging for reintroduced dictation code. Older configuration files remain readable.
 
@@ -57,7 +59,7 @@ The [native-runtime rule](../AGENTS.md#product-rules-never-break-these) forbids 
    pnpm --dir apps/web check:i18n
    pnpm --dir apps/web typecheck
    pnpm --dir apps/web test:handoff
-   node --test apps/web/scripts/lineDiff.test.mjs
+   node --test apps/web/scripts/lineDiff.test.mjs apps/web/scripts/liveSpeed.test.mjs
    node --experimental-transform-types --test apps/web/scripts/androidPairing.test.mjs
    pnpm --dir apps/web build
    cargo fmt --all -- --check
@@ -69,9 +71,9 @@ The [native-runtime rule](../AGENTS.md#product-rules-never-break-these) forbids 
 
 ## Automated upstream releases
 
-The scheduled Dot watches stable GitHub Releases from `EveningStudy/verre` and delegates each new version to the Verre X Codex Cloud environment. The task starts with the current fork `main`, the latest public fork release, and the exact upstream tag and commit. Check upstream ancestry even if the matching fork version is already published. If the upstream commit is already in `main` and the version is unpublished, continue with release verification. If the upstream commit is missing, follow the sync checklist on a candidate branch even when Git reports no conflicts. Preserve any previously published tag and use the next available fork patch for any new publication.
+The scheduled Dot watches stable GitHub Releases from `EveningStudy/verre` and delegates each new version to the Verre X Codex Cloud environment. The task starts with the current fork `main`, the latest public fork release, and the exact upstream tag and commit. Check upstream ancestry even if the matching fork version is already published. If the upstream commit is already in `main` and the version is unpublished, continue with release verification. If the upstream commit is missing, follow the sync checklist on a candidate branch even when Git reports no conflicts. Keep previously published tags during automated releases.
 
-Use the upstream release number in Cargo, the Tauri config, and the web package. Push the candidate to the fork with its Git merge ancestry. Dispatch the [Release workflow](../.github/workflows/release.yml) from `main` with `tag`, the full candidate commit SHA as `revision`, `publish: true`, and user-visible `highlights`. Set `publish: false` to rehearse with the same inputs and keep the build artifacts for inspection. Both [CI](../.github/workflows/ci.yml) and [Release](../.github/workflows/release.yml) intentionally target **Windows x64** (desktop NSIS installer, signed `windows-x86_64` updater feed `latest.json`, Windows CLI, and signed in-app update + LAN-resume smoke) and **Android APK** only, omitting macOS and Linux desktop/CLI jobs; preserve this scoped platform matrix when merging upstream workflow changes. The workflow promotes the tested candidate and tags it only after the checks pass, then publishes the signed update feed with the release.
+Use the upstream release number in Cargo, the Tauri config, and the web package. Push the candidate to the fork with its Git merge ancestry. Dispatch the [Release workflow](../.github/workflows/release.yml) from `main` with `tag`, the full candidate commit SHA as `revision`, `publish: true`, and user-visible `highlights`. Set `publish: false` with an explicit candidate SHA to rehearse and keep the build artifacts for inspection, including when an old published tag already has the same name. Both [CI](../.github/workflows/ci.yml) and [Release](../.github/workflows/release.yml) intentionally target **Windows x64** (desktop NSIS installer, signed `windows-x86_64` updater feed `latest.json`, Windows CLI, and signed in-app update + LAN-resume smoke) and **Android APK** only, omitting macOS and Linux desktop/CLI jobs; preserve this scoped platform matrix when merging upstream workflow changes. The workflow promotes the tested candidate and tags it only after the checks pass, then publishes the signed update feed with the release.
 
 The Dot follows the workflow through public availability of the update feed. It reports the version, user-visible changes, and release link after success. If the candidate fails, follow up in the cloud coding task and rerun with the corrected SHA. Ask for a decision when an upstream change cannot preserve an existing fork behavior or an action is waiting for account approval. Keep the desktop update signing key in GitHub Actions secrets and reuse the existing Android release certificate.
 

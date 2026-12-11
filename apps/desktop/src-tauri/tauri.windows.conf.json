@@ -4,7 +4,8 @@
     "targets": ["nsis"],
     "windows": {
       "nsis": {
-        "template": "src/ext/windows/installer.nsi"
+        "template": "src/ext/windows/installer.nsi",
+        "languages": ["English", "SimpChinese", "TradChinese", "Japanese", "Korean", "Spanish", "German", "French"]
       }
     }
   }

@@ -41,6 +41,7 @@ import {
   useThreadTurns,
   useTurnStepper,
 } from "./TurnRail";
+import { LiveWorkingLabel } from "~/ext/answer-stats/AnswerStats";
 import { WorkLogRow } from "./WorkLog";
 
 /** The window counts rendered rows, not items: a long run of tool calls folds into one row. */
@@ -607,7 +608,6 @@ function WorkSummaryLabel({ parts }: { parts: ReactNode[] }) {
 }
 
 function WorkingRow({ threadId, turnKey, seedTs }: { threadId: string; turnKey: string; seedTs: number | null }) {
-  const t = useT();
   const remote = useStore((s) => !!s.app?.remoteClient);
   const now = useNow(1000);
   const [startedAt] = useState(() => resolveWorkingStart(threadId, turnKey, seedTs, remote));
@@ -615,7 +615,7 @@ function WorkingRow({ threadId, turnKey, seedTs }: { threadId: string; turnKey: 
   return (
     <WorkLogRow
       icon={<Spinner className="size-3.5" />}
-      label={<span className="live-tool-shine">{t("item.working", { duration: elapsed })}</span>}
+      label={<LiveWorkingLabel threadId={threadId} duration={elapsed} />}
     />
   );
 }
@@ -723,10 +723,8 @@ function TimelineRows({ rows, model, items, threadId, source }: {
   );
 
   const { turnKey, seedTs, startOrdinal, turnHasActivity } = useMemo(() => workingTurn(workingItems), [workingItems]);
-  const hasVisibleLive = items.some((item) => item.ordinal >= startOrdinal && isUnsettled(item)
-    && (!source || source.origin(item.id)?.threadId === workingThreadId));
 
-  const waiting = working && turnHasActivity && !hasVisibleLive && !compacting
+  const waiting = working && turnHasActivity && !compacting
     ? <WorkingRow key={`${workingThreadId}:${turnKey}`} threadId={workingThreadId} turnKey={turnKey} seedTs={seedTs} />
     : null;
   const lastRow = segments.at(-1);

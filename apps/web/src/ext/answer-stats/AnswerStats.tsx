@@ -1,7 +1,29 @@
+import { useNow } from "~/components/hooks";
 import type { ItemOf } from "~/api/types";
 import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/overlay";
 import { htmlLangTag, useLang, useT } from "~/i18n";
 import { formatDuration, formatTokens } from "~/lib/format";
+
+import { usePrefs } from "~/state/prefs";
+import { formatLiveSpeed, liveSpeed } from "./liveSpeed";
+
+export function LiveWorkingLabel({ threadId, duration }: { threadId: string; duration: string }) {
+  const t = useT();
+  const showStats = usePrefs((s) => s.showAnswerStats);
+  return (
+    <span className="inline-flex flex-wrap items-baseline gap-x-1.5 tabular-nums">
+      <span className="live-tool-shine">{t("item.working", { duration })}</span>
+      {showStats ? <LiveSpeedSuffix threadId={threadId} /> : null}
+    </span>
+  );
+}
+
+function LiveSpeedSuffix({ threadId }: { threadId: string }) {
+  const locale = htmlLangTag(useLang());
+  const now = useNow(500);
+  const rate = liveSpeed.rate(threadId, now);
+  return rate == null ? null : <span className="text-xs text-muted-foreground">· {formatLiveSpeed(rate, locale)}</span>;
+}
 
 export function AnswerStats({ item }: { item: ItemOf<"turn_end"> }) {
   const t = useT();

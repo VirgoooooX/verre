@@ -74,7 +74,7 @@ jobs:
             [[ "$RELEASE_TAG" != "$latest" ]]
             [[ "$(printf '%s\n' "$latest" "$RELEASE_TAG" | sort -V | tail -n 1)" == "$RELEASE_TAG" ]]
           fi
-          if git show-ref --quiet --verify "refs/tags/$RELEASE_TAG"; then
+          if [[ "$PUBLISH" == true || -z "$CANDIDATE" ]] && git show-ref --quiet --verify "refs/tags/$RELEASE_TAG"; then
             [[ "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" == "$revision" ]]
           fi
           echo "sha=$revision" >> "$GITHUB_OUTPUT"

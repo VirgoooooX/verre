@@ -16,8 +16,7 @@ export type CommandId =
   | "changes"
   | "rawLog"
   | "focusComposer"
-  | "stop"
-  | "voiceHold";
+  | "stop";
 
 export type SendKey = SendKeyPref;
 export const SEND_KEYS: readonly SendKey[] = ["enter", "mod-enter-multiline", "mod-enter"];
@@ -37,7 +36,6 @@ export const COMMANDS: readonly Command[] = [
   { id: "rawLog", label: "keys.rawLog", group: "thread" },
   { id: "focusComposer", label: "keys.focusComposer", group: "composer" },
   { id: "stop", label: "keys.stop", group: "composer" },
-  { id: "voiceHold", label: "keys.voiceHold", group: "composer" },
 ];
 
 /** Browsers keep Ctrl/⌘+N for a new window, so the web client gets T3 Code's alternative. */
@@ -67,8 +65,6 @@ export function defaultBinding(id: CommandId): string {
       return "mod+l";
     case "stop":
       return "escape";
-    case "voiceHold":
-      return "mod+shift+m";
   }
 }
 

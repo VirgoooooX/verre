@@ -513,6 +513,7 @@ fn watch_window_close(window: &WebviewWindow, core: Weak<Core>) {
             if core.upgrade().is_some_and(|core| core.home.close_to_tray()) {
                 api.prevent_close();
                 let _ = w.hide();
+                report_hidden(&w, true);
             }
         }
     });
@@ -826,10 +827,19 @@ fn show_main_window(app: &AppHandle) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+        report_hidden(&window, false);
         if let Some(badge) = app.try_state::<BadgeState>() {
             update_window_badge(&window, badge.0.load(Ordering::Relaxed));
         }
     }
+}
+
+/// The WebView may keep reporting itself visible while its window is hidden in the tray, so the
+/// page is told; it reports itself off screen and the core then leaves its pushes alone.
+fn report_hidden(window: &WebviewWindow, hidden: bool) {
+    let _ = window.eval(format!(
+        r#"window.dispatchEvent(new CustomEvent("verre:window-state", {{ detail: {{ hidden: {hidden} }} }}));"#
+    ));
 }
 
 pub(crate) fn open_external(app: &AppHandle, url: &Url) {

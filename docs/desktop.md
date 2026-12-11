@@ -6,6 +6,64 @@ UI over `http://127.0.0.1:<port>` and the window loads that URL. There is no
 JavaScript frontend of its own — `frontend/` is only a placeholder page shown
 before the core URL is known or when the core fails to start.
 
+## Data folder
+
+Verre keeps what it writes in `~/.verre` (`%USERPROFILE%\.verre` on Windows).
+The agents keep their own sessions in their own folders (`~/.claude`,
+`~/.codex`, ...), which Verre never moves.
+
+**Settings → Storage** lists the folders Verre uses and the space each takes.
+Most of it usually goes to two of them, and both can be moved there:
+
+- **Quick chats**: new quick chats are created in the folder you choose. Quick
+  chats started earlier stay in their folder and can still be continued,
+  because each agent continues a session in the folder it started in. Their
+  folder is listed as **Earlier quick chats**.
+
+Choose an empty or new folder. The reset button next to **Change…** returns to
+the default folder inside `~/.verre`.
+
+### Move the whole data folder (Windows)
+
+The rest of the folder holds settings, the search index and logs. To move it
+too, point the `VERRE_HOME` environment variable at another folder:
+
+1. Quit Verre from its tray icon. Closing the window can leave it running in the tray.
+2. Move the `.verre` folder from your user folder to a folder that only Verre
+   uses, for example `D:\VerreData`. Skip this to start with empty settings and
+   history. A folder inside the install location, such as
+   `D:\Software\Verre\userdata`, also works: updates and the uninstaller only
+   remove the files they installed.
+3. Set the user environment variable `VERRE_HOME` to the full path of that
+   folder: run `setx VERRE_HOME "D:\VerreData"`, or use **Edit environment
+   variables for your account** in Windows search (type the path without quotes).
+4. Start Verre and check **Verre data** in **Settings → Storage**.
+
+The installed app keeps updating itself, showing notifications and starting at
+sign-in, and `verre serve` uses the same folder.
+
+Quick chats kept in the data folder can only be continued from their original
+folder after such a move. To keep continuing them, leave a link at the old
+place instead of setting `VERRE_HOME` in step 3:
+
+```bat
+mklink /J "%USERPROFILE%\.verre" "D:\VerreData"
+```
+
+### macOS and Linux
+
+`VERRE_HOME` applies to `verre serve` and to the app when it is started from a
+shell, but apps opened from the Dock, Finder or a desktop launcher do not see
+shell variables. Move the folder and leave a symbolic link instead:
+
+```sh
+mv ~/.verre /Volumes/Data/Verre && ln -s /Volumes/Data/Verre ~/.verre
+```
+
+### Removing the data
+
+After uninstalling, remove the data directory and any quick chat folders you chose if you no longer need them.
+
 ## Run in development
 
 Run `cargo run -p verre-desktop` from the workspace root to start the

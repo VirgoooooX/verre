@@ -5,7 +5,9 @@ import {
   CircleCheckIcon,
   DownloadIcon,
   ExternalLinkIcon,
+  FolderOpenIcon,
   GlobeIcon,
+  HardDriveIcon,
   InfoIcon,
   KeyboardIcon,
   KeyRoundIcon,
@@ -31,13 +33,16 @@ import type {
   NotificationSettings,
   Pairing,
   Settings,
+  StorageKind,
+  StorageStatus,
 } from "~/api/types";
+import { RpcFailure } from "~/api/protocol";
 import type { PushStatus } from "~/api/bindings/PushStatus";
 import type { RemoteSetParams } from "~/api/bindings/RemoteSetParams";
 import type { TailscaleStatus } from "~/api/bindings/TailscaleStatus";
 import { htmlLangTag, LOCALE_LABELS, LOCALES, useLang, useT } from "~/i18n";
-import { getLaunchAtLogin, setLaunchAtLogin, useDesktopChrome } from "~/lib/desktopChrome";
-import { relativeTime, shortVersion } from "~/lib/format";
+import { canPickSystemFolder, getLaunchAtLogin, pickSystemFolder, setLaunchAtLogin, useDesktopChrome } from "~/lib/desktopChrome";
+import { formatBytes, relativeTime, shortVersion } from "~/lib/format";
 import { disablePush, enablePush, pushBlocker } from "~/lib/push";
 import {
   COMMANDS,
@@ -92,9 +97,10 @@ import {
   setUsageDisplay,
   usePrefs,
 } from "~/state/prefs";
-import { type SettingsSection, actions, useStore } from "~/state/store";
+import { type SettingsSection, actions, useIsLocalDesktop, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
+import { FolderBrowser } from "../FolderBrowser";
 import { BUILTIN_AGENT_IDS, CustomAgents } from "./CustomAgents";
 import { SignInMethods } from "../SignIn";
 import { Markdown } from "../chat/Markdown";
@@ -130,6 +136,7 @@ const SECTIONS: { id: SettingsSection; icon: typeof BotIcon }[] = [
   { id: "keyboard", icon: KeyboardIcon },
   { id: "agents", icon: BotIcon },
   { id: "remote", icon: GlobeIcon },
+  { id: "storage", icon: HardDriveIcon },
   { id: "about", icon: InfoIcon },
 ];
 
@@ -174,6 +181,7 @@ export function SettingsView({ section }: { section: SettingsSection }) {
             {section === "keyboard" ? <KeyboardSection /> : null}
             {section === "agents" ? <AgentsSection /> : null}
             {section === "remote" ? <RemoteSection /> : null}
+            {section === "storage" ? <StorageSection /> : null}
             {section === "about" ? <AboutSection /> : null}
           </div>
         </OverlayScrollArea>
@@ -1820,6 +1828,141 @@ function NotificationsSection() {
   );
 }
 
+function StorageSection() {
+  const t = useT();
+  const remoteClient = useStore((s) => s.app?.remoteClient ?? false);
+  const local = useIsLocalDesktop();
+  const status = useStore((s) => s.storage);
+  const [error, setError] = useState<string | null>(null);
+  const [changing, setChanging] = useState<StorageKind | null>(null);
+  const [browsing, setBrowsing] = useState<StorageKind | null>(null);
+
+  const refresh = () => {
+    setError(null);
+    actions.refreshStorage().catch((failure) => setError(errorMessage(failure)));
+  };
+  const connection = useStore((s) => s.connection);
+  useEffect(() => {
+    if (connection === "open") refresh();
+  }, [connection]);
+
+  const apply = async (kind: StorageKind, path: string | null) => {
+    setChanging(kind);
+    try {
+      actions.setStorage(await client().request("storage.set", path ? { kind, path } : { kind }));
+    } catch (failure) {
+      toast.error(failure instanceof RpcFailure && failure.code === "bad_request" ? t("storage.unusable") : errorMessage(failure));
+    } finally {
+      setChanging(null);
+    }
+  };
+
+  const change = async (kind: StorageKind, current: string) => {
+    if (!canPickSystemFolder()) {
+      setBrowsing(kind);
+      return;
+    }
+    const path = await pickSystemFolder(current);
+    if (path) await apply(kind, path);
+  };
+
+  if (!status) return error ? (
+    <div className="flex items-center justify-between gap-3">
+      <p role="alert" className="text-sm text-destructive-foreground">{error}</p>
+      <Button size="sm" variant="outline" onClick={refresh}>{t("common.retry")}</Button>
+    </div>
+  ) : <Spinner className="mx-auto my-10 block text-muted-foreground" />;
+
+  const locked = remoteClient || changing !== null;
+  const chosen = (kind: StorageKind, folder: StorageStatus["quickChats"]) => ({
+    busy: changing === kind,
+    disabled: locked,
+    onChange: () => void change(kind, folder.path),
+    onReset: folder.custom ? () => void apply(kind, null) : undefined,
+  });
+  return (
+    <section>
+      <SectionTitle title={t("settings.storage")} />
+      {remoteClient ? <p className="mb-3 text-xs text-muted-foreground">{t("settings.hostOnly")}</p> : null}
+      <Group>
+        <StorageRow label={t("storage.quickChats")} note={t("storage.quickChatsHint")} folder={status.quickChats} open={local} {...chosen("quick_chats", status.quickChats)} />
+        {status.earlierQuickChats
+          .filter((folder) => folder.bytes > 0)
+          .map((folder) => (
+            <StorageRow key={folder.path} label={t("storage.earlierQuickChats")} folder={folder} open={local} />
+          ))}
+        <StorageRow label={t("storage.data")} note={t("storage.dataHint")} folder={status.data} open={local} />
+      </Group>
+      <FolderBrowser
+        open={browsing !== null}
+        onOpenChange={(open) => !open && setBrowsing(null)}
+        onChoose={(path) => {
+          if (browsing) void apply(browsing, path);
+          setBrowsing(null);
+        }}
+      />
+    </section>
+  );
+}
+
+function StorageRow({
+  label,
+  note,
+  folder,
+  open,
+  busy,
+  disabled,
+  onChange,
+  onReset,
+}: {
+  label: string;
+  note?: string;
+  folder: StorageStatus["data"];
+  open: boolean;
+  busy?: boolean;
+  disabled?: boolean;
+  onChange?: () => void;
+  onReset?: () => void;
+}) {
+  const t = useT();
+  const path = displayPath(folder.path);
+  return (
+    <Row
+      label={label}
+      hint={
+        <>
+          <span className="block [overflow-wrap:anywhere]">
+            <span className="font-mono">{path}</span>
+            <span className="tabular-nums"> · {formatBytes(folder.bytes)}</span>
+          </span>
+          {note ? <span className="mt-0.5 block">{note}</span> : null}
+        </>
+      }
+    >
+      {open && folder.bytes > 0 ? (
+        <Tip label={t("open.folder")}>
+          <Button size="icon-sm" variant="ghost-muted" aria-label={t("open.folder")} onClick={() => void actions.openExternal(folder.path, "folder")}>
+            <FolderOpenIcon />
+          </Button>
+        </Tip>
+      ) : null}
+      {onReset ? (
+        <Tip label={t("storage.useDefault")}>
+          <Button size="icon-sm" variant="ghost-muted" aria-label={t("storage.useDefault")} disabled={disabled} onClick={onReset}>
+            <RotateCcwIcon />
+          </Button>
+        </Tip>
+      ) : null}
+      {onChange ? (
+        <Button size="sm" variant="outline" disabled={disabled} onClick={onChange}>
+          {busy ? <Spinner className="size-3.5" /> : null}
+          {t("storage.change")}
+        </Button>
+      ) : null}
+    </Row>
+  );
+}
+
 function AboutSection() {
   const t = useT();
   const app = useStore((s) => s.app);
@@ -1911,9 +2054,6 @@ function AboutSection() {
             ) : null}
           </div>
         ) : null}
-        <Row label={t("settings.dataDir")}>
-          <span className="max-w-xs truncate font-mono text-xs text-muted-foreground">{app?.dataDir}</span>
-        </Row>
         <Row label={t("settings.host")}>
           <span className="font-mono text-xs text-muted-foreground">
             {app?.hostname} · {app?.platform}

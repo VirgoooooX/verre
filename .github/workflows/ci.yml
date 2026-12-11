@@ -58,7 +58,7 @@ jobs:
       - name: Test Handoff and large-file diffs
         run: |
           pnpm --dir apps/web test:handoff
-          node --test apps/web/scripts/lineDiff.test.mjs
+          node --test apps/web/scripts/lineDiff.test.mjs apps/web/scripts/liveSpeed.test.mjs
 
       - name: Build web
         run: pnpm --dir apps/web build

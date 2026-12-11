@@ -72,7 +72,7 @@ impl Antigravity {
         }
         let acp_records = self.acp_records.lock().unwrap().clone();
         let [desktop_disk, cli_disk] = disk.await.map_err(internal)?;
-        let (sessions, disk_error, disk_incomplete) =
+        let (mut sessions, disk_error, disk_incomplete) =
             combine_listings(acp_records, desktop_disk, cli_disk, self.disk_resumable());
         let incomplete =
             disk_error.is_some() || disk_incomplete || (use_acp && !matches!(&acp, Ok(Some(_))));
@@ -81,6 +81,9 @@ impl Antigravity {
                 return Err(error);
             }
             acp?;
+        }
+        for record in &mut sessions {
+            record.resumable &= !self.acp.refused(&record.native_id);
         }
         Ok(SessionPage {
             sessions,

@@ -136,6 +136,7 @@ export class MockTransport implements Transport {
   private runs = new Map<string, Run>();
   private compacting = new Set<string>();
   private counter = 0;
+  private storage = { quickChats: null as string | null, earlier: [] as string[] };
   private prepared = new Set<string>();
   private prefs: unknown = null;
 
@@ -396,6 +397,39 @@ export class MockTransport implements Transport {
     finish(run.cancelled ? "cancelled" : "end_turn");
   }
 
+  private quickChatDirs() {
+    const fallback = `${HOME}\\.verre\\scratch`;
+    return [...new Set([this.storage.quickChats ?? fallback, ...[...this.storage.earlier].reverse(), fallback])];
+  }
+
+  private storageStatus(): Result<"storage.status"> {
+    const [current, ...earlier] = this.quickChatDirs();
+    const fallback = `${HOME}\\.verre\\scratch`;
+    const folder = (path: string, custom: boolean, bytes: number) => ({ path, custom, bytes });
+    const quickBytes = (path: string) => (path === fallback ? 1_754_000_000 : 0);
+    return {
+      data: folder(`${HOME}\\.verre`, false, 628_000_000),
+      quickChats: folder(current!, current !== fallback, quickBytes(current!)),
+      earlierQuickChats: earlier.map((path) => folder(path, path !== fallback, quickBytes(path))),
+    };
+  }
+
+  private async setStorage(params: Params<"storage.set">): Promise<Result<"storage.set">> {
+    this.desktopOnly();
+    const path = params.path?.trim() || null;
+    const known = path !== null && this.storage.earlier.includes(path);
+    const listed = path === null ? [] : (Object.entries(fileTree).find(([key]) => key.toLowerCase() === path.toLowerCase())?.[1] ?? []);
+    if (path && !known && (listed.length > 0 || path.toLowerCase().startsWith(`${HOME}\\.verre`.toLowerCase())))
+      throw new RpcFailure("bad_request", `${path} is not empty. Choose an empty or new folder.`);
+    const previous = this.storage.quickChats;
+    if (previous && previous !== path && !this.storage.earlier.includes(previous)) this.storage.earlier.push(previous);
+    this.storage.earlier = this.storage.earlier.filter((dir) => dir !== path);
+    this.storage.quickChats = path;
+    const status = this.storageStatus();
+    this.emit({ event: "storage.updated", data: { status } });
+    return status;
+  }
+
   private desktopOnly() {
     if (remoteClient) throw new RpcFailure("unauthorized", "Local authentication required");
   }
@@ -409,7 +443,7 @@ export class MockTransport implements Transport {
     if (agent.auth.state === "required") throw new RpcFailure("auth_required", `${agent.name} needs you to sign in first`);
     const nativeId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const id = `${params.agentId}:${nativeId}`;
-    const cwd = trimmed || `${HOME}\\.verre\\scratch\\${new Date().toISOString().slice(0, 10)}-${nativeId.slice(-6)}`;
+    const cwd = trimmed || `${this.quickChatDirs()[0]}\\${new Date().toISOString().slice(0, 10)}-${nativeId.slice(-6)}`;
     const base = agentOptions[params.agentId] ?? { options: [], commands: [] };
     const defaults = this.threadDefaults(params.agentId, trimmed, params.options);
     const { options } = withSelection(base, { ...defaults, ...params.options });
@@ -612,6 +646,7 @@ export class MockTransport implements Transport {
       hostname: "CHRIS-DESK",
       homeDir: HOME,
       dataDir: `${HOME}\\.verre`,
+      quickChatDirs: this.quickChatDirs(),
       remoteClient,
     }),
     "agents.list": () => ({ agents: this.agents }),
@@ -1037,6 +1072,8 @@ export class MockTransport implements Transport {
       this.emit({ event: "remote.updated", data: { status: this.remote } });
       return this.remote;
     },
+    "storage.status": () => this.storageStatus(),
+    "storage.set": (params) => this.setStorage(params),
   };
 }
 

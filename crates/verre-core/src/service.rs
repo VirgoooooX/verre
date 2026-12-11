@@ -54,6 +54,8 @@ pub struct Core {
     pub(crate) push: crate::push::PushState,
     pub(crate) project_refresh_requested: AtomicBool,
     shutting_down: AtomicBool,
+    storage_change: Mutex<()>,
+    pub(crate) idle_options: std::sync::Mutex<crate::sessions::IdleOptionReads>,
     updater: RwLock<Arc<dyn UpdateDriver>>,
     pub home: Home,
 }
@@ -114,6 +116,8 @@ impl Core {
             push: crate::push::PushState::default(),
             project_refresh_requested: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
+            storage_change: Mutex::new(()),
+            idle_options: Default::default(),
             updater: RwLock::new(Arc::new(GithubReleasesUpdater)),
         })
     }
@@ -220,14 +224,7 @@ impl Core {
                         return workspace::read_file(Some(&root), &relative, true);
                     }
                 }
-                let path = files::directory(Path::new(raw_cwd)).map_err(|_| {
-                    AgentError::new(
-                        ErrorCode::Unauthorized,
-                        "Path is outside known project roots",
-                    )
-                })?;
-                check_project_path(&path, &projects)?;
-                Some(path)
+                Some(project_directory(Path::new(raw_cwd), &projects)?)
             } else if raw_cwd.is_empty() {
                 None
             } else {
@@ -391,7 +388,15 @@ impl Core {
                 .or_else(|_| std::env::var("HOSTNAME"))
                 .unwrap_or_else(|_| "localhost".into()),
             home_dir: self.home.user_home().to_string_lossy().into_owned(),
-            data_dir: self.home.root().to_string_lossy().into_owned(),
+            data_dir: files::normalize(self.home.root())
+                .to_string_lossy()
+                .into_owned(),
+            quick_chat_dirs: self
+                .home
+                .quick_chat_dirs()
+                .iter()
+                .map(|dir| dir.to_string_lossy().into_owned())
+                .collect(),
             remote_client,
         }
     }
@@ -808,9 +813,13 @@ impl Core {
     fn option_cache_cwd(&self, cwd: Option<&Path>) -> Option<std::path::PathBuf> {
         let cwd = cwd?;
         let normalized = files::normalize(cwd);
-        if let Ok(scratch) = self.home.scratch_root() {
-            let scratch = files::normalize(&scratch);
-            if normalized == scratch || normalized.starts_with(&scratch) {
+        if self
+            .home
+            .quick_chat_dirs()
+            .iter()
+            .any(|dir| normalized.starts_with(dir))
+        {
+            if let Ok(scratch) = self.home.scratch_root() {
                 return Some(scratch);
             }
         }
@@ -946,11 +955,11 @@ impl Core {
     /// come first and are shown as reported. Otherwise the closest agent cache entry is used,
     /// ranked by version, model and folder; older-version entries are a last resort so an agent
     /// update never leaves the composer empty. Live options replace either on attach.
-    /// The second value tells whether the options are the thread's own report.
+    /// The second value tells where the options came from.
     pub(crate) fn cached_thread_options(
         &self,
         summary: &ThreadSummary,
-    ) -> (AgentOptionsResult, bool) {
+    ) -> (AgentOptionsResult, CachedOptions) {
         let own = self.store.thread_options(&summary.id).ok().flatten();
         let detection = self.detection.read().unwrap();
         let info = detection
@@ -1003,7 +1012,7 @@ impl Core {
                     defaults: None,
                     needs_session: false,
                 };
-                return (result, true);
+                return (result, CachedOptions::Own);
             }
             let best = entries
                 .iter()
@@ -1023,6 +1032,17 @@ impl Core {
                         .is_some_and(|model| chosen(model).as_ref() == Some(&model.current_value));
                     (*current, model, *cwd, !choices.is_empty())
                 });
+            let fits = best.is_some_and(|(_, _, choices, value)| {
+                value
+                    .options
+                    .iter()
+                    .find(|option| option.category == ConfigCategory::Model)
+                    .is_none_or(|model| {
+                        chosen(model).is_none_or(|wanted| {
+                            wanted == model.current_value || choices.get(&model.id) == Some(&wanted)
+                        })
+                    })
+            });
             let mut options = best
                 .map(|(_, _, _, value)| value.options.clone())
                 .unwrap_or_default();
@@ -1038,7 +1058,12 @@ impl Core {
                 defaults: None,
                 needs_session: false,
             };
-            (result, false)
+            let from = if fits {
+                CachedOptions::ForModel
+            } else {
+                CachedOptions::Other
+            };
+            (result, from)
         })
     }
 
@@ -1088,12 +1113,13 @@ impl Core {
         let agents_changed =
             params.patch.get("agents").is_some() || params.patch.get("customAcpAgents").is_some();
         let refresh = self.detection_refresh.lock().await;
-        let (updated, replacement) =
+        let (updated, (replacement, reconfigured)) =
             self.home
                 .update_settings(params.patch, |previous, current| {
-                    agents_changed
+                    let replacement = agents_changed
                         .then(|| self.registry().reconfigure(previous, current))
-                        .transpose()
+                        .transpose()?;
+                    Ok((replacement, reconfigured_agents(previous, current)))
                 })?;
         if let Some((next, retired)) = replacement {
             let prior_agents = self.detection.read().unwrap().agents.clone();
@@ -1108,7 +1134,11 @@ impl Core {
                 };
             }
             self.registry_changed.send_replace(());
-            self.home.change_state(|state| state.options.clear())?;
+            self.home.change_state(|state| {
+                state.options.retain(|key, _| {
+                    option_key_agent(key).is_none_or(|agent| !reconfigured.contains(&agent))
+                })
+            })?;
             tokio::spawn(async move { retired.shutdown().await });
             drop(refresh);
             self.agents(true).await;
@@ -1623,6 +1653,28 @@ impl Core {
         }
     }
 
+    pub(crate) async fn storage_status(self: &Arc<Self>) -> Result<StorageStatus> {
+        let core = Arc::clone(self);
+        tokio::task::spawn_blocking(move || crate::locations::status(&core.home))
+            .await
+            .map_err(internal)?
+    }
+
+    pub(crate) async fn set_storage(
+        self: &Arc<Self>,
+        params: StorageSetParams,
+    ) -> Result<StorageStatus> {
+        let _change = self.storage_change.lock().await;
+        let dir = crate::locations::chosen(&self.home, params.path.as_deref())?;
+
+        self.home.set_quick_chat_dir(dir)?;
+        let status = self.storage_status().await?;
+        self.publish(ServerEvent::StorageUpdated {
+            status: status.clone(),
+        });
+        Ok(status)
+    }
+
     pub fn set_updater(&self, driver: Arc<dyn UpdateDriver>) {
         *self.updater.write().unwrap() = driver;
     }
@@ -1654,6 +1706,18 @@ impl Core {
     }
 }
 
+/// Where the options shown for a thread without a running agent came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CachedOptions {
+    /// What the thread's own session last reported.
+    Own,
+    /// What the agent offers with the thread's model.
+    ForModel,
+    /// Nothing yet, or what the agent offers with another model, so choices that depend on the
+    /// model, such as effort, may not fit.
+    Other,
+}
+
 /// Cached options are keyed by the agent's version and Verre's own, because an adapter can report
 /// different options after Verre updates.
 fn options_version(agent: Option<&str>) -> Option<String> {
@@ -1680,6 +1744,40 @@ fn cached_elsewhere<'a>(
             && !value.options.is_empty())
         .then_some(value)
     })
+}
+
+/// The agent an `option_key` belongs to.
+fn option_key_agent(key: &str) -> Option<String> {
+    let parts: Vec<Value> = serde_json::from_str(key).ok()?;
+    parts.first()?.as_str().map(str::to_owned)
+}
+
+/// Agents whose launch settings differ between the two, built in or custom.
+fn reconfigured_agents(previous: &Settings, current: &Settings) -> BTreeSet<String> {
+    let mut changed: BTreeSet<String> = previous
+        .agents
+        .keys()
+        .chain(current.agents.keys())
+        .filter(|id| previous.agents.get(*id) != current.agents.get(*id))
+        .cloned()
+        .collect();
+    let custom = |settings: &Settings, id: &str| {
+        settings
+            .custom_acp_agents
+            .iter()
+            .find(|agent| agent.id == id)
+            .cloned()
+    };
+    for agent in previous
+        .custom_acp_agents
+        .iter()
+        .chain(&current.custom_acp_agents)
+    {
+        if custom(previous, &agent.id) != custom(current, &agent.id) {
+            changed.insert(agent.id.clone());
+        }
+    }
+    changed
 }
 
 fn option_key(
@@ -1752,10 +1850,29 @@ pub(crate) fn check_project_path(path: &Path, projects: &[Project]) -> Result<()
     if in_project(path, projects) {
         return Ok(());
     }
-    Err(AgentError::new(
+    Err(outside_projects())
+}
+
+fn outside_projects() -> AgentError {
+    AgentError::new(
         ErrorCode::Unauthorized,
         "Path is outside known project roots",
-    ))
+    )
+}
+
+/// The existing directory `path` names inside a known project root, for a paired device. The path
+/// as written must already be inside a root, so a request for anything else, such as a network
+/// share, never touches the file system; links are then resolved and checked again.
+pub(crate) fn project_directory(path: &Path, projects: &[Project]) -> Result<std::path::PathBuf> {
+    let written = files::lexical(path).ok_or_else(outside_projects)?;
+    if !projects.iter().any(|project| {
+        files::lexical(Path::new(&project.path)).is_some_and(|root| written.starts_with(&root))
+    }) {
+        return Err(outside_projects());
+    }
+    let path = files::directory(path).map_err(|_| outside_projects())?;
+    check_project_path(&path, projects)?;
+    Ok(path)
 }
 
 fn window_language(prefs: &Value) -> Option<String> {
@@ -1799,6 +1916,103 @@ fn normalize_agent_options(agent_id: &str, options: &mut [verre_proto::ConfigOpt
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn data_dir_matches_quick_chat_folders_when_reached_through_a_link() {
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("moved");
+        let link = root.path().join(".verre");
+        std::fs::create_dir(&real).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd")
+            .arg("/c")
+            .arg("mklink")
+            .arg("/J")
+            .arg(&link)
+            .arg(&real)
+            .output()
+            .unwrap()
+            .status
+            .success());
+        let home = Home::open(link, root.path().into()).unwrap();
+        let core = Core::new(home, Registry::default());
+        let chat = core.home.create_scratch_dir("Quick question").unwrap();
+        let data_dir = std::path::PathBuf::from(core.app_info(false).data_dir);
+        assert_eq!(chat.parent(), Some(data_dir.join("scratch").as_path()));
+        assert_eq!(data_dir, files::normalize(&real));
+    }
+
+    #[test]
+    fn only_reconfigured_agents_lose_their_cached_options() {
+        let mut previous = Settings::default();
+        previous.agents.insert(
+            "codex".into(),
+            AgentSettings {
+                enabled: true,
+                ..Default::default()
+            },
+        );
+        previous
+            .agents
+            .insert("claude".into(), AgentSettings::default());
+        let mut current = previous.clone();
+        current
+            .agents
+            .get_mut("codex")
+            .unwrap()
+            .env
+            .insert("EXAMPLE".into(), "1".into());
+        current
+            .agents
+            .insert("kiro".into(), AgentSettings::default());
+        assert_eq!(
+            reconfigured_agents(&previous, &current),
+            BTreeSet::from(["codex".to_owned(), "kiro".to_owned()])
+        );
+        let key = option_key("codex", Some("1.0"), None, &BTreeMap::new()).unwrap();
+        assert_eq!(option_key_agent(&key).as_deref(), Some("codex"));
+    }
+
+    #[tokio::test]
+    async fn chosen_storage_folders_hold_new_quick_chats() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::open(root.path().join(".verre"), root.path().into()).unwrap();
+        let core = Core::new(home, Registry::default());
+        let set = |kind, path: Option<&Path>| {
+            core.set_storage(StorageSetParams {
+                kind,
+                path: path.map(|path| path.to_string_lossy().into_owned()),
+            })
+        };
+
+        let earlier = core.home.create_scratch_dir("Earlier").unwrap();
+        let chats = root.path().join("Chats");
+        let status = set(StorageKind::QuickChats, Some(&chats)).await.unwrap();
+        let chats = files::normalize(&chats);
+        assert_eq!(status.quick_chats.path, chats.to_string_lossy());
+        assert_eq!(status.earlier_quick_chats.len(), 1);
+        let info = core.app_info(false);
+        assert_eq!(info.quick_chat_dirs[0], chats.to_string_lossy());
+        assert_eq!(info.quick_chat_dirs.len(), 2);
+        let chat = core.home.create_scratch_dir("Later").unwrap();
+        assert_eq!(chat.parent(), Some(chats.as_path()));
+        assert_eq!(core.option_cache_cwd(Some(&chat)), Some(chats.clone()));
+        assert_eq!(core.option_cache_cwd(Some(&earlier)), Some(chats.clone()));
+
+        set(StorageKind::QuickChats, None).await.unwrap();
+        assert_eq!(
+            core.app_info(false).quick_chat_dirs,
+            [
+                core.home
+                    .default_dir("scratch")
+                    .to_string_lossy()
+                    .into_owned(),
+                chats.to_string_lossy().into_owned()
+            ]
+        );
+    }
 
     #[test]
     fn project_archive_only_changes_inactive_unpinned_roots_in_that_project() {
