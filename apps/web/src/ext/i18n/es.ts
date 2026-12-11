@@ -77,7 +77,6 @@ export const es: Record<ExtMessageKey, string> = {
   "answerStats.cache": "Tasa de aciertos de caché",
   "answerStats.duration": "Duración total",
   "answerStats.average": "Velocidad media",
-  "answerStats.speedShort": "Media {value} token/s",
   "answerStats.tokensShort": "{value} tokens",
   "answerStats.timingHint": "Incluye la ejecución de herramientas y la espera de aprobaciones.",
   "settings.agentUpdateLatest": "Última {version}",

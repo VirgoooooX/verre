@@ -77,7 +77,6 @@ export const ko: Record<ExtMessageKey, string> = {
   "answerStats.cache": "캐시 적중률",
   "answerStats.duration": "총 소요 시간",
   "answerStats.average": "평균 출력 속도",
-  "answerStats.speedShort": "평균 {value} token/s",
   "answerStats.tokensShort": "{value} tokens",
   "answerStats.timingHint": "도구 실행 및 승인 대기 시간을 포함합니다.",
   "settings.agentUpdateLatest": "최신 {version}",

@@ -127,6 +127,51 @@ test("server-owned transfer marker is folded without changing user input", () =>
   assert.equal(foldHandoff(item,[source.id,target.id],[]).item.content[0].text,wire);
 });
 
+test("multi-hop handoff keeps returned agent turns after later turns even when item timestamps are null", () => {
+  const m1 = "marker-1";
+  const m2 = "marker-2";
+  const wrap = (marker, body) => `[[verre-context-v2:${marker}]]\nprior\n[[/verre-context-v2:${marker}]]\n${body}`;
+  const codex = {
+    summary: { ...source, createdAt: 100, updatedAt: 400 },
+    items: [
+      { ...user("c1", 1, "first"), ts: 100 },
+      { ...assistant("c2", 2, "codex-1"), ts: 110 },
+      { ...user("c3", 3, "back to codex"), ts: 300 },
+      { ...assistant("c4", 4, "codex-2"), ts: 310 },
+    ],
+  };
+  const agy = {
+    summary: { ...target, createdAt: 200, updatedAt: 500 },
+    items: [
+      { ...user("g1", 1, wrap(m1, "handoff-1")), ts: null },
+      { ...assistant("g2", 2, "agy-1"), ts: null },
+      { ...user("g3", 3, wrap(m2, "handoff-2")), ts: null },
+      { ...assistant("g4", 4, "agy-2"), ts: null },
+      { ...user("g5", 5, "followup-in-agy"), ts: null },
+    ],
+  };
+
+  // Explicit deliveredAt keeps the returned turns after Codex's second round.
+  const byDeliveredAt = logicalRows([codex, agy], {
+    [m1]: { deliveredAt: 200, after: [[source.id, "c2"]] },
+    [m2]: { deliveredAt: 400, after: [[source.id, "c4"]] },
+  });
+  assert.deepEqual(
+    byDeliveredAt.map((row) => row.item.id),
+    ["c1", "c2", "g1", "g2", "c3", "c4", "g3", "g4", "g5"],
+  );
+
+  // Legacy deliveries without deliveredAt still order causally via `after` covered items.
+  const byCausalAfter = logicalRows([codex, agy], {
+    [m1]: { after: [[source.id, "c2"]] },
+    [m2]: { after: [[source.id, "c4"]] },
+  });
+  assert.deepEqual(
+    byCausalAfter.map((row) => row.item.id),
+    ["c1", "c2", "g1", "g2", "c3", "c4", "g3", "g4", "g5"],
+  );
+});
+
 test("buildBranchContext builds sliced handoff context and returns empty for empty slice", () => {
   assert.equal(buildBranchContext(source, []).context, "");
   const branch = buildBranchContext(source, first);

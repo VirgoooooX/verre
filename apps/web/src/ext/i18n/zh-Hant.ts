@@ -77,7 +77,6 @@ export const zhHant: Record<ExtMessageKey, string> = {
   "answerStats.cache": "快取命中率",
   "answerStats.duration": "總耗時",
   "answerStats.average": "整輪平均輸出",
-  "answerStats.speedShort": "平均 {value} token/s",
   "answerStats.tokensShort": "{value} tokens",
   "answerStats.timingHint": "耗時包含工具執行和等待核准。",
   "settings.agentUpdateLatest": "最新 {version}",

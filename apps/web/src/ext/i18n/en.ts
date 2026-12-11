@@ -75,7 +75,6 @@ export const en = {
   "answerStats.cache": "Cache hit rate",
   "answerStats.duration": "Total duration",
   "answerStats.average": "Average output",
-  "answerStats.speedShort": "Avg {value} token/s",
   "answerStats.tokensShort": "{value} tokens",
   "answerStats.timingHint": "Includes tool execution and approval waits.",
   "settings.agentUpdateLatest": "Latest {version}",

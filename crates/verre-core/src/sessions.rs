@@ -1089,7 +1089,7 @@ impl Thread {
                 self.turn_confirmed(&core, generation, initial);
                 return true;
             }
-            SessionEvent::Item(draft) => {
+            SessionEvent::Item(mut draft) => {
                 state.session_items = true;
                 if matches!(
                     &draft.kind,
@@ -1115,6 +1115,12 @@ impl Thread {
                     state.cancel_pending(&core, |item| {
                         item.turn_id.is_none() || item.turn_id == draft.turn_id
                     });
+                }
+                if draft.ts.is_none()
+                    && !matches!(draft.kind, ItemKind::ToolCall(_))
+                    && !state.by_id.contains_key(&draft.id)
+                {
+                    draft.ts = Some(now());
                 }
                 Some(state.item(draft))
             }
@@ -2831,10 +2837,15 @@ impl Timeline {
         self.decorate(&mut draft.kind);
         let next = self.items.len();
         let index = *self.by_id.entry(draft.id.clone()).or_insert(next);
+        let ts = if !from_history && index < self.items.len() {
+            draft.ts.or(self.items[index].ts)
+        } else {
+            draft.ts
+        };
         let item = Item {
             id: draft.id,
             ordinal: index as u64 + 1,
-            ts: draft.ts,
+            ts,
             turn_id: draft.turn_id,
             kind: draft.kind,
         };

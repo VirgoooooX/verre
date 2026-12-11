@@ -599,7 +599,7 @@ export const AnswerFooter = memo(function AnswerFooter({
   const t = useT();
   const forkText = forkLabel ?? t("item.forkFromHere");
   return (
-    <div className="group/turn-footer flex items-center gap-2 px-0.5 pt-0.5 text-[11px] text-muted-foreground/75">
+    <div className="group/turn-footer flex items-center gap-2 px-0.5 pt-0.5 text-xs text-muted-foreground/75">
       <div className="flex items-center gap-0.5 opacity-60 transition-opacity hover:opacity-100 focus-within:opacity-100 group-hover/turn-footer:opacity-100 pointer-coarse:opacity-100">
         <CopyAnswerButton answerText={answerText} />
         {onFork ? (
@@ -641,7 +641,7 @@ export const TurnEnd = memo(function TurnEnd({
 
   const meta = duration ?? tokens;
   return (
-    <div className="group/turn-footer flex flex-wrap items-center gap-x-2 gap-y-0 px-0.5 pt-0.5 text-[11px] tabular-nums text-muted-foreground/75">
+    <div className="group/turn-footer flex flex-wrap items-center gap-x-2 gap-y-0 px-0.5 pt-0.5 text-xs tabular-nums text-muted-foreground/75">
       {stopLabel ? (
         <span className={cn("font-medium", item.stopReason === "error" ? "text-error-foreground" : "text-warning-foreground")}>
           {stopLabel}

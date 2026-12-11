@@ -94,7 +94,10 @@ mod tests {
 use crate::{bad_request, internal, Core};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 use verre_agent_api::AgentError;
 use verre_proto::{
     rpc::{ErrorCode, ThreadSetOptionParams, ThreadStartParams},
@@ -110,6 +113,16 @@ pub(crate) struct Delivery {
     pub marker: String,
     pub covered: Vec<String>,
     pub omitted: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_at: Option<i64>,
+}
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MarkerOrder {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivered_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<(String, String)>,
 }
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -118,6 +131,8 @@ pub(crate) struct Group {
     pub members: Vec<String>,
     pub active: String,
     pub markers: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub marker_order: BTreeMap<String, MarkerOrder>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -149,6 +164,37 @@ fn busy() -> AgentError {
         "Finish all active turns and queued messages in this conversation before switching",
     )
 }
+fn parse_covered_key<'a>(key: &'a str, members: &[String]) -> Option<(&'a str, &'a str)> {
+    let (prefix, digest) = key.rsplit_once(':')?;
+    if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    for member in members {
+        if let Some(item_id) = prefix
+            .strip_prefix(member.as_str())
+            .and_then(|rest| rest.strip_prefix(':'))
+        {
+            if !item_id.is_empty() {
+                return Some((&prefix[..member.len()], item_id));
+            }
+        }
+    }
+    None
+}
+
+fn marker_after(covered: &[String], members: &[String]) -> Vec<(String, String)> {
+    let mut latest = BTreeMap::<&str, &str>::new();
+    for key in covered {
+        if let Some((source, item_id)) = parse_covered_key(key, members) {
+            latest.insert(source, item_id);
+        }
+    }
+    latest
+        .into_iter()
+        .map(|(source, item_id)| (source.to_owned(), item_id.to_owned()))
+        .collect()
+}
+
 pub(crate) fn group(core: &Core, id: &str) -> Group {
     core.home.read_state(|state| {
         let (anchor, members) = state
@@ -163,17 +209,33 @@ pub(crate) fn group(core: &Core, id: &str) -> Group {
             .filter(|id| members.contains(id))
             .cloned()
             .unwrap_or_else(|| anchor.clone());
-        let markers = state
+        let mut markers = Vec::new();
+        let mut marker_order = BTreeMap::new();
+        for delivery in state
             .handoff_deliveries
             .values()
             .filter(|r| r.anchor == anchor)
-            .map(|r| r.marker.clone())
-            .collect();
+        {
+            markers.push(delivery.marker.clone());
+            if !delivery.covered.is_empty() {
+                let after = marker_after(&delivery.covered, &members);
+                if delivery.delivered_at.is_some() || !after.is_empty() {
+                    marker_order.insert(
+                        delivery.marker.clone(),
+                        MarkerOrder {
+                            delivered_at: delivery.delivered_at,
+                            after,
+                        },
+                    );
+                }
+            }
+        }
         Group {
             anchor,
             members,
             active,
             markers,
+            marker_order,
         }
     })
 }
@@ -193,18 +255,98 @@ pub(crate) struct FindResult {
     matches: Vec<FindMatch>,
 }
 
-fn chronological_items(
-    summary: &ThreadSummary,
-    items: Vec<Item>,
-) -> impl Iterator<Item = (i64, Item)> {
-    let initial_time = summary
-        .created_at
-        .or_else(|| items.iter().find_map(|item| item.ts))
-        .unwrap_or(summary.updated_at);
-    items.into_iter().scan(initial_time, |time, item| {
-        *time = (*time).max(item.ts.unwrap_or(*time));
-        Some((*time, item))
-    })
+fn item_markers<'a>(item: &'a Item, marker_order: &BTreeMap<String, MarkerOrder>) -> Vec<&'a str> {
+    let ItemKind::UserMessage { content } = &item.kind else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for block in content {
+        let ContentBlock::Text { text } = block else {
+            continue;
+        };
+        let mut rest = text.as_str();
+        while let Some(after_prefix) = rest.strip_prefix("[[verre-context-v2:") {
+            let Some((marker, body)) = after_prefix.split_once("]]\n") else {
+                break;
+            };
+            if !marker_order.contains_key(marker) {
+                break;
+            }
+            let end = close_marker(marker);
+            let Some(pos) = body.find(&end) else {
+                break;
+            };
+            found.push(marker);
+            rest = &body[pos + end.len()..];
+        }
+    }
+    found
+}
+
+fn order_group_items(
+    sessions: &[(ThreadSummary, Vec<Item>)],
+    marker_order: &BTreeMap<String, MarkerOrder>,
+) -> Vec<Vec<i64>> {
+    let mut times = Vec::with_capacity(sessions.len());
+    let mut by_key = HashMap::<(&str, &str), i64>::new();
+    for (summary, items) in sessions {
+        let mut time = summary
+            .created_at
+            .or_else(|| items.iter().find_map(|item| item.ts))
+            .unwrap_or(summary.updated_at);
+        let mut session_times = Vec::with_capacity(items.len());
+        for item in items {
+            if let Some(ts) = item.ts {
+                time = time.max(ts);
+            }
+            for marker in item_markers(item, marker_order) {
+                if let Some(delivered_at) = marker_order.get(marker).and_then(|o| o.delivered_at) {
+                    time = time.max(delivered_at);
+                }
+            }
+            session_times.push(time);
+            by_key.insert((summary.id.as_str(), item.id.as_str()), time);
+        }
+        times.push(session_times);
+    }
+    if marker_order.values().any(|order| !order.after.is_empty()) {
+        let max_passes = sessions
+            .len()
+            .saturating_add(marker_order.len())
+            .clamp(2, 32);
+        for _ in 0..max_passes {
+            let mut changed = false;
+            for ((summary, items), session_times) in sessions.iter().zip(&mut times) {
+                let Some(mut floor) = session_times.first().copied() else {
+                    continue;
+                };
+                for (item, slot) in items.iter().zip(session_times.iter_mut()) {
+                    let mut time = (*slot).max(floor);
+                    for marker in item_markers(item, marker_order) {
+                        if let Some(order) = marker_order.get(marker) {
+                            for (source, item_id) in &order.after {
+                                if let Some(&dep_time) =
+                                    by_key.get(&(source.as_str(), item_id.as_str()))
+                                {
+                                    time = time.max(dep_time.saturating_add(1));
+                                }
+                            }
+                        }
+                    }
+                    if time > *slot {
+                        *slot = time;
+                        by_key.insert((summary.id.as_str(), item.id.as_str()), time);
+                        changed = true;
+                    }
+                    floor = *slot;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+    times
 }
 
 pub(crate) async fn find(core: &Arc<Core>, id: &str, query: &str) -> Result<FindResult> {
@@ -212,9 +354,14 @@ pub(crate) async fn find(core: &Arc<Core>, id: &str, query: &str) -> Result<Find
     let mut matches = Vec::new();
     if !needle.trim().is_empty() {
         let group = group(core, id);
+        let mut snapshots = Vec::with_capacity(group.members.len());
         for thread_id in &group.members {
             let (summary, items, _) = core.thread(thread_id).await?.handoff_snapshot();
-            for (time, item) in chronological_items(&summary, items) {
+            snapshots.push((summary, items));
+        }
+        let ordered_times = order_group_items(&snapshots, &group.marker_order);
+        for ((summary, items), times) in snapshots.into_iter().zip(ordered_times) {
+            for (time, item) in times.into_iter().zip(items) {
                 let count = match item.kind {
                     ItemKind::UserMessage { content } => content
                         .iter()
@@ -231,7 +378,7 @@ pub(crate) async fn find(core: &Arc<Core>, id: &str, query: &str) -> Result<Find
                 };
                 if count > 0 {
                     matches.push(FindMatch {
-                        thread_id: thread_id.clone(),
+                        thread_id: summary.id.clone(),
                         item_id: item.id,
                         ordinal: item.ordinal,
                         order_time: time,
@@ -274,39 +421,37 @@ pub(crate) async fn branch_context(
             "The selected message is outside this conversation",
         ));
     }
-    let source = core.thread(&params.source_thread_id).await?;
-    let (summary, items, _) = source.handoff_snapshot();
-    let source_items: Vec<_> = chronological_items(&summary, items).collect();
-    let (target_time, target_item) = source_items
+    let mut snapshots = Vec::with_capacity(group.members.len());
+    for id in &group.members {
+        let (summary, items, _) = core.thread(id).await?.handoff_snapshot();
+        snapshots.push((summary, items));
+    }
+    let ordered_times = order_group_items(&snapshots, &group.marker_order);
+    let source_idx = snapshots
         .iter()
+        .position(|(summary, _)| summary.id == params.source_thread_id)
+        .ok_or_else(|| bad_request("The selected message is outside this conversation"))?;
+    let (target_time, target_ordinal) = ordered_times[source_idx]
+        .iter()
+        .zip(&snapshots[source_idx].1)
         .find(|(_, item)| item.id == params.item_id)
+        .map(|(&time, item)| (time, item.ordinal))
         .ok_or_else(|| bad_request("The selected message is no longer available"))?;
     let boundary = (
-        *target_time,
+        target_time,
         params.source_thread_id.as_str(),
-        target_item.ordinal,
+        target_ordinal,
     );
     let mut rows = Vec::new();
-    let mut collect = |thread_id: &str, time: i64, item: &Item| {
-        let key = (time, thread_id, item.ordinal);
-        if key < boundary || (params.include_item && key == boundary) {
-            if let Some(mut entry) = row(thread_id, item, &group.markers) {
-                entry.time = time;
-                rows.push(entry);
+    for ((summary, items), times) in snapshots.iter().zip(&ordered_times) {
+        for (&time, item) in times.iter().zip(items) {
+            let key = (time, summary.id.as_str(), item.ordinal);
+            if key < boundary || (params.include_item && key == boundary) {
+                if let Some(mut entry) = row(&summary.id, item, &group.markers) {
+                    entry.time = time;
+                    rows.push(entry);
+                }
             }
-        }
-    };
-    for (time, item) in &source_items {
-        collect(&params.source_thread_id, *time, item);
-    }
-    for id in group
-        .members
-        .iter()
-        .filter(|id| **id != params.source_thread_id)
-    {
-        let (summary, items, _) = core.thread(id).await?.handoff_snapshot();
-        for (time, item) in chronological_items(&summary, items) {
-            collect(id, time, &item);
         }
     }
     let (context, keys, omitted_count) = context(rows, &HashSet::new(), 24_000);
@@ -672,6 +817,7 @@ pub(crate) async fn turn(core: &Arc<Core>, params: TurnParams, key: String) -> R
             ContentBlock::File { .. } => 4_096,
         })
         .fold(0usize, usize::saturating_add);
+    let mut snapshots = Vec::with_capacity(g.members.len());
     for id in &g.members {
         let thread = core.thread(id).await?;
         let (summary, items, busy_with_work) = thread.handoff_snapshot();
@@ -718,13 +864,18 @@ pub(crate) async fn turn(core: &Arc<Core>, params: TurnParams, key: String) -> R
                     }
                 }
             }
-        } else if switching && id == &g.active {
-            let mut time = summary.created_at.unwrap_or(0);
-            for item in &items {
-                time = time.max(item.ts.unwrap_or(time));
-                if let Some(mut row) = row(id, item, &g.markers) {
-                    row.time = time;
-                    rows.push(row);
+        }
+        snapshots.push((summary, items));
+    }
+    if switching {
+        let ordered_times = order_group_items(&snapshots, &g.marker_order);
+        for ((summary, items), times) in snapshots.iter().zip(&ordered_times) {
+            if summary.id == g.active && target_id.as_ref() != Some(&summary.id) {
+                for (&time, item) in times.iter().zip(items) {
+                    if let Some(mut row) = row(&summary.id, item, &g.markers) {
+                        row.time = time;
+                        rows.push(row);
+                    }
                 }
             }
         }
@@ -801,6 +952,7 @@ pub(crate) async fn turn(core: &Arc<Core>, params: TurnParams, key: String) -> R
         marker,
         covered: keys,
         omitted,
+        delivered_at: Some(crate::now()),
     };
     // Durable pending receipt precedes native dispatch; no automatic replay on ambiguous failure.
     core.home.change_state(|s| {
@@ -992,6 +1144,124 @@ mod v3_tests {
         assert!(text.contains("Turn interrupted"));
         assert!(!text.contains("raw output"));
     }
+
+    #[test]
+    fn order_group_items_keeps_returned_turns_after_later_turns_without_item_ts() {
+        let m1 = "marker-one";
+        let m2 = "marker-two";
+        let wrap = |marker: &str, text: &str| {
+            format!(
+                "{}{}\n{}{}",
+                open_marker(marker),
+                "prior",
+                close_marker(marker),
+                text
+            )
+        };
+        let summary = |id: &str, agent: &str, created_at: i64, updated_at: i64| ThreadSummary {
+            id: id.into(),
+            agent_id: agent.into(),
+            native_id: id.into(),
+            title: id.into(),
+            preview: None,
+            cwd: None,
+            created_at: Some(created_at),
+            updated_at,
+            source: verre_proto::ThreadSource::Verre,
+            origin: None,
+            status: verre_proto::ThreadStatus::Idle,
+            live: false,
+            resumable: true,
+            parent: None,
+            child_count: 0,
+            model: None,
+            archived: false,
+            pinned: false,
+            internal: false,
+            unseen_failure_id: None,
+        };
+        let user = |id: &str, ordinal: u64, ts: Option<i64>, text: String| Item {
+            id: id.into(),
+            ordinal,
+            ts,
+            turn_id: None,
+            kind: ItemKind::UserMessage {
+                content: vec![ContentBlock::Text { text }],
+            },
+        };
+        let assistant = |id: &str, ordinal: u64, ts: Option<i64>, text: &str| Item {
+            id: id.into(),
+            ordinal,
+            ts,
+            turn_id: None,
+            kind: ItemKind::AgentMessage {
+                text: text.into(),
+                streaming: false,
+            },
+        };
+        let sessions = vec![
+            (
+                summary("codex:a", "codex", 100, 310),
+                vec![
+                    user("c1", 1, Some(100), "first".into()),
+                    assistant("c2", 2, Some(110), "codex-1"),
+                    user("c3", 3, Some(300), "back to codex".into()),
+                    assistant("c4", 4, Some(310), "codex-2"),
+                ],
+            ),
+            (
+                summary("antigravity:b", "antigravity", 200, 500),
+                vec![
+                    user("g1", 1, None, wrap(m1, "handoff-1")),
+                    assistant("g2", 2, None, "agy-1"),
+                    user("g3", 3, None, wrap(m2, "handoff-2")),
+                    assistant("g4", 4, None, "agy-2"),
+                    user("g5", 5, None, "followup".into()),
+                ],
+            ),
+        ];
+        let members = vec!["codex:a".to_owned(), "antigravity:b".to_owned()];
+        let c2_key = format!("codex:a:c2:{}", "a".repeat(64));
+        let c4_key = format!("codex:a:c4:{}", "b".repeat(64));
+        assert_eq!(
+            marker_after(std::slice::from_ref(&c2_key), &members),
+            vec![("codex:a".to_owned(), "c2".to_owned())]
+        );
+
+        let legacy_order = BTreeMap::from([
+            (
+                m1.to_owned(),
+                MarkerOrder {
+                    delivered_at: None,
+                    after: marker_after(&[c2_key], &members),
+                },
+            ),
+            (
+                m2.to_owned(),
+                MarkerOrder {
+                    delivered_at: None,
+                    after: marker_after(&[c4_key], &members),
+                },
+            ),
+        ]);
+        let times = order_group_items(&sessions, &legacy_order);
+        let mut merged: Vec<(i64, &str, u64, &str)> = sessions
+            .iter()
+            .zip(&times)
+            .flat_map(|((s, items), ts)| {
+                items
+                    .iter()
+                    .zip(ts)
+                    .map(|(item, &t)| (t, s.id.as_str(), item.ordinal, item.id.as_str()))
+            })
+            .collect();
+        merged.sort_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
+        let ids: Vec<&str> = merged.into_iter().map(|entry| entry.3).collect();
+        assert_eq!(
+            ids,
+            vec!["c1", "c2", "g1", "g2", "c3", "c4", "g3", "g4", "g5"]
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1020,6 +1290,7 @@ mod roundtrip_tests {
         starts: AtomicUsize,
         attaches: AtomicUsize,
         background_processes: usize,
+        omit_item_ts: bool,
     }
     struct TestAgent {
         id: &'static str,
@@ -1118,29 +1389,24 @@ mod roundtrip_tests {
                 p.len()
             };
             let turn = format!("turn-{n}");
+            let ts = (!self.native.omit_item_ts).then(crate::now);
             let items = vec![
                 ItemDraft {
                     id: format!("{turn}:user"),
-                    ts: Some(crate::now()),
+                    ts,
                     turn_id: Some(turn.clone()),
                     kind: ItemKind::UserMessage { content },
                 },
                 ItemDraft {
                     id: format!("{turn}:assistant"),
-                    ts: Some(crate::now()),
+                    ts,
                     turn_id: Some(turn.clone()),
                     kind: ItemKind::AgentMessage {
                         text: format!("answer-{n}"),
                         streaming: false,
                     },
                 },
-                ItemDraft::turn_end(
-                    &turn,
-                    StopReason::EndTurn,
-                    Some(crate::now()),
-                    Some(1),
-                    None,
-                ),
+                ItemDraft::turn_end(&turn, StopReason::EndTurn, ts, Some(1), None),
             ];
             self.native.history.lock().unwrap().extend(items.clone());
             let _ = self.sink.send(SessionEvent::Status(ThreadStatus::Running));
@@ -1289,6 +1555,11 @@ mod roundtrip_tests {
         assert_eq!(a.starts.load(Ordering::SeqCst), 1);
         assert_eq!(b.starts.load(Ordering::SeqCst), 1);
         assert_eq!(groups(&core).len(), 1);
+        assert!(again
+            .group
+            .marker_order
+            .values()
+            .any(|order| order.delivered_at.is_some() && !order.after.is_empty()));
         idle(&core, &beta, 2).await;
         let initial = find(&core, &anchor, "goal 735120").await.unwrap().matches;
         assert_eq!(initial.len(), 1);
@@ -1392,6 +1663,113 @@ mod roundtrip_tests {
         assert!(!gamma_prompt.contains("alpha-secret-token-111"));
         assert!(gamma_prompt.ends_with("gamma-next-333"));
         idle(&core, &second.thread.id, 1).await;
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn returning_to_timestamp_less_agent_keeps_new_turn_after_intermediate_turns() {
+        let temp = tempfile::tempdir().unwrap();
+        let cwd = temp.path().join("project");
+        std::fs::create_dir(&cwd).unwrap();
+        let home =
+            crate::home::Home::open(temp.path().join("verre"), temp.path().to_owned()).unwrap();
+        let a = Arc::new(Native::default());
+        let b = Arc::new(Native {
+            omit_item_ts: true,
+            ..Native::default()
+        });
+        let registry = crate::registry::Registry::new([
+            Arc::new(TestAgent {
+                id: "alpha",
+                native: a.clone(),
+            }) as Arc<dyn Agent>,
+            Arc::new(TestAgent {
+                id: "beta",
+                native: b.clone(),
+            }) as Arc<dyn Agent>,
+        ])
+        .unwrap();
+        let core = Core::new(home, registry);
+        let (start, _) = core
+            .start(ThreadStartParams {
+                agent_id: "alpha".into(),
+                cwd: cwd.to_string_lossy().into(),
+                content: text("hop-1-alpha"),
+                options: BTreeMap::new(),
+                client_message_id: None,
+                recover_only: None,
+            })
+            .await
+            .unwrap();
+        let anchor = start.id;
+        idle(&core, &anchor, 1).await;
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let hop2 = turn(
+            &core,
+            TurnParams {
+                thread_id: anchor.clone(),
+                agent_id: "beta".into(),
+                content: text("hop-2-beta"),
+                options: BTreeMap::new(),
+                client_message_id: None,
+                recover_only: Some(false),
+            },
+            "hop2".into(),
+        )
+        .await
+        .unwrap();
+        let beta = hop2.thread.id;
+        idle(&core, &beta, 1).await;
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        turn(
+            &core,
+            TurnParams {
+                thread_id: anchor.clone(),
+                agent_id: "alpha".into(),
+                content: text("hop-3-alpha"),
+                options: BTreeMap::new(),
+                client_message_id: None,
+                recover_only: Some(false),
+            },
+            "hop3".into(),
+        )
+        .await
+        .unwrap();
+        idle(&core, &anchor, 2).await;
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        turn(
+            &core,
+            TurnParams {
+                thread_id: anchor.clone(),
+                agent_id: "beta".into(),
+                content: text("hop-4-beta"),
+                options: BTreeMap::new(),
+                client_message_id: None,
+                recover_only: Some(false),
+            },
+            "hop4".into(),
+        )
+        .await
+        .unwrap();
+        idle(&core, &beta, 2).await;
+
+        let (_, beta_items, _) = core.thread(&beta).await.unwrap().handoff_snapshot();
+        assert!(beta_items.iter().all(|item| item.ts.is_some()));
+
+        let matches = find(&core, &anchor, "hop-").await.unwrap().matches;
+        let ordered: Vec<(&str, &str)> = matches
+            .iter()
+            .map(|m| (m.thread_id.as_str(), m.item_id.as_str()))
+            .collect();
+        assert_eq!(
+            ordered,
+            vec![
+                (anchor.as_str(), "turn-1:user"),
+                (beta.as_str(), "turn-1:user"),
+                (anchor.as_str(), "turn-2:user"),
+                (beta.as_str(), "turn-2:user"),
+            ]
+        );
         core.shutdown().await;
     }
 }

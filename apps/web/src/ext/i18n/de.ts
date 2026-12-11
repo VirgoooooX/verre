@@ -77,7 +77,6 @@ export const de: Record<ExtMessageKey, string> = {
   "answerStats.cache": "Cache-Trefferrate",
   "answerStats.duration": "Gesamtdauer",
   "answerStats.average": "Durchschnittliche Ausgabe",
-  "answerStats.speedShort": "Ø {value} token/s",
   "answerStats.tokensShort": "{value} Tokens",
   "answerStats.timingHint": "Umfasst Werkzeugausführung und Wartezeit auf Genehmigungen.",
   "settings.agentUpdateLatest": "Neueste {version}",

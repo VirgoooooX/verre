@@ -77,7 +77,6 @@ export const ja: Record<ExtMessageKey, string> = {
   "answerStats.cache": "キャッシュヒット率",
   "answerStats.duration": "合計時間",
   "answerStats.average": "平均出力速度",
-  "answerStats.speedShort": "平均 {value} token/s",
   "answerStats.tokensShort": "{value} tokens",
   "answerStats.timingHint": "ツールの実行と承認の待ち時間を含みます。",
   "settings.agentUpdateLatest": "最新 {version}",

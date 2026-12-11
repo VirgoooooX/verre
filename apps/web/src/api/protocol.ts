@@ -75,7 +75,14 @@ import type { WorkspacePathParams } from "./bindings/WorkspacePathParams";
 import type { WorktreesResult } from "./bindings/WorktreesResult";
 
 export const PROTOCOL_VERSION = 1;
-export type HandoffGroup = { anchor: string; members: string[]; active: string; markers: string[] };
+export type HandoffMarkerOrder = { deliveredAt?: number; after?: [string, string][] };
+export type HandoffGroup = {
+  anchor: string;
+  members: string[];
+  active: string;
+  markers: string[];
+  markerOrder?: Record<string, HandoffMarkerOrder>;
+};
 export type HandoffFindMatch = { threadId: string; itemId: string; ordinal: number; orderTime: number; count: number };
 export type AgentInstallSource = "npm" | "self_managed" | "desktop_bundled" | "unknown";
 export type AgentUpdateState = "up_to_date" | "update_available" | "desktop_managed" | "manual_only" | "check_failed" | "unsupported";
