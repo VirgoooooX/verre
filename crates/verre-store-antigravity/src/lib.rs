@@ -763,7 +763,10 @@ impl Store {
                         .to_string_lossy()
                         .into_owned()
                 });
-            let empty_draft = candidate_empty_draft && facts.empty_steps && preview.is_none();
+            let empty_draft = candidate_empty_draft
+                && s.steps.is_none_or(|steps| steps == 0)
+                && facts.empty_steps
+                && preview.is_none();
             let origin = match mode {
                 Some(CliMode::Print) => format!("{base} print"),
                 Some(CliMode::Acp) => format!("{base} acp"),
