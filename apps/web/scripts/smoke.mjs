@@ -464,6 +464,7 @@ try {
   await click('[role="dialog"] button', "New conversation with context");
   await waitFor(() => evaluate(`location.pathname === "/new" && document.querySelector("textarea[data-composer]")?.value === "Resume after releasing"`),
     "the edited message in a new draft");
+  await evaluate(`localStorage.removeItem("verre:drafts")`);
   await send("Page.navigate", { url: new URL("/t/fake%3Alive?lang=en", endpoint).href });
   await textOnScreen("Resume after releasing");
   await textOnScreen("Follow-up while approval is pending");
