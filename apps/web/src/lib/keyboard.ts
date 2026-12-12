@@ -9,10 +9,13 @@ export type CommandId =
   | "newThread"
   | "sidebar"
   | "find"
+  | "quoteSelection"
   | "previousTurn"
   | "nextTurn"
   | "previousThread"
   | "nextThread"
+  | "navBack"
+  | "navForward"
   | "changes"
   | "rawLog"
   | "focusComposer"
@@ -29,7 +32,10 @@ export const COMMANDS: readonly Command[] = [
   { id: "sidebar", label: "keys.sidebar", group: "app" },
   { id: "previousThread", label: "keys.previousThread", group: "app" },
   { id: "nextThread", label: "keys.nextThread", group: "app" },
+  { id: "navBack", label: "keys.navBack", group: "app" },
+  { id: "navForward", label: "keys.navForward", group: "app" },
   { id: "find", label: "keys.find", group: "thread" },
+  { id: "quoteSelection", label: "keys.quoteSelection", group: "thread" },
   { id: "previousTurn", label: "keys.previousTurn", group: "thread" },
   { id: "nextTurn", label: "keys.nextTurn", group: "thread" },
   { id: "changes", label: "keys.changes", group: "thread" },
@@ -49,6 +55,8 @@ export function defaultBinding(id: CommandId): string {
       return "mod+b";
     case "find":
       return "mod+f";
+    case "quoteSelection":
+      return "mod+shift+q";
     case "previousTurn":
       return "alt+shift+arrowup";
     case "nextTurn":
@@ -57,6 +65,10 @@ export function defaultBinding(id: CommandId): string {
       return "alt+arrowup";
     case "nextThread":
       return "alt+arrowdown";
+    case "navBack":
+      return "alt+arrowleft";
+    case "navForward":
+      return "alt+arrowright";
     case "changes":
       return "mod+shift+d";
     case "rawLog":

@@ -37,7 +37,7 @@ import { cn, copyText } from "~/lib/utils";
 import { actions, useStore } from "~/state/store";
 import { AgentIcon } from "../AgentIcon";
 import { Button } from "../ui/button";
-import { Dialog, DialogClose, DialogPopup, DialogTitle, DialogTrigger, Tip } from "../ui/overlay";
+import { Tip } from "../ui/overlay";
 import { Kbd, Spinner } from "../ui/primitives";
 import { ChildOutcome, exitCodeOf } from "./ChildOutcome";
 import { Markdown } from "./Markdown";
@@ -117,32 +117,6 @@ function CollapsibleUserText({ itemId, text }: { itemId: string; text: string })
   );
 }
 
-function UserMessageImage({ src }: { src?: string }) {
-  const t = useT();
-  const label = t("item.image");
-  const thumbnail = <img src={src} alt={label} className="max-h-40 max-w-full rounded-xl border object-cover" />;
-
-  if (!src) return <div className="w-fit max-w-[min(100%,14rem)]">{thumbnail}</div>;
-
-  return (
-    <Dialog>
-      <DialogTrigger className="max-w-[min(100%,14rem)] cursor-zoom-in rounded-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
-        {thumbnail}
-      </DialogTrigger>
-      <DialogPopup showClose={false} className="w-fit max-w-full p-3 pt-12">
-        <DialogTitle className="sr-only">{label}</DialogTitle>
-        <img src={src} alt={label} className="max-h-[calc(100dvh-6rem)] max-w-full rounded-lg object-contain" />
-        <DialogClose
-          aria-label={t("common.close")}
-          render={<Button size="icon" variant="ghost-muted" className="absolute end-2 top-2" />}
-        >
-          <XIcon />
-        </DialogClose>
-      </DialogPopup>
-    </Dialog>
-  );
-}
-
 export const UserMessage = memo(function UserMessage({
   item,
   onEdit,
@@ -161,12 +135,23 @@ export const UserMessage = memo(function UserMessage({
     <div className="group flex flex-col items-end gap-1">
       {images.length > 0 ? (
         <div className="flex max-w-[80%] flex-wrap justify-end gap-1.5">
-          {images.map((image, index) => (
-            <UserMessageImage
-              key={index}
-              src={image.data ? `data:${image.mimeType};base64,${image.data}` : (image.uri ?? undefined)}
-            />
-          ))}
+          {images.map((image, index) => {
+            if (image.type !== "image") return null;
+            const uri = image.uri && /^(?:https?:|data:image\/)/i.test(image.uri) ? image.uri : undefined;
+            const src = image.data ? `data:${image.mimeType};base64,${image.data}` : uri;
+            if (!src) return null;
+            return (
+              <button
+                key={index}
+                type="button"
+                aria-label={t("image.expand")}
+                onClick={() => actions.openLightbox({ src, alt: t("item.image") })}
+                className="cursor-zoom-in rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <img alt={t("item.image")} src={src} className="max-h-40 max-w-56 rounded-xl border object-cover" />
+              </button>
+            );
+          })}
         </div>
       ) : null}
       {text ? (
@@ -226,7 +211,7 @@ export const AgentMessage = memo(function AgentMessage({ item }: { item: ItemOf<
   const text = useDeferredValue(item.text);
   return (
     <div data-find-text data-quote-source className="min-w-0 px-0.5 text-sm leading-relaxed text-foreground">
-      {text ? <Markdown text={text} className={item.streaming ? "streaming" : undefined} /> : null}
+      {text ? <Markdown text={text} streaming={item.streaming} className={item.streaming ? "streaming" : undefined} /> : null}
       {item.streaming && !item.text ? <span className="inline-block h-3.5 w-1.5 animate-pulse rounded-[1px] bg-foreground/55" /> : null}
     </div>
   );
@@ -378,8 +363,20 @@ export const ToolCallRow = memo(function ToolCallRow({ item }: { item: ItemOf<"t
                   return <DiffBlock key={index} block={block} />;
                 case "text":
                   return <TextBlock key={index} text={block.text} />;
-                case "image":
-                  return <img key={index} alt="" src={`data:${block.mimeType};base64,${block.data}`} className="max-h-64 max-w-full rounded-lg border" />;
+                case "image": {
+                  const src = `data:${block.mimeType};base64,${block.data}`;
+                  return (
+                    <button
+                      key={index}
+                      type="button"
+                      aria-label={t("image.expand")}
+                      onClick={() => actions.openLightbox({ src, alt: t("item.image") })}
+                      className="self-start cursor-zoom-in rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <img alt="" src={src} className="max-h-64 max-w-full rounded-lg border" />
+                    </button>
+                  );
+                }
               }
             })}
             {item.input !== null || item.output !== null ? (

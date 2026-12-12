@@ -6,6 +6,7 @@ import {
   CopyIcon,
   CornerDownRightIcon,
   CornerLeftUpIcon,
+  DownloadIcon,
   FileDiffIcon,
   FolderGit2Icon,
   FolderOpenIcon,
@@ -29,10 +30,11 @@ import { client } from "~/api/client";
 import type { HandoffGroup } from "~/api/protocol";
 import { useT } from "~/i18n";
 import { basename, tildePath } from "~/lib/format";
+import { copyThreadAsMarkdown, exportThreadAsMarkdown } from "~/lib/exportThread";
 import { formatShortcut, useBinding } from "~/lib/keyboard";
 import { cn, copyText } from "~/lib/utils";
 import { type OpenThread, actions, useIsLocalDesktop, useStore } from "~/state/store";
-import { toast, errorMessage } from "~/state/toast";
+import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
 import { useEditedFiles } from "../drawer/ChangesPanel";
 import { RightDrawer } from "../RightDrawer";
@@ -552,6 +554,29 @@ function ThreadHeader({ thread, threadId, activeId, timelineToggle }: {
               </MenuItem>
             ) : null}
             <MenuSeparator />
+            {thread && thread.items.length > 0 ? (
+              <>
+                <MenuItem
+                  onClick={() => {
+                    void copyThreadAsMarkdown(active, agent?.name ?? active.agentId)
+                      .then((ok) => ok && toast.success(t("common.copied")))
+                      .catch((error) => toast.error(errorMessage(error)));
+                  }}
+                >
+                  <CopyIcon />
+                  {t("thread.copyMarkdown")}
+                </MenuItem>
+                <MenuItem
+                  onClick={() => {
+                    void exportThreadAsMarkdown(active, agent?.name ?? active.agentId).catch((error) => toast.error(errorMessage(error)));
+                  }}
+                >
+                  <DownloadIcon />
+                  {t("thread.exportMarkdown")}
+                </MenuItem>
+                <MenuSeparator />
+              </>
+            ) : null}
             <MenuItem onClick={() => void copyText(active.nativeId).then(() => toast.success(t("common.copied")))}>
               <CopyIcon />
               {t("thread.copyId")}

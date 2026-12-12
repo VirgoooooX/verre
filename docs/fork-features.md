@@ -1,6 +1,6 @@
 # Verre X active fork features and optimizations
 
-This document is the current-state inventory of Verre X `0.6.6-x.3` features, optimizations, and regression invariants relative to upstream [EveningStudy/verre](https://github.com/EveningStudy/verre) `0.6.5` / `3e1023f`.
+This document is the current-state inventory of Verre X `0.6.6` features, optimizations, and regression invariants relative to upstream [EveningStudy/verre](https://github.com/EveningStudy/verre) `0.6.6` / `2e6f075`.
 
 - **Sync decision policy:**
   - Preserve every active fork optimization and regression invariant below.
@@ -38,7 +38,7 @@ This document is the current-state inventory of Verre X `0.6.6-x.3` features, op
 
 ## 5. Conversation timeline, diffs, and previews
 
-- **Shared timeline behavior:** [Timeline.tsx](../apps/web/src/components/chat/Timeline.tsx), [ThreadView.tsx](../apps/web/src/components/chat/ThreadView.tsx), [threadFind.tsx](../apps/web/src/components/chat/threadFind.tsx). Shared by both native threads and `LogicalTimeline`: keeps scroll position steady during message sends and tool updates, auto-loads older messages when scrolling to the top edge, anchors in-thread find across native and combined histories, supports full-size sent-image previews, and keeps all visible `agent_message` text and resolved interactive `questions` requests on the main timeline while folding `reasoning`, `tool_call`, informational `notice`, and resolved permission requests between replies.
+- **Shared timeline behavior:** [Timeline.tsx](../apps/web/src/components/chat/Timeline.tsx), [ThreadView.tsx](../apps/web/src/components/chat/ThreadView.tsx), [threadFind.tsx](../apps/web/src/components/chat/threadFind.tsx). Shared by both native threads and `LogicalTimeline`: keeps scroll position steady during message sends and tool updates, auto-loads older messages when scrolling to the top edge, anchors in-thread find across native and combined histories, and keeps all visible `agent_message` text and resolved interactive `questions` requests on the main timeline while folding `reasoning`, `tool_call`, informational `notice`, and resolved permission requests between replies.
 - **Diffs, scrollbars, and links:** Large-file line diff fallback in [lineDiff.ts](../apps/web/src/ext/diff/lineDiff.ts), non-layout-shifting overlay scrollbars in [OverlayScrollArea.tsx](../apps/web/src/ext/ui/OverlayScrollArea.tsx), and remote file-link preview for in-workspace Windows/Unix paths plus allowlisted agent plan/artifact roots (`~/.gemini/antigravity-cli/brain`, `~/.gemini/antigravity/brain`, `~/.codex/plans`, `~/.claude/plans`) in [Markdown.tsx](../apps/web/src/components/chat/Markdown.tsx) and [remote_preview.rs](../crates/verre-core/src/ext/remote_preview.rs).
 
 ## 6. Projects, search, icons, and fork i18n
@@ -78,3 +78,4 @@ Capabilities originally built in Verre X that now use upstream implementations. 
 | Stale-search guards | `0.6.0` (`b51b5ef`) | Replaced fork race guard in `CommandPalette` |
 | Work-group failure summary | `0.6.3` (`c52f721`) | Replaced fork `failureLabel` and `ext/i18n` `group.failed` overrides with upstream `failureSummary`; fork retains softer red styling (`text-[#c80000]/40 dark:text-red-400/38`) |
 | Antigravity session recovery and option caching | `0.6.4` (`8f3b8d5`) | The upstream listing refresh and cache safeguards also apply to fork sessions. The fork still filters empty preparation sessions, keeps per-model reasoning defaults, and requires confirmation of explicit option changes and saved permission or mode choices. |
+| Full-size sent-image preview | `0.6.6` (`2e6f075`) | Replaced fork `UserMessageImage` dialog in `Items.tsx` with upstream `ImageLightbox` (`actions.openLightbox`) |

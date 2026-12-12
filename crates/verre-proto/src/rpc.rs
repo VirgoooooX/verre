@@ -510,6 +510,13 @@ pub struct ThreadQueueCancelParams {
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ThreadQueueCancelResult {
+    pub cancelled: Option<QueuedMessage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
 #[ts(export, optional_fields)]
 pub struct ThreadForkParams {
     pub thread_id: String,
@@ -748,6 +755,8 @@ pub enum FilePreviewContent {
         mime_type: String,
         base64: String,
     },
+    /// A valid PDF within the preview size cap; clients fetch the bytes over `/api/workspace/file`.
+    Pdf {},
     Unsupported {
         reason: String,
     },
