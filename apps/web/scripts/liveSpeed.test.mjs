@@ -191,25 +191,29 @@ test("turn_end honors native speed first and falls back to live estimate when us
   );
 });
 
-test("speedStyle maps speed monotonically across slow-red to fast-green muted tokens", () => {
+test("speedStyle maps speed monotonically across muted, theme primary, and emerald tokens", () => {
   assert.equal(speedRatio(0), 0);
   assert.equal(speedRatio(10), 0);
   assert.equal(speedRatio(140), 1);
   assert.equal(speedRatio(260), 1);
   assert.ok(speedRatio(25) < speedRatio(50) && speedRatio(50) < speedRatio(95));
 
-  assert.equal(speedAccentColor(8), "var(--error-foreground)");
-  assert.match(speedAccentColor(22), /color-mix\(in oklch, var\(--error-foreground\) \d+%, var\(--warning-foreground\) \d+%\)/);
-  assert.match(speedAccentColor(65), /color-mix\(in oklch, var\(--warning-foreground\) \d+%, var\(--success-foreground\) \d+%\)/);
+  assert.equal(speedAccentColor(8), "var(--muted-foreground)");
+  assert.match(speedAccentColor(25), /color-mix\(in oklch, var\(--muted-foreground\) \d+%, var\(--primary\) \d+%\)/);
+  assert.match(speedAccentColor(95), /color-mix\(in oklch, var\(--primary\) \d+%, var\(--success-foreground\) \d+%\)/);
   assert.equal(speedAccentColor(160), "var(--success-foreground)");
 
-  assert.match(speedTextColor(12, "muted"), /^color-mix\(in oklch, var\(--muted-foreground\)/);
-  assert.match(speedTextColor(120, "popover"), /^color-mix\(in oklch, var\(--foreground\)/);
+  assert.equal(speedTextColor(10, "muted"), "var(--muted-foreground)");
+  assert.equal(speedTextColor(10, "popover"), "var(--foreground)");
+  assert.match(speedTextColor(40.1, "muted"), /^color-mix\(in oklch, var\(--muted-foreground\) \d+%, color-mix\(in oklch, var\(--primary\) 82%, var\(--foreground\)\) \d+%\)$/);
+  assert.match(speedTextColor(40.1, "popover"), /^color-mix\(in oklch, var\(--foreground\) \d+%, color-mix\(in oklch, var\(--primary\) 82%, var\(--foreground\)\) \d+%\)$/);
+  assert.match(speedTextColor(120, "muted"), /var\(--success-foreground\)/);
+  assert.match(speedTextColor(120, "popover"), /var\(--success-foreground\)/);
 
   const slowBar = speedBarFill(10);
   const fastBar = speedBarFill(150);
   assert.equal(slowBar.percent, 12);
   assert.equal(fastBar.percent, 100);
-  assert.match(slowBar.color, /transparent\)$/);
-  assert.match(fastBar.color, /var\(--success-foreground\)/);
+  assert.match(slowBar.color, /var\(--muted-foreground\).*transparent\)$/);
+  assert.match(fastBar.color, /var\(--success-foreground\).*transparent\)$/);
 });

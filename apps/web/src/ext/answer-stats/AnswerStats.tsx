@@ -8,14 +8,24 @@ import { usePrefs } from "~/state/prefs";
 import { formatLiveSpeed, liveSpeed } from "./liveSpeed";
 import { speedBarFill, speedTextColor } from "./speedStyle";
 
-export function LiveWorkingLabel({ threadId, duration }: { threadId: string; duration: string }) {
+export function LiveWorkingRow({ threadId, duration }: { threadId: string; duration: string }) {
   const t = useT();
   const showStats = usePrefs((s) => s.showAnswerStats);
   return (
-    <span className="inline-flex flex-wrap items-baseline gap-x-1.5 text-xs tabular-nums">
-      <span className="live-tool-shine">{t("item.working", { duration })}</span>
-      {showStats ? <LiveSpeedSuffix threadId={threadId} /> : null}
-    </span>
+    <div
+      role="status"
+      aria-live="polite"
+      className="mt-1 flex min-h-6 w-full min-w-0 select-none flex-wrap items-center gap-x-2 gap-y-1 px-0.5 py-0.5 text-xs tabular-nums"
+    >
+      <span className="live-working-chip">
+        <span aria-hidden className="live-working-ring" />
+        <span>{t("status.running")}</span>
+      </span>
+      <span className="inline-flex flex-wrap items-baseline gap-x-1.5 text-muted-foreground">
+        <span>{duration}</span>
+        {showStats ? <LiveSpeedSuffix threadId={threadId} /> : null}
+      </span>
+    </div>
   );
 }
 
@@ -25,8 +35,8 @@ function LiveSpeedSuffix({ threadId }: { threadId: string }) {
   const rate = liveSpeed.rate(threadId, now);
   if (rate == null) return null;
   return (
-    <span className="text-muted-foreground">
-      ·{" "}
+    <span className="inline-flex items-baseline gap-x-1.5 text-muted-foreground">
+      <span aria-hidden className="text-muted-foreground/60">·</span>
       <span className="transition-colors duration-500" style={{ color: speedTextColor(rate, "muted") }}>
         {formatLiveSpeed(rate, locale)}
       </span>

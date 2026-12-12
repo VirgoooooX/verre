@@ -41,7 +41,7 @@ import {
   useThreadTurns,
   useTurnStepper,
 } from "./TurnRail";
-import { LiveWorkingLabel } from "~/ext/answer-stats/AnswerStats";
+import { LiveWorkingRow } from "~/ext/answer-stats/AnswerStats";
 import { WorkLogRow } from "./WorkLog";
 
 /** The window counts rendered rows, not items: a long run of tool calls folds into one row. */
@@ -612,12 +612,7 @@ function WorkingRow({ threadId, turnKey, seedTs }: { threadId: string; turnKey: 
   const now = useNow(1000);
   const [startedAt] = useState(() => resolveWorkingStart(threadId, turnKey, seedTs, remote));
   const elapsed = formatDuration(Math.max(0, now - startedAt));
-  return (
-    <WorkLogRow
-      icon={<Spinner className="size-3.5" />}
-      label={<LiveWorkingLabel threadId={threadId} duration={elapsed} />}
-    />
-  );
+  return <LiveWorkingRow threadId={threadId} duration={elapsed} />;
 }
 
 function workingTurn(items: Item[]) {
