@@ -80,7 +80,7 @@ export function ComposerUsage({ agent, usage, modelId }: { agent?: AgentInfo | n
       </span>:null}
       {shown.length ? <span className="inline-flex items-center gap-1.5 max-[380px]:grid max-[380px]:gap-0 max-[380px]:leading-[13px]">
         <GaugeIcon className="size-3.5 shrink-0 max-sm:hidden" aria-hidden/>
-        {shown.map((limit) => <span key={limit.label} className={`inline-flex items-baseline justify-between gap-1 ${usageValueClass(limitLevel(limit))}`}>
+        {shown.map((limit) => <span key={limit.label} className={`inline-flex items-baseline justify-between gap-1 ${usageValueClass(limitLevel(limit, now))}`}>
           <span className="max-sm:max-w-[4ch] max-sm:truncate">{limitWindowLabel(limit.label)}</span>
           <span>{shownPercent(limit, display)}%</span>
         </span>)}
@@ -95,8 +95,8 @@ export function ComposerUsage({ agent, usage, modelId }: { agent?: AgentInfo | n
       {limits.length?<div className="flex flex-col gap-2 text-xs">
         <span className="font-medium">{t("usage.limits")}</span>
         {limits.map(limit=><div key={limit.label} className="flex flex-col gap-1">
-          <div className="flex items-center justify-between gap-2"><span title={limit.label}>{shortLimitLabel(limit.label, labels)}</span><span className={usageValueClass(limitLevel(limit))}>{t(primaryKey,{n:shownPercent(limit,display)})}</span></div>
-          <UsageHairline fill={shownPercent(limit,display)} tone={limitLevel(limit)} className="w-full"/>
+          <div className="flex items-center justify-between gap-2"><span title={limit.label}>{shortLimitLabel(limit.label, labels)}</span><span className={usageValueClass(limitLevel(limit, now))}>{t(primaryKey,{n:shownPercent(limit,display)})}</span></div>
+          <UsageHairline fill={shownPercent(limit,display)} tone={limitLevel(limit, now)} className="w-full"/>
           <div className="flex justify-between gap-2 text-muted-foreground"><span>{t(secondaryKey,{n:display==="used"?remainingPercent(limit):usedPercent(limit)})}</span><span>{resetLabel(limit,now,t)}</span></div>
         </div>)}
         {age?<span className="text-muted-foreground">{age}</span>:null}

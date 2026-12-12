@@ -59,7 +59,7 @@ The [native-runtime rule](../AGENTS.md#product-rules-never-break-these) forbids 
    pnpm --dir apps/web check:i18n
    pnpm --dir apps/web typecheck
    pnpm --dir apps/web test:handoff
-   node --test apps/web/scripts/lineDiff.test.mjs apps/web/scripts/liveSpeed.test.mjs
+   node --test apps/web/scripts/lineDiff.test.mjs apps/web/scripts/liveSpeed.test.mjs apps/web/scripts/rateLimitTone.test.mjs
    node --experimental-transform-types --test apps/web/scripts/androidPairing.test.mjs
    pnpm --dir apps/web build
    cargo fmt --all -- --check

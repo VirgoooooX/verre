@@ -1,6 +1,7 @@
 import { GaugeIcon } from "lucide-react";
 import { Fragment } from "react";
 import type { AgentInfo, RateLimit, ThreadUsage } from "~/api/types";
+import { pacedLimitLevel } from "~/ext/model-picker/rateLimitTone";
 import { type Translate, useT } from "~/i18n";
 import { cn } from "~/lib/utils";
 import { type UsageDisplay, usePrefs } from "~/state/prefs";
@@ -36,15 +37,15 @@ export function shownPercent(limit: RateLimit, display: UsageDisplay) {
   return display === "used" ? usedPercent(limit) : remainingPercent(limit);
 }
 
-export function limitTone(limit: RateLimit) {
-  const level = limitLevel(limit);
+export function limitTone(limit: RateLimit, now?: number) {
+  const level = limitLevel(limit, now);
   if (level === "error") return "text-destructive";
   if (level === "warning") return "text-warning";
   return "text-muted-foreground";
 }
 
-export function limitBarTone(limit: RateLimit) {
-  const level = limitLevel(limit);
+export function limitBarTone(limit: RateLimit, now?: number) {
+  const level = limitLevel(limit, now);
   if (level === "error") return "bg-destructive";
   if (level === "warning") return "bg-warning";
   return "bg-muted-foreground/60";
@@ -52,10 +53,8 @@ export function limitBarTone(limit: RateLimit) {
 
 export type UsageTone = "error" | "warning" | null;
 
-export function limitLevel(limit: RateLimit): UsageTone {
-  if (limit.usedPercent >= 100) return "error";
-  if (limit.usedPercent >= 80) return "warning";
-  return null;
+export function limitLevel(limit: RateLimit, now?: number): UsageTone {
+  return pacedLimitLevel(limit, now);
 }
 
 export function formatSpan(ms: number, t: Translate) {
@@ -159,7 +158,7 @@ export function RateLimitBadge({ source }: { source: RateLimitSource }) {
       <span className="font-medium text-foreground">{t("usage.limits")}</span>
       <div className="grid grid-cols-[auto_2.5rem_auto_auto_auto] items-center gap-x-2.5 gap-y-1 tabular-nums">
         {source.limits.map((limit) => {
-          const tone = limitLevel(limit);
+          const tone = limitLevel(limit, now);
           const reset = resetLabel(limit, now, t);
           const other = display === "used" ? remainingPercent(limit) : usedPercent(limit);
           return (
@@ -187,7 +186,7 @@ export function RateLimitBadge({ source }: { source: RateLimitSource }) {
     <Tip label={details} className="max-w-[min(28rem,calc(100vw-2rem))] px-2.5 py-1.5">
       <span role="img" tabIndex={0} aria-label={`${t("usage.limits")}: ${summary}`} className={cn(usageChipClass, "gap-2.5")}>
         {shown.map((limit) => {
-          const tone = limitLevel(limit);
+          const tone = limitLevel(limit, now);
           const percent = shownPercent(limit, display);
           return (
             <span key={limit.label} className="inline-flex items-center gap-1.5">
@@ -248,7 +247,7 @@ export function UsageOverviewButton() {
                 </div>
                 <div className="flex flex-col gap-1">
                   {limits.map((limit) => {
-                    const tone = limitLevel(limit);
+                    const tone = limitLevel(limit, now);
                     const percent = shownPercent(limit, display);
                     const reset = resetLabel(limit, now, t);
                     return (

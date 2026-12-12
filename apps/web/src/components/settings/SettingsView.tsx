@@ -709,9 +709,9 @@ function AgentRateLimits({ agent }: { agent: AgentInfo }) {
                 {shortLimitLabel(limit.label, labels)}
               </span>
               <div className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-muted">
-                <div className={cn("h-full rounded-full", limitBarTone(limit))} style={{ width: `${percent}%` }} />
+                <div className={cn("h-full rounded-full", limitBarTone(limit, now))} style={{ width: `${percent}%` }} />
               </div>
-              <span className={cn("w-20 shrink-0 text-right", limitTone(limit))}>
+              <span className={cn("w-20 shrink-0 text-right", limitTone(limit, now))}>
                 {t(display === "used" ? "usage.used" : "usage.remaining", { n: percent })}
               </span>
               <span className="w-28 min-w-0 truncate text-right text-muted-foreground/80">{reset ?? ""}</span>
