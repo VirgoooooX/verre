@@ -122,6 +122,8 @@ export interface ComposerProps {
   onAgentChange?: (id:string)=>void;
   pickerDisabled?: boolean;
   pickerLoading?: boolean;
+  pickerRefreshing?: boolean;
+  onRefreshOptions?: () => void;
   onOptionChange: (optionId: string, value: string) => void;
   onSubmit: (content: ContentBlock[]) => Promise<void>;
   onStop?: () => void;
@@ -866,8 +868,8 @@ export function Composer(props: ComposerProps) {
             <HarnessModelPicker agents={props.pickerAgents??(props.agent?[props.agent]:[])} agent={props.agent} agentName={props.agentName}
               options={props.options} defaults={props.defaultOptions} open={modelMenu} onOpenChange={setModelMenu}
               query={modelSearch} onQuery={setModelSearch} onAgentChange={props.onAgentChange} onOptionChange={props.onOptionChange}
-              loading={props.pickerLoading} disabled={props.pickerDisabled||props.readOnly} switching={props.switchingHarness}
-              hint={props.switchHint} error={props.pickerError} onDiscover={props.onDiscoverCommands} extra={props.leading}/>
+              loading={props.pickerLoading} refreshing={props.pickerRefreshing} disabled={props.pickerDisabled||props.readOnly} switching={props.switchingHarness}
+              hint={props.switchHint} error={props.pickerError} onDiscover={props.onDiscoverCommands} onRefresh={props.onRefreshOptions} extra={props.leading}/>
           </div>
           <input
             ref={fileInputRef}

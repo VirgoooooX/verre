@@ -169,8 +169,12 @@ function CodeBuddyMark({ className, ...props }: IconProps) {
 
 function PiMark({ className, ...props }: IconProps) {
   return (
-    <svg {...props} viewBox="0 0 24 24" className={cn("fill-none stroke-current", className)} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M4.5 7.5h15M9 7.5v9.5M15 7.5v9.5" />
+    <svg {...props} viewBox="100 100 600 600" className={cn("fill-current", className)}>
+      <path
+        fillRule="evenodd"
+        d="M165.29 165.29H517.36V400H400V517.36H282.65V634.72H165.29ZM282.65 282.65V400H400V282.65Z"
+      />
+      <path d="M517.36 400H634.72V634.72H517.36Z" />
     </svg>
   );
 }

@@ -710,6 +710,18 @@ impl Thread {
         self.state.lock().unwrap().session.is_some()
     }
 
+    pub(crate) fn agent_id(&self) -> String {
+        self.state.lock().unwrap().summary.agent_id.clone()
+    }
+
+    pub(crate) fn merge_refreshed_models(&self, core: &Core, fresh: &[ConfigOption]) {
+        let mut state = self.state.lock().unwrap();
+        if crate::ext::service_ext::merge_model_choices(&mut state.options, fresh) {
+            let options = state.options.clone();
+            state.emit(core, ThreadEvent::Options { options });
+        }
+    }
+
     /// This thread's options came from its session during this run, so they beat any cache.
     pub(crate) fn options_reported(&self) -> bool {
         self.state.lock().unwrap().options_live

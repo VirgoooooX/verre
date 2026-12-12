@@ -302,7 +302,7 @@ impl Agent for CodexAgent {
         let response = app.call("thread/start", params).await?;
         let id = mapping::string(&response["thread"], "id")
             .ok_or_else(|| unavailable("Codex returned a thread without an id"))?;
-        let live = Live::register(app, id, sink, catalog)?;
+        let live = Live::register(app, id, Some(req.cwd.clone()), sink, catalog)?;
         live.hydrate(&response, 0, &req.options);
         let started = if let Some(objective) = goal {
             live.activate_goal(
@@ -337,7 +337,13 @@ impl Agent for CodexAgent {
     ) -> Result<Arc<dyn Session>> {
         let app = self.app().await?;
         let catalog = catalog::Catalog::load(&app, cwd).await?;
-        let live = Live::register(Arc::clone(&app), native_id.to_owned(), sink, catalog)?;
+        let live = Live::register(
+            Arc::clone(&app),
+            native_id.to_owned(),
+            cwd.map(Path::to_path_buf),
+            sink,
+            catalog,
+        )?;
         match app.resume(native_id).await {
             Ok(response) => {
                 live.hydrate(&response, 0, &BTreeMap::new());
@@ -372,7 +378,7 @@ impl Agent for CodexAgent {
         let response = app.call("thread/fork", params).await?;
         let id = mapping::string(&response["thread"], "id")
             .ok_or_else(|| unavailable("Codex returned a forked thread without an id"))?;
-        let live = Live::register(app, id, sink, catalog)?;
+        let live = Live::register(app, id, cwd.map(Path::to_path_buf), sink, catalog)?;
         live.hydrate(&response, 0, &BTreeMap::new());
         Ok(live)
     }

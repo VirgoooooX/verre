@@ -81,4 +81,5 @@ export const zh: Record<ExtMessageKey, string> = {
   "answerStats.timingHint": "耗时包含工具执行和等待审批。",
   "settings.agentUpdateLatest": "最新 {version}",
   "settings.agentUpdateManualHint": "有新版本 {version} · 来源未识别，请手动更新",
+  "composer.refreshModels": "刷新模型列表",
 };

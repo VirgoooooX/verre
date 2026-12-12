@@ -1,9 +1,10 @@
-use std::{collections::BTreeMap, path::Path, time::Instant};
+use std::{collections::BTreeMap, path::Path, sync::Arc, time::Instant};
 
 use verre_agent_api::Result;
 use verre_proto::{
     rpc::{AgentOptionsParams, AgentOptionsResult, ServerEvent},
-    ConfigOption, ItemKind, NoticeLevel, StopReason, ThreadStatus, ThreadSummary, ToolStatus,
+    AuthState, ConfigCategory, ConfigOption, ItemKind, NoticeLevel, StopReason, ThreadStatus,
+    ThreadSummary, ToolStatus,
 };
 
 use crate::{files, now, workspace, Core};
@@ -36,6 +37,69 @@ impl Core {
             .await?;
         result.defaults = Some(defaults);
         Ok(result)
+    }
+
+    pub(crate) async fn refresh_passive_options_on_start(self: Arc<Self>) {
+        let has_passive = self.registry().all().into_iter().any(|agent| {
+            self.check_agent_enabled(agent.id()).is_ok() && agent.options_are_passive()
+        });
+        if !has_passive {
+            return;
+        }
+        let mut events = self.events.subscribe();
+        let agents = loop {
+            if let Some(agents) = self.detected_agents() {
+                break agents;
+            }
+            match events.recv().await {
+                Ok(event) => {
+                    if let ServerEvent::AgentsUpdated { agents } = &*event {
+                        if self.detected_agents().is_some() {
+                            break agents.clone();
+                        }
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            }
+        };
+        for info in agents {
+            if !info.installed || info.error.is_some() || info.auth.state == AuthState::Required {
+                continue;
+            }
+            if self.check_agent_enabled(&info.id).is_err() {
+                continue;
+            }
+            let passive = self
+                .registry()
+                .get(&info.id)
+                .is_ok_and(|agent| agent.options_are_passive());
+            if !passive {
+                continue;
+            }
+            if let Err(error) = self
+                .agent_options(AgentOptionsParams {
+                    agent_id: info.id.clone(),
+                    cwd: None,
+                    selected: None,
+                    prepare: None,
+                })
+                .await
+            {
+                self.home.log(&format!(
+                    "Background option refresh for {} failed: {error}",
+                    info.id
+                ));
+            }
+        }
+    }
+
+    pub(crate) fn refresh_open_thread_models(&self, agent_id: &str, fresh: &[ConfigOption]) {
+        for thread in self.sessions.snapshot() {
+            if thread.agent_id() == agent_id {
+                thread.merge_refreshed_models(self, fresh);
+            }
+        }
     }
 
     pub(crate) async fn thread_defaults(
@@ -351,6 +415,83 @@ pub(crate) fn infer_child_status(items: &[verre_agent_api::ItemDraft]) -> Thread
     ThreadStatus::Running
 }
 
+pub(crate) fn merge_model_choices(target: &mut [ConfigOption], fresh: &[ConfigOption]) -> bool {
+    let Some(fresh_model) = fresh
+        .iter()
+        .find(|option| option.category == ConfigCategory::Model && !option.choices.is_empty())
+    else {
+        return false;
+    };
+    let Some(target_model) = target
+        .iter_mut()
+        .find(|option| option.id == fresh_model.id && option.category == ConfigCategory::Model)
+    else {
+        return false;
+    };
+    let mut merged = fresh_model.choices.clone();
+    if !target_model.current_value.is_empty()
+        && !merged
+            .iter()
+            .any(|choice| choice.value == target_model.current_value)
+    {
+        if let Some(current) = target_model
+            .choices
+            .iter()
+            .find(|choice| choice.value == target_model.current_value)
+        {
+            merged.push(current.clone());
+        }
+    }
+    if target_model.choices == merged {
+        return false;
+    }
+    target_model.choices = merged;
+    true
+}
+
+pub(crate) fn sync_refreshed_agent_cache(
+    state: &mut crate::home::State,
+    agent_id: &str,
+    version: Option<&str>,
+    key: &str,
+    result: &AgentOptionsResult,
+) {
+    let fresh_model = result
+        .options
+        .iter()
+        .find(|option| option.category == ConfigCategory::Model && !option.choices.is_empty());
+    state.options.retain(|stored_key, value| {
+        let Ok((stored_agent, stored_version, _, stored_selected)) = serde_json::from_str::<(
+            String,
+            Option<String>,
+            Option<String>,
+            BTreeMap<String, String>,
+        )>(stored_key) else {
+            return true;
+        };
+        if stored_agent != agent_id {
+            return true;
+        }
+        if stored_version.as_deref() != version || stored_selected.is_empty() {
+            return false;
+        }
+        if let Some(model) = fresh_model {
+            if let Some(selected_model) = stored_selected.get(&model.id) {
+                if !model
+                    .choices
+                    .iter()
+                    .any(|choice| &choice.value == selected_model)
+                {
+                    return false;
+                }
+            }
+            merge_model_choices(&mut value.options, &result.options);
+        }
+        true
+    });
+    state.options.insert(key.to_owned(), result.clone());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -586,5 +727,99 @@ mod tests {
         let stale = make_child(now_ms - 10 * 60 * 1000);
         assert!(!core.update_observed_child_status(&stale, &running_items));
         assert_eq!(core.overlay_with_live(stale).status, ThreadStatus::Idle);
+    }
+
+    #[test]
+    fn merge_model_choices_preserves_current_and_retired_choice() {
+        let mut target: Vec<ConfigOption> = serde_json::from_value(serde_json::json!([
+            {
+                "id": "model", "name": "Model", "category": "model", "currentValue": "legacy",
+                "choices": [{"name": "Legacy", "value": "legacy"}, {"name": "Old", "value": "old"}]
+            },
+            {
+                "id": "thinking", "name": "Thinking", "category": "thought_level", "currentValue": "high",
+                "choices": [{"name": "High", "value": "high"}]
+            }
+        ]))
+        .unwrap();
+        let fresh: Vec<ConfigOption> = serde_json::from_value(serde_json::json!([
+            {
+                "id": "model", "name": "Model", "category": "model", "currentValue": "new-1",
+                "choices": [{"name": "New 1", "value": "new-1"}, {"name": "New 2", "value": "new-2"}]
+            },
+            {
+                "id": "thinking", "name": "Thinking", "category": "thought_level", "currentValue": "low",
+                "choices": [{"name": "Low", "value": "low"}]
+            }
+        ]))
+        .unwrap();
+        assert!(merge_model_choices(&mut target, &fresh));
+        assert_eq!(target[0].current_value, "legacy");
+        let values: Vec<_> = target[0].choices.iter().map(|c| c.value.as_str()).collect();
+        assert_eq!(values, ["new-1", "new-2", "legacy"]);
+        // Non-model options stay untouched.
+        assert_eq!(target[1].current_value, "high");
+        assert_eq!(target[1].choices.len(), 1);
+        assert!(!merge_model_choices(&mut target, &fresh));
+    }
+
+    #[test]
+    fn sync_refreshed_agent_cache_prunes_stale_entries_and_updates_selected() {
+        let mut state = crate::home::State::default();
+        let make = |current: &str, models: &[&str]| -> AgentOptionsResult {
+            serde_json::from_value(serde_json::json!({
+                "options": [{
+                    "id": "model", "name": "Model", "category": "model", "currentValue": current,
+                    "choices": models.iter().map(|m| serde_json::json!({"name": m, "value": m})).collect::<Vec<_>>()
+                }],
+                "commands": [],
+                "needsSession": false
+            }))
+            .unwrap()
+        };
+        let v = Some("1.0 verre/0.6.6");
+        state.options.insert(
+            serde_json::json!(["pi", v, "/proj-a", {}]).to_string(),
+            make("m1", &["m1", "m2"]),
+        );
+        state.options.insert(
+            serde_json::json!(["pi", v, "/proj-b", {}]).to_string(),
+            make("m1", &["m1", "m2"]),
+        );
+        state.options.insert(
+            serde_json::json!(["pi", v, "/proj-a", {"model": "m2"}]).to_string(),
+            make("m2", &["m1", "m2"]),
+        );
+        state.options.insert(
+            serde_json::json!(["pi", v, "/proj-a", {"model": "removed"}]).to_string(),
+            make("removed", &["m1", "removed"]),
+        );
+        state.options.insert(
+            serde_json::json!(["codex", v, "/proj-a", {}]).to_string(),
+            make("gpt", &["gpt"]),
+        );
+        let fresh_key = serde_json::json!(["pi", v, "/proj-a", {}]).to_string();
+        let fresh = make("m1", &["m1", "m2", "m3"]);
+        sync_refreshed_agent_cache(&mut state, "pi", v, &fresh_key, &fresh);
+
+        assert!(state.options.contains_key(&fresh_key));
+        assert!(!state
+            .options
+            .contains_key(&serde_json::json!(["pi", v, "/proj-b", {}]).to_string()));
+        assert!(!state.options.contains_key(
+            &serde_json::json!(["pi", v, "/proj-a", {"model": "removed"}]).to_string()
+        ));
+        let selected_m2 =
+            &state.options[&serde_json::json!(["pi", v, "/proj-a", {"model": "m2"}]).to_string()];
+        let values: Vec<_> = selected_m2.options[0]
+            .choices
+            .iter()
+            .map(|c| c.value.as_str())
+            .collect();
+        assert_eq!(values, ["m1", "m2", "m3"]);
+        assert_eq!(selected_m2.options[0].current_value, "m2");
+        assert!(state
+            .options
+            .contains_key(&serde_json::json!(["codex", v, "/proj-a", {}]).to_string()));
     }
 }

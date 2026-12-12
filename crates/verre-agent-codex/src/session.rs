@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
-    sync::{Arc, Mutex},
+    path::PathBuf,
+    sync::{Arc, Mutex, RwLock},
 };
 
 use serde_json::{json, Value};
@@ -27,8 +28,9 @@ use crate::{
 pub(crate) struct Live {
     app: Arc<App>,
     id: String,
+    cwd: Option<PathBuf>,
     sink: EventSink,
-    catalog: Catalog,
+    catalog: RwLock<Catalog>,
     state: Mutex<State>,
     operations: AsyncMutex<()>,
     responses: AsyncMutex<()>,
@@ -69,14 +71,16 @@ impl Live {
     pub(crate) fn register(
         app: Arc<App>,
         id: String,
+        cwd: Option<PathBuf>,
         sink: EventSink,
         catalog: Catalog,
     ) -> Result<Arc<Self>> {
         let live = Arc::new(Self {
             app: Arc::clone(&app),
             id: id.clone(),
+            cwd,
             sink,
-            catalog,
+            catalog: RwLock::new(catalog),
             state: Mutex::default(),
             operations: AsyncMutex::default(),
             responses: AsyncMutex::default(),
@@ -150,7 +154,9 @@ impl Live {
             self.emit(SessionEvent::Title(title));
         }
         self.emit(SessionEvent::Model(state.selected.get("model").cloned()));
-        self.emit(SessionEvent::Options(self.catalog.options(&state.selected)));
+        self.emit(SessionEvent::Options(
+            self.catalog.read().unwrap().options(&state.selected),
+        ));
     }
 
     async fn read_goal(&self) -> Result<Value> {
@@ -248,7 +254,12 @@ impl Live {
             let mut state = self.state.lock().unwrap();
             check_open(&state)?;
             let collaboration = mode
-                .map(|mode| self.catalog.collaboration(mode, &state.selected))
+                .map(|mode| {
+                    self.catalog
+                        .read()
+                        .unwrap()
+                        .collaboration(mode, &state.selected)
+                })
                 .transpose()?;
             let user = self.emit_local_user(&mut state, content, None)?;
             (collaboration, user)
@@ -508,7 +519,9 @@ impl Live {
                     state.clear_context_usage();
                 }
                 self.emit(SessionEvent::Model(model));
-                self.emit(SessionEvent::Options(self.catalog.options(&state.selected)));
+                self.emit(SessionEvent::Options(
+                    self.catalog.read().unwrap().options(&state.selected),
+                ));
             }
             "thread/name/updated" => {
                 if let Some(name) = string(params, "threadName") {
@@ -838,14 +851,20 @@ impl Session for Live {
     }
 
     fn initial_options(&self) -> Option<verre_agent_api::AgentOptions> {
+        let catalog = self.catalog.read().unwrap();
         Some(verre_agent_api::AgentOptions {
-            options: self.catalog.options(&self.state.lock().unwrap().selected),
-            commands: self.catalog.commands(),
+            options: catalog.options(&self.state.lock().unwrap().selected),
+            commands: catalog.commands(),
         })
     }
 
     fn current_options(&self) -> Option<Vec<ConfigOption>> {
-        Some(self.catalog.options(&self.state.lock().unwrap().selected))
+        Some(
+            self.catalog
+                .read()
+                .unwrap()
+                .options(&self.state.lock().unwrap().selected),
+        )
     }
 
     async fn ensure_switchable(&self) -> Result<()> {
@@ -934,7 +953,7 @@ impl Session for Live {
 
     async fn send(&self, content: Vec<ContentBlock>) -> Result<()> {
         let content = mapping::without_file_hints(content);
-        let input = self.catalog.input(content.clone())?;
+        let input = self.catalog.read().unwrap().input(content.clone())?;
         let _operation = self.operations.lock().await;
         let active = {
             let state = self.state.lock().unwrap();
@@ -997,10 +1016,30 @@ impl Session for Live {
             check_open(&state)?;
             (state.selected.clone(), state.settings_revision)
         };
-        self.catalog.validate(option_id, value, &selected)?;
+        if self
+            .catalog
+            .read()
+            .unwrap()
+            .validate(option_id, value, &selected)
+            .is_err()
+        {
+            if let Ok(fresh) = Catalog::load(&self.app, self.cwd.as_deref()).await {
+                *self.catalog.write().unwrap() = fresh;
+            }
+            self.catalog
+                .read()
+                .unwrap()
+                .validate(option_id, value, &selected)?;
+        }
         let mut params = json!({"threadId": self.id});
         match option_id {
-            "mode" => params["collaborationMode"] = self.catalog.collaboration(value, &selected)?,
+            "mode" => {
+                params["collaborationMode"] = self
+                    .catalog
+                    .read()
+                    .unwrap()
+                    .collaboration(value, &selected)?
+            }
             "approvalPolicy" => params[option_id] = approval_value(value),
             "sandbox" => {
                 selected.remove("permissions");
@@ -1023,7 +1062,7 @@ impl Session for Live {
         self.app.call("thread/settings/update", params).await?;
         selected.insert(option_id.into(), value.into());
         if option_id == "model" {
-            let options = self.catalog.options(&selected);
+            let options = self.catalog.read().unwrap().options(&selected);
             for dependent in ["effort", "serviceTier"] {
                 let supported = options.iter().any(|option| {
                     option.id == dependent
@@ -1040,9 +1079,9 @@ impl Session for Live {
         let mut state = self.state.lock().unwrap();
         check_open(&state)?;
         if state.settings_revision != revision {
-            return Ok(self.catalog.options(&state.selected));
+            return Ok(self.catalog.read().unwrap().options(&state.selected));
         }
-        let options = self.catalog.options(&selected);
+        let options = self.catalog.read().unwrap().options(&selected);
         if option_id == "model" && state.selected.get("model") != selected.get("model") {
             state.clear_context_usage();
             self.emit(SessionEvent::Model(Some(value.into())));

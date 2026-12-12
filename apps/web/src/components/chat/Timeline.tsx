@@ -122,60 +122,9 @@ function isStartupConfigNotice(text: string) {
   );
 }
 
-/**
- * Intermediate agent narration superseded by later work in the same turn. While a turn runs its
- * narration stays on the timeline as progress; it folds once the turn has ended.
- */
-function foldedPreambleIds(items: readonly Item[], running: boolean): Set<string> {
-  const folded = new Set<string>();
-  const spans: Item[][] = [];
-  const seenTurnIds = new Set<string>();
-  let current: Item[] = [];
-  for (const item of items) {
-    if (item.type === "user_message") {
-      const opensTurn = !item.turnId || !seenTurnIds.has(item.turnId);
-      if (item.turnId) seenTurnIds.add(item.turnId);
-      if (opensTurn && current.length > 0) {
-        spans.push(current);
-        current = [item];
-      } else {
-        current.push(item);
-      }
-    } else {
-      current.push(item);
-      if (item.type === "turn_end") {
-        spans.push(current);
-        current = [];
-      }
-    }
-  }
-  if (current.length > 0) spans.push(current);
-
-  for (let s = 0; s < spans.length; s += 1) {
-    const span = spans[s]!;
-    if (running && s === spans.length - 1 && !span.some((it) => it.type === "turn_end")) continue;
-    let lastMsgIdx = -1;
-    let lastWorkIdx = -1;
-    for (let i = 0; i < span.length; i += 1) {
-      const it = span[i]!;
-      if (it.type === "agent_message" && (it.streaming || it.text.trim() !== "")) lastMsgIdx = i;
-      else if (it.type === "reasoning" || it.type === "tool_call") lastWorkIdx = i;
-    }
-    for (let i = 0; i < span.length; i += 1) {
-      const it = span[i]!;
-      if (it.type === "agent_message" && !it.streaming && i < lastWorkIdx && i < lastMsgIdx) {
-        folded.add(it.id);
-      }
-    }
-  }
-  return folded;
-}
-
-/** Intermediate work that folds into a group; everything else stays on the timeline. */
-function isFoldable(item: Item, preambles: Set<string>) {
+/** Intermediate work that folds into a group; visible agent replies and answered questions stay on the timeline. */
+function isFoldable(item: Item) {
   switch (item.type) {
-    case "agent_message":
-      return preambles.has(item.id);
     case "reasoning":
       return true;
     case "tool_call":
@@ -183,7 +132,7 @@ function isFoldable(item: Item, preambles: Set<string>) {
     case "notice":
       return item.level === "info" || (item.level === "warning" && isStartupConfigNotice(item.text));
     case "request":
-      return item.resolution !== null;
+      return item.resolution !== null && item.body.type !== "questions";
     default:
       return false;
   }
@@ -197,11 +146,11 @@ function isLive(item: Item) {
   return false;
 }
 
-function segment(items: Item[], running: boolean, preambles: Set<string>, source?: TimelineOrder): Segment[] {
+function segment(items: Item[], running: boolean, source?: TimelineOrder): Segment[] {
   const segments: Segment[] = [];
   for (const item of items) {
     const last = segments.at(-1);
-    if (!isFoldable(item, preambles)) segments.push({ kind: "item", item });
+    if (!isFoldable(item)) segments.push({ kind: "item", item });
     else if (last?.kind === "group" && source?.origin(last.id)?.threadId === source?.origin(item.id)?.threadId) last.items.push(item);
     else segments.push({ kind: "group", id: item.id, items: [item], live: false });
   }
@@ -235,7 +184,7 @@ function isUnsettled(item: Item) {
  * Answer text per turn. A real `turn_end` owns its answer; a turn that the native history
  * closed without one gets a copy-only footer on its last settled answer.
  */
-function answersByTurn(items: Item[], running: boolean, preambles: Set<string>) {
+function answersByTurn(items: Item[], running: boolean) {
   const ends = new Map<string, string>();
   const fallbacks = new Map<string, string>();
   const seenTurnIds = new Set<string>();
@@ -260,7 +209,7 @@ function answersByTurn(items: Item[], running: boolean, preambles: Set<string>) 
       unsettled = false;
     } else {
       if (isUnsettled(item)) unsettled = true;
-      if (item.type === "agent_message" && !item.streaming && !preambles.has(item.id) && item.text.trim()) {
+      if (item.type === "agent_message" && !item.streaming && item.text.trim()) {
         texts.push(stripRefTagsToMarkdown(item.text));
         lastAnswer = item.id;
       }
@@ -308,10 +257,9 @@ function buildRows(items: Item[], running: boolean, dockRequests: boolean, sourc
       (item.type !== "reasoning" || item.streaming || item.text.trim() !== "") &&
       !(dockRequests && isPendingRequest(item) && (!source || source.origin(item.id)?.threadId === source.activeThreadId)),
   );
-  const preambles = source ? new Set<string>() : foldedPreambleIds(visibleItems, running);
   const answers: ReturnType<typeof answersByTurn> = source
     ? { ends: new Map(), fallbacks: new Map() }
-    : answersByTurn(items, running, preambles);
+    : answersByTurn(items, running);
   const unobservedByThread = source ? new Map<string, number>() : undefined;
   if (source) {
     const byThread = new Map<string, Item[]>();
@@ -324,9 +272,7 @@ function buildRows(items: Item[], running: boolean, dockRequests: boolean, sourc
     }
     for (const [threadId, threadItems] of byThread) {
       const threadRunning = running && threadId === source.activeThreadId;
-      const folded = foldedPreambleIds(threadItems, threadRunning);
-      for (const id of folded) preambles.add(id);
-      const threadAnswers = answersByTurn(threadItems, threadRunning, folded);
+      const threadAnswers = answersByTurn(threadItems, threadRunning);
       for (const [id, answer] of threadAnswers.ends) answers.ends.set(id, answer);
       for (const [id, answer] of threadAnswers.fallbacks) answers.fallbacks.set(id, answer);
       if (threadId !== source.activeThreadId) {
@@ -335,7 +281,7 @@ function buildRows(items: Item[], running: boolean, dockRequests: boolean, sourc
       }
     }
   }
-  const segments = segment(visibleItems, running, preambles, source);
+  const segments = segment(visibleItems, running, source);
   let lastTurnEndId: string | null = null;
   let lastAnswerFooterId: string | null = null;
   let sawTrailingUser = false;

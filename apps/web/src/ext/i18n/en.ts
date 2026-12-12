@@ -79,6 +79,7 @@ export const en = {
   "answerStats.timingHint": "Includes tool execution and approval waits.",
   "settings.agentUpdateLatest": "Latest {version}",
   "settings.agentUpdateManualHint": "New version {version} available · source unrecognized, please update manually",
+  "composer.refreshModels": "Refresh models",
 } as const;
 
 export type ExtMessageKey = keyof typeof en;

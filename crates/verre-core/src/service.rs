@@ -56,6 +56,8 @@ pub struct Core {
     shutting_down: AtomicBool,
     storage_change: Mutex<()>,
     pub(crate) idle_options: std::sync::Mutex<crate::sessions::IdleOptionReads>,
+    passive_options_refreshed: StdMutex<BTreeSet<String>>,
+    passive_options_refresh: Mutex<()>,
     updater: RwLock<Arc<dyn UpdateDriver>>,
     pub home: Home,
 }
@@ -118,6 +120,8 @@ impl Core {
             shutting_down: AtomicBool::new(false),
             storage_change: Mutex::new(()),
             idle_options: Default::default(),
+            passive_options_refreshed: StdMutex::new(BTreeSet::new()),
+            passive_options_refresh: Mutex::new(()),
             updater: RwLock::new(Arc::new(GithubReleasesUpdater)),
         })
     }
@@ -415,6 +419,10 @@ impl Core {
             ));
         }
         Ok(())
+    }
+
+    pub(crate) fn detected_agents(&self) -> Option<Vec<AgentInfo>> {
+        self.detection.read().unwrap().agents.clone()
     }
 
     pub async fn agents(&self, refresh: bool) -> Vec<AgentInfo> {
@@ -892,6 +900,55 @@ impl Core {
                 }
             }
         };
+        if params.prepare != Some(true)
+            && selected.is_empty()
+            && agent.options_are_passive()
+            && !self
+                .passive_options_refreshed
+                .lock()
+                .unwrap()
+                .contains(agent.id())
+        {
+            let _refresh = self.passive_options_refresh.lock().await;
+            if !self
+                .passive_options_refreshed
+                .lock()
+                .unwrap()
+                .contains(agent.id())
+            {
+                let live = self
+                    .user_agent_call_on(&registry, agent.id(), || {
+                        agent.options(cwd.as_deref(), &selected)
+                    })
+                    .await;
+                self.passive_options_refreshed
+                    .lock()
+                    .unwrap()
+                    .insert(agent.id().to_owned());
+                if let Ok(options) = live {
+                    let mut result = AgentOptionsResult {
+                        options: options.options,
+                        commands: options.commands,
+                        defaults: None,
+                        needs_session: false,
+                    };
+                    normalize_agent_options(agent.id(), &mut result.options);
+                    if !result.options.is_empty() {
+                        self.home.change_state(|state| {
+                            crate::ext::service_ext::sync_refreshed_agent_cache(
+                                state,
+                                agent.id(),
+                                version.as_deref(),
+                                &key,
+                                &result,
+                            );
+                        })?;
+                        self.refresh_open_thread_models(agent.id(), &result.options);
+                        return Ok(result);
+                    }
+                }
+            }
+        }
         if let Some(mut cached) = (params.prepare != Some(true))
             .then(|| {
                 self.home
@@ -946,8 +1003,21 @@ impl Core {
             needs_session: false,
         };
         normalize_agent_options(agent.id(), &mut result.options);
-        self.home
-            .change_state(|state| state.options.insert(key, result.clone()))?;
+        if params.prepare == Some(true) && selected.is_empty() && !result.options.is_empty() {
+            self.home.change_state(|state| {
+                crate::ext::service_ext::sync_refreshed_agent_cache(
+                    state,
+                    agent.id(),
+                    version.as_deref(),
+                    &key,
+                    &result,
+                );
+            })?;
+            self.refresh_open_thread_models(agent.id(), &result.options);
+        } else {
+            self.home
+                .change_state(|state| state.options.insert(key, result.clone()))?;
+        }
         Ok(result)
     }
 
@@ -1005,7 +1075,20 @@ impl Core {
                 .max_by_key(|(current, cwd, choices, _)| (*current, *cwd, choices.is_empty()))
                 .map(|(_, _, _, value)| value.commands.clone())
                 .unwrap_or_default();
-            if let Some(options) = own {
+            if let Some(mut options) = own {
+                if let Some((_, _, _, fresh)) = entries
+                    .iter()
+                    .filter(|(current, _, _, value)| {
+                        *current
+                            && value.options.iter().any(|option| {
+                                option.category == ConfigCategory::Model
+                                    && !option.choices.is_empty()
+                            })
+                    })
+                    .max_by_key(|(_, cwd, choices, _)| (*cwd, choices.is_empty()))
+                {
+                    crate::ext::service_ext::merge_model_choices(&mut options, &fresh.options);
+                }
                 let result = AgentOptionsResult {
                     options,
                     commands,
@@ -1134,6 +1217,10 @@ impl Core {
                 };
             }
             self.registry_changed.send_replace(());
+            self.passive_options_refreshed
+                .lock()
+                .unwrap()
+                .retain(|agent| !reconfigured.contains(agent));
             self.home.change_state(|state| {
                 state.options.retain(|key, _| {
                     option_key_agent(key).is_none_or(|agent| !reconfigured.contains(&agent))

@@ -1,4 +1,4 @@
-import { ArrowRightLeftIcon, CheckIcon, ChevronDownIcon, SearchIcon, ShieldOffIcon, StarIcon, XIcon } from "lucide-react";
+import { ArrowRightLeftIcon, CheckIcon, ChevronDownIcon, RefreshCwIcon, SearchIcon, ShieldOffIcon, StarIcon, XIcon } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { AgentInfo, ConfigOption } from "~/api/types";
 import { cn } from "~/lib/utils";
@@ -17,8 +17,8 @@ type Props = {
   open: boolean; onOpenChange: (v:boolean)=>void;
   query: string; onQuery: (v:string)=>void;
   onAgentChange?: (id:string)=>void; onOptionChange:(id:string,value:string)=>void;
-  loading?:boolean; disabled?:boolean; switching?:boolean; hint?:string; error?:string;
-  onDiscover?:()=>void; extra?:ReactNode;
+  loading?:boolean; refreshing?:boolean; disabled?:boolean; switching?:boolean; hint?:string; error?:string;
+  onDiscover?:()=>void; onRefresh?:()=>void; extra?:ReactNode;
 };
 const same = (a:FavoriteModel,b:FavoriteModel)=>a.agentId===b.agentId&&a.value===b.value;
 
@@ -230,7 +230,11 @@ export function HarnessModelPicker(p:Props){
             {p.agents.map(a=><button type="button" key={a.id} title={a.name} aria-label={a.name} aria-pressed={!favoriteView&&a.id===p.agent?.id} disabled={!a.installed||!!a.error} onClick={()=>{pending.current=null;setFavoriteView(false);setMobileSettings(false);p.onQuery("");p.onAgentChange?.(a.id)}} className={cn("flex h-10 shrink-0 items-center justify-center rounded-md hover:bg-accent disabled:opacity-40",!favoriteView&&a.id===p.agent?.id&&"bg-accent ring-1 ring-inset ring-border")}><AgentIcon agentId={a.id} className="size-5"/></button>)}
           </div>
           <div className={cn("flex min-w-0 flex-1 flex-col",mobileSettings&&"max-sm:hidden")}>
-            <div className="flex items-center gap-2 border-b px-3 py-2"><SearchIcon className="size-4 shrink-0 text-muted-foreground"/><input aria-label="Search models" value={p.query} onChange={e=>p.onQuery(e.target.value)} placeholder="Search models..." className="min-w-0 flex-1 bg-transparent text-sm outline-none"/></div>
+            <div className="flex items-center gap-2 border-b px-3 py-2">
+              <SearchIcon className="size-4 shrink-0 text-muted-foreground"/>
+              <input aria-label="Search models" value={p.query} onChange={e=>p.onQuery(e.target.value)} placeholder="Search models..." className="min-w-0 flex-1 bg-transparent text-sm outline-none"/>
+              {!favoriteView&&p.onRefresh&&p.agent?<button type="button" data-picker-refresh aria-label={t("composer.refreshModels")} title={t("composer.refreshModels")} disabled={p.loading||p.refreshing||p.disabled} onClick={p.onRefresh} className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-50"><RefreshCwIcon className={cn("size-3.5",p.refreshing&&"animate-spin")}/></button>:null}
+            </div>
             <div className="min-h-0 flex-1 overflow-y-auto p-1">
               {p.error?<div role="alert" className="mx-1 mb-1 rounded-md bg-warning/10 px-2 py-1.5 text-xs text-warning-foreground">{p.error}</div>:null}
               {p.loading?<div className="flex items-center gap-2 px-2 py-3 text-xs text-muted-foreground"><Spinner className="size-4"/>{t("common.loading")}</div>:null}

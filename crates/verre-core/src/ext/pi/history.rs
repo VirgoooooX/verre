@@ -207,18 +207,6 @@ pub(super) fn message_items(message: &Value, turn: Option<&str>) -> Vec<ItemDraf
         )],
         Some("assistant") => {
             let mut result = Vec::new();
-            let s = text(&message["content"]);
-            if !s.is_empty() {
-                result.push(item(
-                    format!("{base}:text"),
-                    turn,
-                    ts,
-                    ItemKind::AgentMessage {
-                        text: s,
-                        streaming: false,
-                    },
-                ));
-            }
             let thought = message["content"]
                 .as_array()
                 .into_iter()
@@ -234,6 +222,18 @@ pub(super) fn message_items(message: &Value, turn: Option<&str>) -> Vec<ItemDraf
                     ts,
                     ItemKind::Reasoning {
                         text: thought,
+                        streaming: false,
+                    },
+                ));
+            }
+            let s = text(&message["content"]);
+            if !s.is_empty() {
+                result.push(item(
+                    format!("{base}:text"),
+                    turn,
+                    ts,
+                    ItemKind::AgentMessage {
+                        text: s,
                         streaming: false,
                     },
                 ));
@@ -590,5 +590,20 @@ mod tests {
                 exit_code: Some(0),
             }]
         );
+    }
+
+    #[test]
+    fn emits_reasoning_before_agent_message_in_history() {
+        let rows = vec![
+            json!({"type":"session","id":"s"}),
+            json!({"type":"message","id":"a","parentId":null,"message":{"role":"user","content":"hi","timestamp":1}}),
+            json!({"type":"message","id":"b","parentId":"a","message":{"role":"assistant","content":[{"type":"thinking","thinking":"plan"},{"type":"text","text":"reply"}],"timestamp":2}}),
+        ];
+        let result = transcript(&rows);
+        assert!(matches!(result.items[1].kind, ItemKind::Reasoning { .. }));
+        assert!(matches!(
+            result.items[2].kind,
+            ItemKind::AgentMessage { .. }
+        ));
     }
 }

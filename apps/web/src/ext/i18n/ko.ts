@@ -81,4 +81,5 @@ export const ko: Record<ExtMessageKey, string> = {
   "answerStats.timingHint": "도구 실행 및 승인 대기 시간을 포함합니다.",
   "settings.agentUpdateLatest": "최신 {version}",
   "settings.agentUpdateManualHint": "새 버전 {version} 있음 · 설치 경로를 식별할 수 없어 수동으로 업데이트하세요",
+  "composer.refreshModels": "모델 목록 새로고침",
 };

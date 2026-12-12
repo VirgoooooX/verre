@@ -81,4 +81,5 @@ export const es: Record<ExtMessageKey, string> = {
   "answerStats.timingHint": "Incluye la ejecución de herramientas y la espera de aprobaciones.",
   "settings.agentUpdateLatest": "Última {version}",
   "settings.agentUpdateManualHint": "Nueva versión {version} disponible · origen no reconocido, actualiza manualmente",
+  "composer.refreshModels": "Actualizar modelos",
 };

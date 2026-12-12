@@ -81,4 +81,5 @@ export const ja: Record<ExtMessageKey, string> = {
   "answerStats.timingHint": "ツールの実行と承認の待ち時間を含みます。",
   "settings.agentUpdateLatest": "最新 {version}",
   "settings.agentUpdateManualHint": "新バージョン {version} があります · インストール元不明のため手動で更新してください",
+  "composer.refreshModels": "モデル一覧を更新",
 };

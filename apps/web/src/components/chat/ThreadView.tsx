@@ -613,6 +613,7 @@ function ThreadComposer({ root, activeThread, group, onGroup, choice, setChoice 
   const [overrides, setOverrides] = useState<Record<string,string>>({});
   const [configured, setConfigured] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [optionError, setOptionError] = useState("");
   const [optionAttempt, setOptionAttempt] = useState(0);
   const [submitting, setSubmitting] = useState(false);
@@ -625,13 +626,15 @@ function ThreadComposer({ root, activeThread, group, onGroup, choice, setChoice 
   const queued = (group?.members ?? [summary.id]).some((id) => !!open[id]?.queue.length);
   const eligible = agents.filter((a) => a.id === active?.agentId || (a.installed && !a.error && settings?.agents[a.id]?.enabled !== false));
   const requestSeq = useRef(0);
+  const refreshSeq = useRef(0);
   const lastOptionAttempt=useRef(0);
   useEffect(() => {
     const seq = ++requestSeq.current;
+    refreshSeq.current++;
     const explicit=optionAttempt!==lastOptionAttempt.current;
     lastOptionAttempt.current=optionAttempt;
     const pending = savedPending.current[agentId] ?? {};
-    setOverrides(pending); setConfigured({}); setLoaded([]); setLoadedCommands([]); setOptionError(""); setLoading(false); setSignIn(false);
+    setOverrides(pending); setConfigured({}); setLoaded([]); setLoadedCommands([]); setOptionError(""); setLoading(false); setRefreshing(false); setSignIn(false);
     if (!agent || agent.auth.state === "required" || !summary.cwd) {setCatalogFor(agentId);return;}
     // Existing session commands arrive through native event updates. Discover missing catalogs.
     if (!switching && !explicit && activeThread?.commands.length && activeThread?.options.length) {setCatalogFor(agentId);return;}
@@ -654,10 +657,36 @@ function ThreadComposer({ root, activeThread, group, onGroup, choice, setChoice 
       .finally(() => { if (requestSeq.current === seq) {setLoading(false);setCatalogFor(agentId);} });
     return () => { requestSeq.current++; };
   }, [agentId, switching, summary.cwd, targetId, optionAttempt]);
+  const refreshOptions = () => {
+    if (!agent || agent.auth.state === "required" || !summary.cwd || loading || refreshing) return;
+    const seq = ++refreshSeq.current;
+    setRefreshing(true);
+    setOptionError("");
+    const context = { agentId, cwd: summary.cwd, prepare: true };
+    client().request("agents.options", context)
+      .then(async (result) => {
+        if (refreshSeq.current !== seq) return;
+        const model = result.options.find((option) => option.category === "model");
+        const value = model && (overrides[model.id] ?? (!targetId ? result.defaults?.[model.id] : undefined));
+        if (switching && model && value && value !== model.currentValue && model.choices.some((choice) => choice.value === value)) {
+          result = await client().request("agents.options", { ...context, selected: { [model.id]: value } });
+          if (refreshSeq.current !== seq) return;
+        }
+        setLoaded(result.options);
+        setLoadedCommands(result.commands);
+        if (switching && !targetId) setConfigured(result.defaults ?? {});
+      })
+      .catch((error: unknown) => {
+        if (refreshSeq.current === seq) toast.error(errorMessage(error));
+      })
+      .finally(() => {
+        if (refreshSeq.current === seq) setRefreshing(false);
+      });
+  };
   const modelChanged = Object.keys(overrides).some(id=>(target?.options??loaded).find(o=>o.id===id)?.category==="model");
   const baseOptions = switching
     ? (target?.options.length && !modelChanged ? target.options : loaded.length ? loaded : target?.options ?? [])
-    : (activeThread?.options.length ? activeThread.options : loaded);
+    : (activeThread?.options.length ? (loaded.length ? mergeRefreshedModels(activeThread.options, loaded) : activeThread.options) : loaded);
   const options = baseOptions.map((option) => {
     const value = overrides[option.id] ?? configured[option.id];
     return value && option.choices.some((choice) => choice.value === value) ? { ...option, currentValue: value } : option;
@@ -680,6 +709,8 @@ function ThreadComposer({ root, activeThread, group, onGroup, choice, setChoice 
       pickerAgents={eligible}
       pickerDisabled={!canSwitch}
       pickerLoading={loading||catalogFor!==agentId}
+      pickerRefreshing={refreshing}
+      onRefreshOptions={refreshOptions}
       onAgentChange={id=>{savedPending.current[agentId]=overrides;setChoice(id);}}
       cwd={summary.cwd}
       options={options}
@@ -744,6 +775,20 @@ function ThreadComposer({ root, activeThread, group, onGroup, choice, setChoice 
       autoFocus
     />
   </>;
+}
+
+function mergeRefreshedModels(current: ConfigOption[], fresh: ConfigOption[]): ConfigOption[] {
+  const freshModel = fresh.find((option) => option.category === "model" && option.choices.length > 0);
+  if (!freshModel) return current;
+  return current.map((option) => {
+    if (option.id !== freshModel.id || option.category !== "model") return option;
+    const choices = [...freshModel.choices];
+    if (option.currentValue && !choices.some((choice) => choice.value === option.currentValue)) {
+      const existing = option.choices.find((choice) => choice.value === option.currentValue);
+      if (existing) choices.push(existing);
+    }
+    return { ...option, choices };
+  });
 }
 
 /** The question behind `/btw`, or null for any other message. */

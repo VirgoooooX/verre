@@ -53,6 +53,7 @@ SOFTWARE.
 
 The icons in `src/assets/model-icons/` are adapted from [Lobe Icons](https://github.com/lobehub/lobe-icons/tree/5034719d101444e1e5931831bdc1a858c9111f8a/packages/static-svg/icons).
 The Gemini asset in `src/assets/gemini.png` is from [Google Gemini](https://gemini.google.com/faq?hl=en-GB).
+The Pi mark in `src/components/AgentIcon.tsx` is adapted from [Pi](https://pi.dev/).
 The marks belong to their owners and identify the corresponding model families.
 
 ```

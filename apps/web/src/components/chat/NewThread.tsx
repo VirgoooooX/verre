@@ -45,6 +45,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
   const [defaults, setDefaults] = useState<Record<string, string>>({});
   const [needsSession, setNeedsSession] = useState(false);
   const [loadingOptions, setLoadingOptions] = useState(false);
+  const [refreshingOptions, setRefreshingOptions] = useState(false);
   const [optionsReadyFor, setOptionsReadyFor] = useState<string | null>(null);
   const [configured, setConfigured] = useState<Record<string, string>>({});
   const [browsing, setBrowsing] = useState(false);
@@ -101,7 +102,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
     if (worktreeCwd) void actions.refreshWorktrees(worktreeCwd);
   }, [worktreeCwd]);
 
-  const loadOptions = async (prepare = false, choices: Record<string, string> = {}) => {
+  const loadOptions = async (prepare = false, choices: Record<string, string> = {}, refresh = false) => {
     if (!agent || agent.auth.state === "required" || missingFolder) {
       setBaseOptions([]);
       setDefaults({});
@@ -109,13 +110,15 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
       setConfigured({});
       setNeedsSession(false);
       setLoadingOptions(false);
+      setRefreshingOptions(false);
       return;
     }
     const seq = ++reqSeqRef.current;
     const context = { agentId: agent.id, ...(effectiveCwd ? { cwd: effectiveCwd } : {}) };
-    setLoadingOptions(true);
+    if (refresh) setRefreshingOptions(true);
+    else setLoadingOptions(true);
     try {
-      const selected = Object.keys(choices).length ? choices : undefined;
+      const selected = !refresh && Object.keys(choices).length ? choices : undefined;
       let result = await client().request("agents.options", { ...context, prepare, selected });
       if (reqSeqRef.current !== seq) return;
       const defaults = Object.fromEntries(result.options.map((option) => [option.id, option.currentValue]));
@@ -123,28 +126,32 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
       if (selected && model && selected[model.id] && selected[model.id] !== model.currentValue) {
         throw new Error(t("composer.modelUnavailable"));
       }
-      const configuredModel = model ? result.defaults?.[model.id] : undefined;
-      if (!selected && model && configuredModel !== model.currentValue && model.choices.some((choice) => choice.value === configuredModel)) {
+      const targetModel = model ? (refresh ? choices[model.id] : undefined) ?? result.defaults?.[model.id] : undefined;
+      if (!selected && model && targetModel && targetModel !== model.currentValue && model.choices.some((choice) => choice.value === targetModel)) {
         result = await client().request("agents.options", {
-          ...context, prepare, selected: { [model.id]: configuredModel! },
+          ...context, prepare, selected: { [model.id]: targetModel },
         });
         if (reqSeqRef.current !== seq) return;
       }
+      const nextOverrides = refresh
+        ? Object.fromEntries(Object.entries(choices).filter(([id, v]) => result.options.some((o) => o.id === id && o.choices.some((c) => c.value === v))))
+        : choices;
       setBaseOptions(result.options);
       setDefaults({ ...defaults, ...result.defaults });
       setCommands(result.commands);
       setConfigured(result.defaults ?? {});
       setNeedsSession(!!result.needsSession);
-      setOverrides(choices);
+      setOverrides(nextOverrides);
     } catch (error) {
       if (reqSeqRef.current === seq) {
-        setNeedsSession(true);
+        if (!refresh) setNeedsSession(true);
         if (prepare) toast.error(errorMessage(error));
       }
     } finally {
       if (reqSeqRef.current === seq) {
         setOptionsReadyFor(optionContext);
-        setLoadingOptions(false);
+        if (refresh) setRefreshingOptions(false);
+        else setLoadingOptions(false);
       }
     }
   };
@@ -156,6 +163,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
     setConfigured({});
     setOverrides({});
     setOptionsReadyFor(null);
+    setRefreshingOptions(false);
     void loadOptions();
     return () => { reqSeqRef.current++; };
   }, [optionContext, agent?.auth.state, missingFolder, settings?.agentDefaults, settings?.projectPermissions]);
@@ -268,6 +276,8 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
           pickerAgents={pickerAgents.length ? pickerAgents : agents}
           onAgentChange={setAgentId}
           pickerLoading={agentsLoading || loadingOptions || optionsReadyFor !== optionContext}
+          pickerRefreshing={refreshingOptions}
+          onRefreshOptions={() => { if (!loadingOptions && !refreshingOptions) void loadOptions(true, overrides, true); }}
           cwd={effectiveCwd}
           options={options}
           defaultOptions={defaults}
