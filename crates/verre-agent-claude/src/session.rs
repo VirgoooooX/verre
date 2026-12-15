@@ -469,6 +469,12 @@ impl ClaudeSession {
                         state.commands = slash_commands(&row["commands"]);
                         events.push(SessionEvent::Commands(state.commands.clone()));
                     }
+                    Some("session_title_changed") => {
+                        if let Some(title) = string(row, "title").filter(|title| !title.is_empty())
+                        {
+                            events.push(SessionEvent::Title(title.into()));
+                        }
+                    }
                     _ => state
                         .timeline
                         .notice(row, string(row, "parent_tool_use_id"), &mut events),
@@ -904,7 +910,10 @@ impl State {
                 "auto",
                 "bypassPermissions",
             ];
-            let choices = modes.into_iter().map(choice).collect();
+            let mut choices: Vec<_> = modes.into_iter().map(choice).collect();
+            if !modes.contains(&mode.as_str()) {
+                choices.push(choice(mode));
+            }
             options.push(option(
                 "mode",
                 "Permission mode",
@@ -1314,6 +1323,7 @@ fn slash_commands(value: &Value) -> Vec<SlashCommand> {
         .flatten()
         .filter_map(|command| {
             Some(SlashCommand {
+                native: None,
                 name: string(command, "name")
                     .or_else(|| command.as_str())?
                     .trim_start_matches('/')

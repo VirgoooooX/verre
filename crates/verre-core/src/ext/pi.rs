@@ -875,6 +875,7 @@ impl Rpc {
             .flatten()
             .filter_map(|command| {
                 Some(SlashCommand {
+                    native: None,
                     name: str_at(command, "name")?.into(),
                     description: str_at(command, "description").map(str::to_owned),
                     input_hint: None,

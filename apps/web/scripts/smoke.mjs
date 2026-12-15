@@ -166,9 +166,10 @@ try {
   });
   send = (method, params = {}, target = sessionId) => new Promise((resolve, reject) => {
     const id = ++nextId;
+    const timeoutError = new Error(`DevTools timed out on ${method}${params.type ? ` (${params.type})` : ""}`);
     const timeout = setTimeout(() => {
       pending.delete(id);
-      reject(new Error(`DevTools timed out on ${method}`));
+      reject(timeoutError);
     }, 8_000);
     pending.set(id, (frame) => {
       clearTimeout(timeout);
@@ -349,19 +350,41 @@ try {
   await click(backgroundOnly);
   await waitFor(() => evaluate(`document.querySelector(${JSON.stringify(backgroundOnly)})?.getAttribute("aria-checked") === "false"`),
     "notifications enabled for the current thread");
-  await send("Page.navigate", { url: new URL("/t/fake%3Ahistory?lang=en", endpoint).href });
-  await textOnScreen("History line 450");
-  const timeline = await evaluate(`(() => {
-    const box = document.querySelector("[data-item-id]").closest(".overflow-y-auto").getBoundingClientRect();
-    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-  })()`);
-  const historyStart = `[...document.querySelectorAll("[data-item-id]")].some((node) => node.innerText.trim() === "History item 1")`;
-  for (let wheel = 0; wheel < 120 && !(await evaluate(historyStart)); wheel++) {
-    await send("Input.dispatchMouseEvent", { type: "mouseWheel", ...timeline, deltaX: 0, deltaY: -900 });
-    await delay(40);
-  }
-  await waitFor(() => evaluate(historyStart), "scrolling up reaches the first item without the load button");
-  assert.equal(await evaluate(`[...document.querySelectorAll("button")].some((node) => node.innerText.includes("Load older messages"))`), false);
+  const projectDraft = new URL("/new?agent=fake&lang=en", endpoint);
+  projectDraft.searchParams.set("project", profile);
+  const expectDraft = (value) => waitFor(() => evaluate(`document.querySelector("textarea[data-composer]")?.value === ${JSON.stringify(value)}`), `draft: ${value}`);
+  const clearDraft = async () => {
+    await evaluate(`document.querySelector("textarea[data-composer]").select()`);
+    await press("Backspace", 8);
+    await expectDraft("");
+  };
+  const selectQuickChat = async () => {
+    await click('button[aria-label="Project"]');
+    await click('[role="option"]', "Quick chat");
+    await waitFor(() => evaluate(`document.querySelector('textarea[data-composer="new"]') !== null`), "quick chat selected");
+  };
+  await send("Page.navigate", { url: projectDraft.href });
+  await click("textarea");
+  await send("Input.insertText", { text: "Unsent project notes" });
+  await click('button[aria-label="New thread"]');
+  await expectDraft("");
+  await click("textarea");
+  await send("Input.insertText", { text: "Separate quick chat" });
+  await send("Page.navigate", { url: projectDraft.href });
+  await expectDraft("Unsent project notes");
+  await selectQuickChat();
+  await expectDraft("Separate quick chat");
+  await clearDraft();
+  await send("Page.navigate", { url: projectDraft.href });
+  await expectDraft("Unsent project notes");
+  await selectQuickChat();
+  await expectDraft("Unsent project notes");
+  const beforeDraftReload = await evaluate("performance.timeOrigin");
+  await send("Page.reload");
+  await waitFor(() => evaluate(`performance.timeOrigin !== ${beforeDraftReload}`), "new document for draft restoration");
+  await expectDraft("Unsent project notes");
+  await clearDraft();
+  assert.equal(await evaluate('localStorage.getItem("verre:drafts")'), null, "moving a draft leaves no duplicate");
   await send("Page.navigate", { url: new URL("/new?agent=fake&lang=en", endpoint).href });
   await click(harnessPicker);
   await loadModels();
@@ -397,9 +420,25 @@ try {
   await visiblePoint('button[data-composer-usage][aria-label*="5h"][aria-label*="7d"]');
   await waitFor(() => evaluate(`document.querySelector('img[alt="Image"]')?.naturalWidth === 1`), "sent attachment");
   await textOnScreen("Fake stream");
+  await click("textarea[data-composer]");
+  await send("Input.dispatchKeyEvent", { type: "keyDown", key: "1", code: "Digit1", text: "1", windowsVirtualKeyCode: 49 });
+  await send("Input.dispatchKeyEvent", { type: "keyUp", key: "1", code: "Digit1", windowsVirtualKeyCode: 49 });
+  assert.equal(await evaluate(`document.querySelector("textarea[data-composer]").value`), "1", "a digit in an empty composer stays in the draft");
+  await press("Backspace", 8);
+  await evaluate(`document.querySelector("textarea[data-composer]").blur()`);
+  await press("1", 49);
+  await visiblePoint("[data-docked-request] button", "Always allow");
+  assert.equal(await evaluate(`document.querySelector("[data-docked-request] kbd")?.offsetParent`), null, "approval shortcut badges stay hidden until focused");
+  await evaluate(`document.querySelector("[data-docked-request] button").focus()`);
+  assert(await evaluate(`document.querySelector("[data-docked-request] kbd")?.offsetParent !== null`), "approval shortcut badges show when focused");
+  for (const flag of ["repeat", "isComposing", "ctrlKey", "altKey", "metaKey"]) {
+    assert(await evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "1", bubbles: true, cancelable: true, ${flag}: true }))`));
+  }
+  assert(await evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "!", shiftKey: true, bubbles: true, cancelable: true }))`));
   await sendPrompt("Follow-up while approval is pending");
   await textOnScreen("Queued");
-  await click("button", "Allow once");
+  await evaluate(`document.querySelector("[data-docked-request] button").focus()`);
+  await press("2", 50);
   await waitFor(() => evaluate("window.completionNotifications === 1"), "one completion notification after the response");
   await textOnScreen("Follow-up while approval is pending");
   await waitFor(() => evaluate(`!document.body.innerText.includes("Queued")`), "the queued message to be delivered");
@@ -433,6 +472,30 @@ try {
   await click(closeHarnessPicker);
   await send("Page.navigate", { url: new URL("/t/fake%3Alive?lang=en", endpoint).href });
   await textOnScreen("Fake reviewable failure");
+  await click("button", "Search");
+  const paletteInput = '[role="dialog"] input';
+  const searchFor = async (text) => {
+    await evaluate(`document.querySelector(${JSON.stringify(paletteInput)}).select()`);
+    await send("Input.insertText", { text });
+  };
+  await visiblePoint(paletteInput);
+  await searchFor("Browser regression prompt");
+  await waitFor(() => evaluate(`Boolean(document.querySelector('[role="dialog"] mark'))`), "matching thread in search");
+  await searchFor("release");
+  await press("Enter", 13);
+  await textOnScreen("No matching threads");
+  assert(await evaluate(`Boolean(document.querySelector('header [aria-label="Live"]'))`), "fast Enter cannot release the live agent");
+  await searchFor("paper");
+  await textOnScreen("No matching threads");
+  assert.equal(await evaluate(`document.querySelector('[role="dialog"]').innerText.includes("Themes")`), false);
+  await searchFor("＞theme");
+  await textOnScreen("Themes");
+  await searchFor(">release");
+  await visiblePoint('[role="dialog"] button', "Release agent process");
+  await evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }))`);
+  await visiblePoint(paletteInput);
+  await press("Escape", 27);
+  await waitFor(() => evaluate(`!document.querySelector('[role="dialog"]')`), "closed action search");
   await click('button[aria-label="More actions"]');
   await click('[role="menuitem"]', "Release agent process");
   await textOnScreen("Background work is still running");
@@ -443,6 +506,7 @@ try {
   await click('[role="dialog"] button', "Release and end them");
   await textOnScreen("Agent process released.");
   await click("button", "Missing & temporary folders");
+  const projectPath = await waitFor(() => evaluate(`document.querySelector('[class~="group/project-folder"] button[title]')?.title`), "fixture workspace");
   await click('[class~="group/project-folder"] button[aria-label="More actions"]');
   await click('[role="menuitem"]', "Archive inactive chats");
   await textOnScreen("Archive inactive chats in workspace?");
@@ -521,9 +585,72 @@ try {
   await waitFor(() => evaluate(`!document.querySelector('input[aria-label="Find in thread"]')`), "closed thread find");
   await click('button[aria-label="Settings"]');
   await waitFor(() => evaluate(`location.pathname.startsWith("/settings")`), "settings view");
+  await send("Page.navigate", { url: new URL("/t/fake%3Ahistory?lang=en", endpoint).href });
+  await textOnScreen("History line 450");
+  await textOnScreen("Score by level");
+  await textOnScreen("Relative count");
+  await textOnScreen("62%");
+  await textOnScreen("Only files in this conversation");
+  await textOnScreen("Could not load this file.");
+  await textOnScreen("This visualization can’t be previewed offline");
+  assert.equal(await evaluate(`document.body.innerText.split("Could not load this file.").length - 1`), 1, "malformed chart JSON must not show load failure");
+  assert.equal(await evaluate(`document.body.innerText.split("This visualization can’t be previewed offline").length - 1`), 2, "both non-chart HTML and malformed JSON fall back cleanly");
+  assert.equal(await evaluate(`document.querySelectorAll('figure[data-chart="line"] circle').length`), 3, "missing measurements stay missing");
+  assert.equal(await evaluate(`document.querySelectorAll('figure[data-chart="bar"] rect').length`), 3);
+  assert.equal(await evaluate(`document.querySelectorAll("[data-chart]").length`), 3, "inline code must stay literal");
+  assert.equal(await evaluate(`document.querySelector('sup[title="turn1view0, turn2search1"]')?.textContent`), "[1, 2]");
+  assert.equal(await evaluate(`!!window.untrusted || performance.getEntriesByType("resource").some(entry => entry.name.endsWith("/must-not-load"))`), false);
+  await evaluate(`document.querySelector('[data-chart="line"] svg').focus()`);
+  await press("Home", 36);
+  await textOnScreen("40%");
+  await click("button", "View full image");
+  await waitFor(() => evaluate(`document.querySelectorAll('[role="dialog"] [data-chart]').length === 2`), "expanded chart comparison");
+  await press("Escape", 27);
+  await waitFor(() => evaluate(`!document.querySelector('[role="dialog"]')`), "closed chart comparison");
+  const timeline = await evaluate(`(() => {
+    const box = document.querySelector("[data-item-id]").closest(".overflow-y-auto").getBoundingClientRect();
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  })()`);
+  const historyStart = `[...document.querySelectorAll("[data-item-id]")].some((node) => node.innerText.trim() === "History item 1")`;
+  for (let wheel = 0; wheel < 120 && !(await evaluate(historyStart)); wheel++) {
+    await send("Input.dispatchMouseEvent", { type: "mouseWheel", ...timeline, deltaX: 0, deltaY: -900 });
+    await delay(40);
+  }
+  await waitFor(() => evaluate(historyStart), "scrolling up reaches the first item without the load button");
+  assert.equal(await evaluate(`[...document.querySelectorAll("button")].some((node) => node.innerText.includes("Load older messages"))`), false);
+  const renderedRows = () => evaluate(`document.querySelectorAll("main [data-row-id]").length`);
+  assert(await renderedRows() <= 100, "the earliest page must not render the entire conversation");
+  assert.equal(await evaluate(`document.body.innerText.includes("History line 450")`), false);
+  const historyEnd = `document.body.innerText.includes("History line 450")`;
+  for (let wheel = 0; wheel < 120 && !(await evaluate(historyEnd)); wheel++) {
+    await send("Input.dispatchMouseEvent", { type: "mouseWheel", ...timeline, deltaX: 0, deltaY: 900 });
+    await delay(40);
+    assert(await renderedRows() <= 100, "scrolling forward keeps the rendered window bounded");
+  }
+  await textOnScreen("History line 450");
+  // Advance to the final 100-row window while staying above BOTTOM_SLACK, then test entering
+  // follow inside BOTTOM_SLACK (3-47px above end) and settling to exact bottom.
+  for (let step = 0; step < 5 && !(await evaluate(`document.body.innerText.includes("Relative count")`)); step++) {
+    await evaluate(`(() => { const el = document.querySelector("[data-item-id]").closest(".overflow-y-auto"); el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight - 160); })()`);
+    await delay(100);
+  }
+  await textOnScreen("Relative count");
+  assert.equal(await renderedRows(), 100, "tail window stays at 100 rows before exact-bottom follow");
+  await evaluate(`(() => { const el = document.querySelector("[data-item-id]").closest(".overflow-y-auto"); el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight - 24); })()`);
+  await delay(50);
+  await send("Input.dispatchMouseEvent", { type: "mouseWheel", ...timeline, deltaX: 0, deltaY: 8 });
+  await waitFor(() => evaluate(`![...document.querySelectorAll("button")].some((b) => b.innerText.includes("Jump to latest"))`), "re-entered follow inside bottom slack");
+  await send("Input.dispatchMouseEvent", { type: "mouseWheel", ...timeline, deltaX: 0, deltaY: 120 });
+  await waitFor(async () => await renderedRows() === 60, "settling at exact bottom trims the window cleanly");
+  await send("Input.dispatchMouseEvent", { type: "mouseWheel", ...timeline, deltaX: 0, deltaY: -400 });
+  await click("button", "Jump to latest");
+  await waitFor(async () => await renderedRows() === 60, "jumping to the latest page trims the window");
+  await textOnScreen("Score by level");
   await send("Page.navigate", { url: new URL("/t/fake%3Alive?lang=en", endpoint).href });
   await textOnScreen("Resume after releasing");
+  const beforeHistoryReload = await evaluate("performance.timeOrigin");
   await send("Page.reload");
+  await waitFor(() => evaluate(`performance.timeOrigin !== ${beforeHistoryReload}`), "reloaded live history");
   await textOnScreen("Fake stream");
   await textOnScreen("Follow-up while approval is pending");
   assert.equal(await evaluate(`document.body.innerText.split("Browser regression prompt").length - 1`), 1);
@@ -548,7 +675,12 @@ try {
     "overflowing running thread pinned to bottom after switching back",
   );
   await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-  await click('button[aria-label="More actions"]');
+  await waitFor(() => evaluate("innerHeight === 900 && document.documentElement.clientHeight === 900"), "restored desktop viewport");
+  await click('main header button[aria-label="More actions"]');
+  await waitFor(() => evaluate(`(() => {
+    const menu = document.querySelector('[role="menu"][data-open]:not([data-starting-style])');
+    return menu?.contains(document.activeElement) && !menu.getAnimations().length;
+  })()`), "opened More actions menu");
   await click('[role="menuitem"]', "Archive");
   await waitFor(() => evaluate(`!document.querySelector('[role="menu"]')`), "closed More actions menu");
   await textOnScreen("Archived");
@@ -664,11 +796,27 @@ try {
     await send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
       const prototype = WebSocket.prototype;
       const pending = new WeakMap();
+      const openRequests = new Map();
+      const threadState = window.threadState = {};
+      let activeListener = null;
       const transmit = prototype.send;
       prototype.send = function (message) {
         window.verreSocket = this;
+        const request = JSON.parse(message);
+        if (request.method === "threads.open" && request.params?.threadId) {
+          openRequests.set(request.id, request.params.threadId);
+        }
+        if (window.mockChildrenFor && request.method === "threads.list" && request.params?.parentId === window.mockChildrenFor) {
+          window.childListRequests = (window.childListRequests ?? 0) + 1;
+          const reply = JSON.stringify({ id: request.id, result: { threads: window.mockChildren, nextCursor: null } });
+          queueMicrotask(() => activeListener?.call(this, new MessageEvent("message", { data: reply })));
+          return;
+        }
+        if (window.holdStart) {
+          if (request.method === "threads.start") window.heldRequest = request.id;
+          if (request.method === "threads.close") window.closedThread = request.params.threadId;
+        }
         if (window.dropResponseFor || window.dropRequestFor) {
-          const request = JSON.parse(message);
           if (request.method === window.dropRequestFor) {
             window.dropRequestFor = null;
             window.droppedRequest = true;
@@ -686,9 +834,31 @@ try {
       Object.defineProperty(prototype, "onmessage", {
         ...onmessage,
         set(listener) {
+          activeListener = listener;
           onmessage.set.call(this, (event) => {
-            if (pending.has(this) && JSON.parse(event.data).id === pending.get(this)) {
-              window.droppedResponse = JSON.parse(event.data);
+            const parsed = JSON.parse(event.data);
+            if (openRequests.has(parsed.id) && parsed.result) {
+              const threadId = openRequests.get(parsed.id);
+              openRequests.delete(parsed.id);
+              threadState[threadId] = {
+                seq: parsed.result.seq,
+                maxOrdinal: Math.max(0, ...(parsed.result.items ?? []).map((item) => item.ordinal ?? 0)),
+              };
+            }
+            if (parsed.event === "thread.event" && parsed.data?.threadId) {
+              const current = threadState[parsed.data.threadId] ?? { seq: 0, maxOrdinal: 0 };
+              current.seq = Math.max(current.seq, parsed.data.seq ?? 0);
+              const ordinal = parsed.data.event?.item?.ordinal;
+              if (typeof ordinal === "number") current.maxOrdinal = Math.max(current.maxOrdinal, ordinal);
+              threadState[parsed.data.threadId] = current;
+            }
+            if (window.heldRequest && parsed.id === window.heldRequest) {
+              window.heldRequest = null;
+              window.deliverStart = () => listener.call(this, event);
+              return;
+            }
+            if (pending.has(this) && parsed.id === pending.get(this)) {
+              window.droppedResponse = parsed;
               this.close();
               return;
             }
@@ -696,6 +866,9 @@ try {
           });
         },
       });
+      window.deliverSocketEvent = (payload) => {
+        activeListener?.call(window.verreSocket, new MessageEvent("message", { data: JSON.stringify(payload) }));
+      };
       window.responseFaultInstalled = true;
     })()` });
     await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
@@ -837,14 +1010,16 @@ try {
     await textOnScreen(retryPrompt);
     assert.equal(await evaluate(`document.body.innerText.split(${JSON.stringify(retryPrompt)}).length - 1`), 1);
 
-    const openNewRemoteThread = async () => {
-      await send("Page.navigate", { url: `${origin}/new?agent=fake&lang=en` });
+    const openNewRemoteThread = async (project) => {
+      const url = new URL("/new?agent=fake&lang=en", origin);
+      if (project) url.searchParams.set("project", project);
+      await send("Page.navigate", { url: url.href });
       await waitFor(() => evaluate('location.pathname === "/new" && document.querySelector("main h1") !== null'),
         "new remote conversation loaded");
       await visiblePoint(harnessPicker);
     };
     const firstPrompt = "One native session after a lost start response";
-    await openNewRemoteThread();
+    await openNewRemoteThread(projectPath);
     await evaluate('window.dropResponseFor = "threads.start"');
     await sendPrompt(firstPrompt);
     const original = await waitFor(() => evaluate("window.droppedResponse?.result?.thread.id"), "lost start response");
@@ -854,6 +1029,10 @@ try {
     await send("Page.reload");
     await waitFor(() => evaluate(`document.querySelector("textarea")?.value === ${JSON.stringify(firstPrompt)}`),
       "pending new-thread draft restored after reload");
+    await selectQuickChat();
+    await expectDraft("");
+    await openNewRemoteThread(projectPath);
+    await expectDraft(firstPrompt);
     await click('button[aria-label="Send"]');
     const entered = await waitFor(() => evaluate('location.pathname.startsWith("/t/") && decodeURIComponent(location.pathname.slice(3))'),
       "opened thread after retrying its first message");
@@ -900,6 +1079,90 @@ try {
     assert.equal(await evaluate(`document.body.innerText.split(${JSON.stringify(verbatimResend)}).length - 1`), 1);
     await click('button[aria-label="Stop"]');
     await waitFor(() => evaluate(`!document.querySelector('button[aria-label="Stop"]')`), "verbatim resend stopped");
+
+    await evaluate(`(() => {
+      const threadId = decodeURIComponent(location.pathname.slice(3));
+      const state = window.threadState[threadId] ?? { seq: 0, maxOrdinal: 0 };
+      window.childListRequests = 0;
+      window.mockChildrenFor = threadId;
+      window.mockChildren = [{
+        id: "fake:spawned-live", agentId: "fake", nativeId: "spawned-live",
+        title: "Live subagent title", preview: null, cwd: null,
+        createdAt: 1, updatedAt: 2, status: "running", unseenFailureId: null,
+        live: true, source: "exec", origin: null, resumable: true,
+        parent: { threadId, callId: "spawn-live", confidence: "exact" },
+        childCount: 0, model: null, archived: false, pinned: false, internal: true,
+      }];
+      const seq = state.seq + 1;
+      const ordinal = state.maxOrdinal + 1;
+      state.seq = seq;
+      state.maxOrdinal = ordinal;
+      window.threadState[threadId] = state;
+      window.deliverSocketEvent({
+        event: "thread.event",
+        data: {
+          threadId,
+          seq,
+          event: {
+            type: "item_added",
+            item: {
+              id: "spawn-live-item", ordinal, ts: null, turnId: null,
+              type: "tool_call", callId: "spawn-live", kind: "agent",
+              name: "spawnAgent", title: "spawnAgent", status: "in_progress",
+              input: null, output: null, content: [], locations: [],
+              childThreadIds: ["fake:spawned-live"],
+            },
+          },
+        },
+      });
+    })()`);
+    await waitFor(
+      () => evaluate(`document.querySelector('[data-child-capsule="fake:spawned-live"]')?.innerText.includes("Live subagent title")`),
+      "subagent capsule refreshed immediately from item_added childThreadIds",
+    );
+    assert.equal(await evaluate("window.childListRequests"), 1, "fetched children once for newly linked child");
+    await evaluate(`(() => {
+      const threadId = window.mockChildrenFor;
+      const state = window.threadState[threadId];
+      for (let step = 0; step < 2; step++) {
+        state.seq += 1;
+        window.deliverSocketEvent({
+          event: "thread.event",
+          data: {
+            threadId,
+            seq: state.seq,
+            event: {
+              type: "item_updated",
+              item: {
+                id: "spawn-live-item", ordinal: state.maxOrdinal, ts: null, turnId: null,
+                type: "tool_call", callId: "spawn-live", kind: "agent",
+                name: "spawnAgent", title: "spawnAgent", status: step === 0 ? "in_progress" : "completed",
+                input: null, output: null, content: [], locations: [],
+                childThreadIds: ["fake:spawned-live", "fake:missing-child"],
+              },
+            },
+          },
+        });
+      }
+    })()`);
+    await waitFor(() => evaluate("window.childListRequests === 2"), "fetched children once for unresolved child");
+    await delay(100);
+    assert.equal(await evaluate("window.childListRequests"), 2, "unresolved child ID must not loop fetches");
+    await evaluate("window.mockChildrenFor = null; window.mockChildren = null");
+
+    await openNewRemoteThread(projectPath);
+    await evaluate("window.holdStart = true");
+    await sendPrompt("Leave while the new conversation starts");
+    await waitFor(() => evaluate(`!!window.deliverStart`), "start reply in transit");
+    await selectQuickChat();
+    await click("textarea");
+    await send("Input.insertText", { text: "Keep working here" });
+    await evaluate("window.deliverStart()");
+    await waitFor(() => evaluate(`window.closedThread === "fake:live-4"`), "unused subscription closed after a late start");
+    await expectDraft("Keep working here");
+    assert.equal(await evaluate("location.pathname"), "/new", "a delayed response must not steal navigation");
+    await openNewRemoteThread(projectPath);
+    await expectDraft("");
 
     await send("Target.closeTarget", { targetId: remoteTarget }, null);
     const remoteThreadUrl = `${origin}/t/fake%3Alive?lang=en`;

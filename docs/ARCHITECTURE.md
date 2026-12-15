@@ -1,5 +1,9 @@
 # Verre architecture
 
+## Index reads
+
+The core owns its data directory exclusively. The on-disk SQLite index uses a WAL writer and a separate read-only connection for lists, searches and thread lookups. Both see committed live summaries through the attached table, cleared at index startup. In-memory indexes share one connection.
+
 ## Shape
 
 ```
@@ -27,11 +31,11 @@ Verre writes under `~/.verre` (`VERRE_HOME` overrides), and in the quick chat wo
 - `core.lock`: an operating system lock held for the lifetime of the core. Each data directory has one owner. To run a desktop or CLI build alongside another core, give each a different `VERRE_HOME`.
 - `config.json`: `Settings` from `verre-proto`, including per-agent conversation defaults and project permission overrides.
 - `state.json`: local bootstrap token, session token hashes, paired devices and their push subscriptions, the push signing key, per-device preferences, thread and project overlays, cached agent options, official rate-limit snapshots, and the folders chosen in Settings → Storage (`locations`).
-- `index.db`: thread index and full-text search. Disposable; rebuilt from the agents' stores.
-- `raw/<sha256(thread-id)>.jsonl`: wire log of each session attached in Verre (4 MiB per-session ring cap preserving the launch/handshake prefix; `spawn` env values and Codex `config/read` replies redacted).
+- `index.db`: thread index and full-text search. Disposable; rebuilt from the agents' stores. Hourly upkeep rebuilds the file when at least 64 MiB and a quarter of it are free pages. When it cannot open, the core runs on an in-memory index and reports why in `AppInfo.indexError`.
+- `raw/<sha256(thread-id)>.jsonl`: wire log of each session attached in Verre (4 MiB per-session ring cap preserving the launch/handshake prefix; `spawn` env values and Codex `config/read` replies redacted). Hourly upkeep keeps the files changed in the last 7 days within 32 MiB, newest first; `storage.clearDiagnostics` removes them all. A session's log, title, archive and pin overlays go when an authoritative listing of its agent no longer has it.
 - `logs/core.log`: Verre's own diagnostic log. Lines are appended; at 256 KiB the file becomes `core.log.1`, replacing the previous one.
 - `scratch/<date>-<title>-<id>/`: the working folder of each quick chat started without a project, unless the user chose another folder for new quick chats. A quick chat keeps running in the folder it started in, because each agent resumes a session by its working folder, so earlier quick chat folders stay where they are and are still listed in `AppInfo.quickChatDirs`.
-- `webview/` and `webview-instances/<tag>/`: the desktop window's WebView profile on Windows and Linux.
+- `webview/` and `webview-instances/<tag>/`: the desktop window's WebView profile on Windows and Linux. The HTTP cache is capped at 16 MiB on Windows. At startup the main build removes `webview-instances/<tag>/` profiles of side-by-side builds that nobody opened for two weeks.
 
 A chosen folder must be empty or new and outside every folder Verre already uses, so Verre's files are never mixed with others.
 
@@ -108,7 +112,7 @@ The history readers produce `ThreadSummary` rows for the index and items on dema
 
 | Agent | Listing | Items | Continue |
 |---|---|---|---|
-| Codex | Native state DB, archived and active rollouts, stored history projections, and cached Desktop catalogs. `thread/list` on installations without a readable state DB. | Paged native turns and items, with a read-only projection or rollout fallback, including compressed segments. Catalog-only sessions have titles and no local body. | `thread/resume` for local sessions |
+| Codex | Native state DB, archived and active rollouts, stored history projections, and cached Desktop catalogs. `thread/list` on installations without a readable state DB. | Paged native turns and items, with a read-only projection or rollout fallback, including split and compressed segments. Catalog-only sessions have titles and no local body. | `thread/resume` for local sessions |
 | Claude Code | scan `~/.claude/projects/**/*.jsonl` | parse the JSONL | `--resume <id>` |
 | Antigravity (CLI store) | `~/.gemini/antigravity-cli` read like the desktop store, merged with ACP `session/list` when Verre asks the agent. The CLI's own logs tell print, ACP and interactive runs apart; each log is read again only after it changes. | `conversations/<id>.db`, then ACP `session/load` | same session |
 | Antigravity (desktop app store) | `~/.gemini/antigravity/conversation_summaries.db` | `conversations/<id>.db` (`steps` protobuf, decoded best-effort; text from the FTS tables) | read-only unless ACP can load it |
@@ -134,9 +138,32 @@ Asking an agent for its sessions can launch it, and agents write their own logs 
 
 Historical `TurnEnd` items carry completion metadata supported by the source. A generic ACP replay can infer a boundary when a settled answer is followed by the next user input. Native completion events can also close the final turn. Timestamps, elapsed time and token usage are optional.
 
+### Session management
+
+Renaming, archiving and deleting go through each agent's own interface, as if the user did it in that agent (`AgentCapabilities.sessionManagement`). What an agent keeps no record of stays in Verre's overlay, and the client says so in the rename dialog and the menu.
+
+| Agent | Rename | Archive | Delete | Resume in a terminal |
+|---|---|---|---|---|
+| Codex | `thread/name/set` | `thread/archive`, `thread/unarchive` | `thread/delete` | `codex resume <id>` |
+| Claude Code | its own `/rename`, run as a local command in `claude -p --resume <id>`; Claude saves the name without a model request | Verre only | none | `claude --resume <id>` |
+| Antigravity | Verre only | Verre only | `agy conversations clean --yes <id>` | `agy --conversation <id>` |
+| Kiro, Devin and other ACP agents | Verre only | Verre only | ACP `session/delete` when advertised | Kiro: `kiro-cli chat --resume-id <id>` |
+
+- Native rename and archive changes update the disposable index immediately and clear any local override. Only agents without native support keep a persistent override. A failed batch item is excluded from undo.
+- Before permanent deletion the client previews the linked internal sessions and confirms their IDs. Each completed deletion clears associated drafts on connected clients.
+- ACP option preparation requires an advertised delete method or a preset cleanup command. Otherwise cached choices and session-independent options remain available before the first message.
+- Codex refuses to resume an archived session, so continuing an archived Codex conversation restores it first, as an archived thread in Verre comes back when it continues.
+- A running `agy acp` keeps the files of the conversations it opened locked on Windows. Deleting an Antigravity conversation stops that process first when no other conversation needs it. Sessions Verre opened only to read the new-thread page's options and never used are deleted with the same command once the process has stopped.
+- Verre keeps the agent's own title beside a name given in Verre (`ThreadOverlay.title_base`). A different title later means the session was renamed in the agent's own app, and that name wins.
+- With **Title new conversations automatically** on (off by default), the first confirmed turn of a session started in Verre asks agents with `sessionManagement.autoTitle` for a short title in a side request (Codex `thread/sample`, which answers from the conversation without adding to it), and saves the answer with the agent's own rename, unless the user named the session meanwhile. Verre checks for a native name before sampling and again before saving. Each title is one model request on the user's account.
+
+### Native response references
+
+The web client recognizes standalone `visualize` references and inline citations in agent messages. When a completed response approaches the viewport, the client can request an HTML file under the conversation's working directory with `workspaceOnly: true`. The same relative-path and link checks apply locally and remotely. Only declarative `data-viz-chart` JSON from an inert template is rendered. Verre draws supported line and bar charts itself, without executing file scripts or loading external resources. Other formats retain a source-file action. Citation numbers identify the original source IDs within a message when no URL is available. Copies and Markdown exports preserve paths and source IDs. Native history and raw events stay unchanged.
+
 ## Background work
 
-An agent's tools can leave processes running after its turn ends (background shells, delegated agents). Each runtime records its existing child processes before the first user prompt. Live descendants that appear after that snapshot count as possible background work across turns and sessions on that runtime. Idle release waits for them because releasing the agent process ends its tree. `threads.detach` refuses with `background_work` until the client confirms with `force`. Every release is logged with its reason. Verre never prompts the agent when background work finishes; whether the agent resumes on its own is native behaviour.
+An agent's tools can leave processes running after its turn ends (background shells, delegated agents). Each runtime records its existing child processes before the first user prompt. Live descendants that appear after that snapshot count as possible background work across turns and sessions on that runtime. Idle release waits for them because releasing the agent process ends its tree. `threads.detach` refuses with `background_work` until the client confirms with `force`. Conversation rollback has its own `allowBackgroundRelease` confirmation and rechecks the conversation before releasing the session. Every release is logged with its reason. Verre never prompts the agent when background work finishes; whether the agent resumes on its own is native behaviour.
 
 ## Links between agents
 

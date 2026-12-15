@@ -52,13 +52,16 @@ jobs:
       - name: Check web i18n
         run: pnpm --dir apps/web check:i18n
 
+      - name: Test web
+        run: pnpm --dir apps/web test
+
       - name: Test Android pairing storage and restore
         run: node --experimental-transform-types --test apps/web/scripts/androidPairing.test.mjs
 
-      - name: Test Handoff and large-file diffs
+      - name: Test Handoff and fork utilities
         run: |
           pnpm --dir apps/web test:handoff
-          node --test apps/web/scripts/lineDiff.test.mjs apps/web/scripts/liveSpeed.test.mjs
+          node --test apps/web/scripts/lineDiff.test.mjs apps/web/scripts/liveSpeed.test.mjs apps/web/scripts/rateLimitTone.test.mjs
 
       - name: Build web
         run: pnpm --dir apps/web build

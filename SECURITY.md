@@ -6,7 +6,11 @@ Verre is a local process. It starts the coding-agent CLIs installed on your
 machine (Claude Code, Codex, Kiro, Antigravity, Devin, and custom ACP agents) as
 child processes with your own permissions, and it serves the UI on `127.0.0.1`.
 Everything Verre stores goes under `~/.verre` (`VERRE_HOME` overrides it), except quick chats and voice models when the user picks another folder for them in Settings → Storage;
-the agents' own session stores are opened read-only. Verre never silently writes
+the agents' own session stores are opened read-only. Renaming or deleting a
+conversation, which the user starts and confirms, runs the agent's own command
+for it (for example Codex `thread/delete` or `agy conversations clean`), so the
+agent changes its own records; only this computer and devices that manage it
+can delete. Verre never silently writes
 hidden config into project workspaces — only explicit, user-triggered actions
 touch a workspace.
 
@@ -39,14 +43,19 @@ the subscribing browser (RFC 8291) and signed with a key Verre keeps in
   session tokens (plaintext paired tokens are never stored), per-device UI
   preferences and push subscriptions, the push signing key, thread/project
   overlays, cached agent options, and rate-limit snapshots.
+- **`desktop-recovery.json`**: the local desktop window's last thread ID, text drafts, file mentions and pending send IDs. Attachments stay in memory. The file is private to the host and unavailable through paired-device APIs.
 - **`index.db`**: SQLite + FTS5 index of thread summaries, parent/child link
   evidence, and searchable message text. Disposable; deleting it rebuilds from
-  the agents' native stores.
+  the agents' native stores. Free pages are given back hourly once they reach
+  64 MiB and a quarter of the file.
 - **`raw/<sha256(thread_id)>.jsonl`**: wire log (`spawn`, `sent`, `received`,
   `stderr`) for sessions attached in Verre:
   - Kept in a 4 MiB per-session ring buffer in memory; oldest entries are
     dropped first while preserving the initial launch/handshake prefix.
     `threads.raw` defaults to 500 lines (max 5,000).
+  - On disk only the logs changed in the last 7 days are kept, at most 32 MiB
+    in total, newest first. Settings → Storage can clear them all. A session's
+    log goes with the session when its agent no longer lists it.
   - **Redaction**: `spawn` entries replace all environment override values with
     `<redacted>`; Codex multiplexed `config/read` responses are replaced with
     `{"id": ..., "redacted": true}`. Regular prompts, agent replies, and tool
@@ -65,10 +74,10 @@ Paired remote browsers share the UI over HTTPS with strict host-only guards:
   own UI preferences, turn push notifications on or off for itself, revoke
   its own pairing, and remove a manually added project that has no sessions
   (`projects.remove`, which only narrows what remote devices can reach).
-- **Host-only (blocked remotely)**: browsing or reading outside known
-  project roots, `projects.add`, `settings.update`, `agents.update`,
-  `agents.authenticate`, `workspace.openExternal`, `remote.set` /
-  `remote.createPairing`, `app.notify`, `app.setBadge`, and
+- **Optional HTTPS management pairing**: a separate, explicitly generated code grants directory listing, `projects.add`, and a limited `settings.update` (agent enabled flags, idle timeout and notifications). Adding a project expands what **all paired devices** can reach. Only use this with a device you trust to access the host. The API checks the grant against the stored device on each privileged call. Ordinary codes, existing pairings and LAN devices never receive this grant. Revoke the device to remove it.
+- **Host-only (blocked remotely)**: reading files outside known projects, changing launch commands or environment variables,
+  `agents.update`, `agents.authenticate`, `workspace.openExternal`,
+  `remote.set` / `remote.createPairing`, `app.notify`, `app.setBadge`, and
   `app.installUpdate`. `settings.get` masks all agent environment variable
   values as `***`.
 

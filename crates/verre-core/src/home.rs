@@ -4,6 +4,7 @@ use std::{
     io::{self, BufRead, BufReader, BufWriter, Write},
     path::{Path, PathBuf},
     sync::Mutex,
+    time::{Duration, SystemTime},
 };
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -19,11 +20,15 @@ use verre_proto::{
 
 use crate::{internal, now};
 
+const RAW_KEEP: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+const RAW_TOTAL: u64 = 32 * 1024 * 1024;
+
 pub struct Home {
     root: PathBuf,
     user_home: PathBuf,
     settings: Mutex<Settings>,
     state: Mutex<State>,
+    recovery_lock: Mutex<()>,
     log_lock: Mutex<()>,
     _directory_lock: DirectoryLock,
 }
@@ -100,6 +105,10 @@ pub(crate) struct Device {
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub(crate) struct ThreadOverlay {
     pub title: Option<String>,
+    /// The agent's own title when `title` was given. A different one later means the session
+    /// was renamed in the agent's own app, and that name wins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_base: Option<String>,
     pub archived: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived_at: Option<i64>,
@@ -189,9 +198,38 @@ impl Home {
             user_home,
             settings: Mutex::new(settings),
             state: Mutex::new(state),
+            recovery_lock: Mutex::new(()),
             log_lock: Mutex::new(()),
             _directory_lock: directory_lock,
         })
+    }
+
+    pub fn desktop_recovery(
+        &self,
+        update: Option<serde_json::Value>,
+    ) -> Result<Option<serde_json::Value>> {
+        let _guard = self.recovery_lock.lock().unwrap();
+        let path = self.root.join("desktop-recovery.json");
+        if let Some(value) = update {
+            if !value.is_object() || value.to_string().len() > 2_000_000 {
+                return Err(internal("Invalid desktop recovery data"));
+            }
+            write(&path, &value)?;
+            Ok(None)
+        } else {
+            match read::<serde_json::Value>(&path) {
+                Ok(Some(value)) if value.is_object() => Ok(Some(value)),
+                Ok(Some(_)) => {
+                    self.log("Ignoring desktop-recovery.json with non-object root");
+                    Ok(None)
+                }
+                Ok(None) => Ok(None),
+                Err(error) => {
+                    self.log(&format!("Ignoring corrupt desktop-recovery.json: {error}"));
+                    Ok(None)
+                }
+            }
+        }
     }
 
     pub fn root(&self) -> &Path {
@@ -431,6 +469,80 @@ impl Home {
         self.root
             .join("raw")
             .join(format!("{:x}.jsonl", Sha256::digest(thread_id.as_bytes())))
+    }
+
+    /// Keeps the wire logs of the last week within a total size, newest first.
+    pub(crate) fn prune_raw(&self) {
+        let Ok(entries) = fs::read_dir(self.root.join("raw")) else {
+            return;
+        };
+        let mut files: Vec<_> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let metadata = entry.metadata().ok()?;
+                metadata
+                    .is_file()
+                    .then(|| (metadata.modified().ok(), metadata.len(), entry.path()))
+            })
+            .collect();
+        files.sort_by_key(|(modified, ..)| std::cmp::Reverse(*modified));
+        let cutoff = SystemTime::now().checked_sub(RAW_KEEP);
+        let mut total = 0;
+        for (modified, len, path) in files {
+            total += len;
+            if total > RAW_TOTAL || modified.zip(cutoff).is_none_or(|(at, cutoff)| at < cutoff) {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+
+    pub(crate) fn clear_diagnostics(&self) -> Result<()> {
+        self.clear_raw()?;
+        let _guard = self.log_lock.lock().unwrap();
+        for name in ["logs/core.log", "logs/core.log.1"] {
+            match fs::remove_file(self.root.join(name)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(internal(e)),
+            }
+        }
+        Ok(())
+    }
+
+    fn clear_raw(&self) -> Result<()> {
+        let entries = match fs::read_dir(self.root.join("raw")) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(internal(e)),
+        };
+        for entry in entries {
+            let entry = entry.map_err(internal)?;
+            match fs::remove_file(entry.path()) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(internal(error)),
+            }
+        }
+        Ok(())
+    }
+
+    /// Drops what Verre kept about sessions that no longer exist in their agent's own store.
+    pub(crate) fn forget_threads(&self, ids: &[String]) -> Result<()> {
+        for id in ids {
+            match fs::remove_file(self.raw_path(id)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => self.log(&format!("Could not remove a wire log: {error}")),
+            }
+        }
+        if !self.read_state(|state| ids.iter().any(|id| state.threads.contains_key(id))) {
+            return Ok(());
+        }
+        self.change_state(|state| {
+            for id in ids {
+                state.threads.remove(id);
+            }
+        })
     }
 
     /// Appends one line. When the log reaches its size limit it becomes `core.log.1`, replacing
@@ -796,4 +908,113 @@ fn log_appends_and_keeps_two_windows() {
     assert!(text
         .lines()
         .all(|line| line.ends_with('x') || line.ends_with("last line")));
+}
+#[test]
+fn windows_uninstaller_recognises_everything_in_the_data_directory() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join(".verre");
+    let home = Home::open(root.clone(), parent.path().into()).unwrap();
+    home.change_state(|_| ()).unwrap();
+    home.update_settings(serde_json::json!({}), |_, _| Ok(()))
+        .unwrap();
+    home.desktop_recovery(Some(serde_json::json!({}))).unwrap();
+    home.log("line");
+    home.create_scratch_dir("Quick question").unwrap();
+    let _index = crate::storage::Index::open(&root).unwrap();
+    let hooks = include_str!("../../../apps/desktop/src-tauri/windows/hooks.nsh");
+    let mut names = Vec::new();
+    for entry in fs::read_dir(&root).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        assert!(
+            hooks.contains(&format!("$0 == \"{name}\"")),
+            "{name} is missing from the uninstaller's list in hooks.nsh"
+        );
+        names.push(name);
+    }
+    for expected in [
+        "core.lock",
+        "config.json",
+        "state.json",
+        "desktop-recovery.json",
+        "index.db",
+        "logs",
+        "raw",
+        "scratch",
+    ] {
+        assert!(
+            names.iter().any(|name| name == expected),
+            "{expected} was not created"
+        );
+    }
+}
+
+#[test]
+fn desktop_recovery_handles_roundtrip_and_corrupt_file() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join(".verre");
+    let home = Home::open(root.clone(), parent.path().into()).unwrap();
+    assert_eq!(home.desktop_recovery(None).unwrap(), None);
+    let payload = serde_json::json!({ "threadId": "codex:t1", "drafts": { "codex:t1": { "text": "hello", "mentioned": [] } } });
+    home.desktop_recovery(Some(payload.clone())).unwrap();
+    assert_eq!(home.desktop_recovery(None).unwrap(), Some(payload));
+    assert!(home
+        .desktop_recovery(Some(serde_json::json!(["not", "an", "object"])))
+        .is_err());
+    fs::write(root.join("desktop-recovery.json"), "{corrupt").unwrap();
+    assert_eq!(home.desktop_recovery(None).unwrap(), None);
+    fs::write(root.join("desktop-recovery.json"), "[]").unwrap();
+    assert_eq!(home.desktop_recovery(None).unwrap(), None);
+}
+
+#[test]
+fn wire_logs_keep_the_last_week_within_their_total_and_go_with_their_session() {
+    let parent = tempfile::tempdir().unwrap();
+    let home = Home::open(parent.path().join(".verre"), parent.path().into()).unwrap();
+    let entry = |text: &str| RawEntry {
+        ts: 0,
+        direction: verre_proto::RawDirection::Sent,
+        text: text.into(),
+    };
+    let age = |id: &str, days: u64| {
+        let file = File::options().write(true).open(home.raw_path(id)).unwrap();
+        file.set_modified(SystemTime::now() - Duration::from_secs(days * 86_400))
+            .unwrap();
+    };
+    home.write_raw("fresh", &[entry("fresh")]).unwrap();
+    home.write_raw("stale", &[entry("stale")]).unwrap();
+    age("stale", 8);
+    let large = "x".repeat(usize::try_from(RAW_TOTAL / 2).unwrap());
+    for (id, days) in [("newest", 1), ("middle", 2), ("oldest", 3)] {
+        home.write_raw(id, &[entry(&large)]).unwrap();
+        age(id, days);
+    }
+    home.prune_raw();
+    for id in ["fresh", "newest"] {
+        assert!(!home.read_raw(id).unwrap().is_empty(), "{id} was pruned");
+    }
+    for id in ["stale", "middle", "oldest"] {
+        assert!(home.read_raw(id).unwrap().is_empty(), "{id} was kept");
+    }
+
+    home.change_state(|state| {
+        state.threads.entry("fresh".into()).or_default().title = Some("Kept".into());
+        state.threads.entry("other".into()).or_default().pinned = Some(true);
+    })
+    .unwrap();
+    home.forget_threads(&["fresh".into(), "unknown".into()])
+        .unwrap();
+    assert!(home.read_raw("fresh").unwrap().is_empty());
+    assert!(home
+        .read_state(|state| !state.threads.contains_key("fresh")
+            && state.threads["other"].pinned == Some(true)));
+
+    home.log("test");
+    let root = home.root();
+    let log = root.join("logs/core.log");
+    assert!(log.exists());
+    fs::copy(&log, root.join("logs/core.log.1")).unwrap();
+    home.clear_diagnostics().unwrap();
+    assert!(!log.exists());
+    assert!(!root.join("logs/core.log.1").exists());
+    assert!(home.read_raw("newest").unwrap().is_empty());
 }

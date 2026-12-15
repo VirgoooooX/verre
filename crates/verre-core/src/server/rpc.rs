@@ -185,7 +185,9 @@ async fn call(
                 )));
             }
             connection.hello = true;
-            output(core.app_info(client.remote()))
+            let mut info = core.app_info(client.remote());
+            info.manage_host = client.manages_host(&core.home);
+            output(info)
         }
         "app.ping" => empty(),
         "agents.list" => output(AgentsResult {
@@ -226,7 +228,9 @@ async fn call(
             projects: core.projects()?,
         }),
         "projects.add" => {
-            client.desktop()?;
+            if !client.manages_host(&core.home) {
+                client.desktop()?;
+            }
             output(core.add_project(parse(params)?)?)
         }
         "projects.remove" => {
@@ -250,7 +254,7 @@ async fn call(
         "threads.items" => {
             let params: ThreadItemsParams = parse(params)?;
             let thread = core.thread(&params.thread_id).await?;
-            output(thread.items(params.before, params.limit))
+            output(thread.items(params.before, params.after, params.limit))
         }
         "threads.find" => {
             let params: ThreadFindParams = parse(params)?;
@@ -385,18 +389,29 @@ async fn call(
                 .await?;
             empty()
         }
-        "projects.archiveThreads" => {
-            let params = parse(params)?;
-            let core = state.core.clone();
-            output(
-                tokio::task::spawn_blocking(move || core.archive_project_threads(params))
-                    .await
-                    .map_err(internal)??,
-            )
-        }
+        "projects.archiveThreads" => output(
+            core.archive_project_threads_everywhere(parse(params)?)
+                .await?,
+        ),
         "threads.update" => output(ThreadResult {
-            thread: core.update_thread(parse(params)?)?,
+            thread: core.update_thread_everywhere(parse(params)?).await?,
         }),
+        method @ ("threads.delete" | "threads.deletePreview") => {
+            if !client.manages_host(&core.home) {
+                return Err(AgentError::new(
+                    ErrorCode::Unauthorized,
+                    "Only this computer or a device that manages it can delete sessions",
+                ));
+            }
+            if method == "threads.deletePreview" {
+                let params: ThreadIdParams = parse(params)?;
+                return output(core.delete_children(&params.thread_id)?);
+            }
+            let params: ThreadDeleteParams = parse(params)?;
+            core.delete_thread(&params.thread_id, &params.child_ids)
+                .await?;
+            empty()
+        }
         "threads.acknowledgeFailure" => output(ThreadResult {
             thread: core.acknowledge_failure(parse(params)?)?,
         }),
@@ -429,7 +444,7 @@ async fn call(
                 .path
                 .map(PathBuf::from)
                 .unwrap_or_else(|| core.home.user_home().to_owned());
-            if client.remote() {
+            if !client.manages_host(&core.home) {
                 let path = remote_path(state, &path)?;
                 let roots = core.projects()?;
                 let mut result =
@@ -504,24 +519,7 @@ async fn call(
             client.desktop()?;
             output(core.install_update(parse(params)?).await?)
         }
-        "settings.get" => {
-            let mut settings = core.home.settings();
-            if client.remote() {
-                for agent in settings.agents.values_mut() {
-                    agent
-                        .env
-                        .values_mut()
-                        .for_each(|value| *value = "***".into());
-                }
-                for agent in &mut settings.custom_acp_agents {
-                    agent
-                        .env
-                        .values_mut()
-                        .for_each(|value| *value = "***".into());
-                }
-            }
-            output(settings)
-        }
+        "settings.get" => output(settings_for(client, core.home.settings())),
         "prefs.get" => output(Prefs {
             prefs: core.home.prefs(client.device_key()),
         }),
@@ -554,8 +552,11 @@ async fn call(
             output(core.push_unsubscribe(client.device_key())?)
         }
         "settings.update" => {
-            client.desktop()?;
-            output(core.update_settings(parse(params)?).await?)
+            let params: SettingsUpdateParams = parse(params)?;
+            if !client.manages_host(&core.home) || !management_patch(&params.patch) {
+                client.desktop()?;
+            }
+            output(settings_for(client, core.update_settings(params).await?))
         }
         "remote.status" => {
             if !client.remote() {
@@ -574,7 +575,10 @@ async fn call(
         }
         "remote.createPairing" => {
             client.desktop()?;
-            let pairing = state.auth.create_pairing()?;
+            let params: PairingParams = parse(params)?;
+            let pairing = state
+                .auth
+                .create_pairing(params.manage_host.unwrap_or(false))?;
             core.publish(ServerEvent::RemoteUpdated {
                 status: auth::status(state, None),
             });
@@ -585,6 +589,10 @@ async fn call(
             output(auth::revoke(state, client, &params.device_id)?)
         }
         "storage.status" => output(core.storage_status().await?),
+        "storage.clearDiagnostics" => {
+            client.desktop()?;
+            output(core.clear_diagnostics().await?)
+        }
         "storage.set" => {
             client.desktop()?;
             let params: StorageSetParams = parse(params)?;
@@ -620,6 +628,53 @@ async fn call(
             }
         }
     }
+}
+
+fn settings_for(client: &Client, mut settings: Settings) -> Settings {
+    if client.remote() {
+        for env in settings
+            .agents
+            .values_mut()
+            .map(|a| &mut a.env)
+            .chain(settings.custom_acp_agents.iter_mut().map(|a| &mut a.env))
+        {
+            env.values_mut().for_each(|value| *value = "***".into());
+        }
+    }
+    settings
+}
+
+fn management_patch(patch: &Value) -> bool {
+    patch.as_object().is_some_and(|fields| {
+        fields.iter().all(|(key, value)| match key.as_str() {
+            "idleReleaseMinutes" => value.is_u64(),
+            "notifications" => value.is_object(),
+            "agents" => value.as_object().is_some_and(|agents| {
+                agents.values().all(|agent| {
+                    agent
+                        .as_object()
+                        .is_some_and(|options| options.len() == 1 && agent["enabled"].is_boolean())
+                })
+            }),
+            _ => false,
+        })
+    })
+}
+
+#[test]
+fn management_never_accepts_launch_configuration() {
+    use serde_json::json;
+    assert!(management_patch(
+        &json!({"agents":{"test":{"enabled":true}}})
+    ));
+    assert!(!management_patch(
+        &json!({"agents":{"test":{"enabled":true,"env":{}}}})
+    ));
+    assert!(!management_patch(&json!({"agents":{"test":null}})));
+    assert!(!management_patch(&json!({"customAcpAgents":[]})));
+    assert!(!management_patch(
+        &json!({"idleReleaseMinutes":5, "port":5})
+    ));
 }
 
 fn checked_cwd(state: &HttpState, cwd: &str) -> Result<String> {

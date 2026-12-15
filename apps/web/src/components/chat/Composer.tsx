@@ -1,4 +1,4 @@
-import { AlertTriangleIcon, FileIcon, FolderIcon, ImagePlusIcon, PlusIcon, SlashIcon, SparklesIcon, XIcon } from "lucide-react";
+import { AlertTriangleIcon, AppWindowIcon, FileIcon, FolderIcon, ImagePlusIcon, InfoIcon, PlusIcon, PuzzleIcon, SlashIcon, SparklesIcon, XIcon } from "lucide-react";
 import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { client } from "~/api/client";
 import type { FsFindResult } from "~/api/bindings/FsFindResult";
@@ -20,6 +20,7 @@ import { composerControlClass } from "./OptionPicker";
 import { HarnessModelPicker } from "~/ext/model-picker/HarnessModelPicker";
 import { ComposerUsage } from "~/ext/model-picker/ComposerUsage";
 import { rateLimitSource } from "./RateLimits";
+import { unlistedCommand } from "./slashCommand";
 
 type Trigger = { kind: "mention" | "command"; query: string; start: number; end: number; directory?: string; cancelEnd?: number };
 
@@ -288,31 +289,44 @@ export function Composer(props: ComposerProps) {
     };
   }, [targetsOpen, agentId, props.cwd]);
 
+  const availableCommands = useMemo((): SlashCommand[] => {
+    const native: SlashCommand[] = codex ? [
+      { name: "model", description: "Switch the model for this conversation", inputHint: null },
+      { name: "goal", description: "Set, show, pause, resume or clear a native Codex goal", inputHint: null },
+      { name: "feedback", description: "Send this conversation and logs to OpenAI after confirmation", inputHint: null },
+      { name: "usage-limits", description: "Show current Codex account usage limits", inputHint: null },
+    ] : [];
+    if (props.nativeThreadId && codex) {
+      native.push(
+        { name: "plan", description: "Toggle Plan mode", inputHint: null },
+        { name: "diff", description: "Show working tree changes", inputHint: null },
+      );
+    }
+    if (props.nativeThreadId && (codex || props.agent?.id === "pi") && props.agent?.capabilities.fork.whole) {
+      native.push({ name: "fork", description: "Fork the current conversation", inputHint: null });
+      if (!codex) native.push({ name: "clone", description: "Copy the current Pi conversation", inputHint: null });
+    }
+    if (props.nativeThreadId && props.agent?.capabilities.manualCompaction && !props.commands.some((c) => c.name === "compact")) {
+      native.push({ name: "compact", description: "Compact the current conversation context", inputHint: null });
+    }
+    const status: SlashCommand[] = props.conversation ? [{ name: "status", description: t("command.status"), inputHint: null }] : [];
+    const commands = props.readOnly
+      ? status
+      : [
+          ...native,
+          ...props.commands.map((c) => ({ ...c, name: codex && c.inputHint === "Native Codex skill" ? "skill:" + c.name : c.name })),
+          ...status,
+        ];
+    return [...new Map(commands.map((c) => [c.name, c])).values()];
+  }, [props.commands, props.conversation, props.nativeThreadId, props.agent, props.readOnly, codex, t]);
+
   const suggestions = useMemo((): Suggestion[] => {
     if (!trigger) return [];
     if (trigger.kind === "command") {
       const query = trigger.query.toLowerCase();
-      const native = codex ? [
-        {name:"model",description:"Switch the model for this conversation"},
-        {name:"goal",description:"Set, show, pause, resume or clear a native Codex goal"},
-        {name:"feedback",description:"Send this conversation and logs to OpenAI after confirmation"},
-        {name:"usage-limits",description:"Show current Codex account usage limits"},
-      ] : [];
-      if (props.nativeThreadId && codex) {
-        native.push({ name: "plan", description: "Toggle Plan mode" }, { name: "diff", description: "Show working tree changes" });
-      }
-      if (props.nativeThreadId && (codex || props.agent?.id === "pi") && props.agent?.capabilities.fork.whole) {
-        native.push({ name: "fork", description: "Fork the current conversation" });
-        if (!codex) native.push({ name: "clone", description: "Copy the current Pi conversation" });
-      }
-      if (props.nativeThreadId && props.agent?.capabilities.manualCompaction) {
-        native.push({ name: "compact", description: "Compact the current conversation context" });
-      }
-      const status = props.conversation ? [{ name: "status", description: t("command.status") }] : [];
-      const commands = props.readOnly ? status : [...native, ...props.commands.map(c=>({...c,name:codex && c.inputHint==="Native Codex skill"?"skill:"+c.name:c.name})), ...status];
-      return [...new Map(commands.map(c=>[c.name,c])).values()]
-        .filter(command=>command.name.toLowerCase().includes(query))
-        .map(command => ({ key: command.name, kind: "command", label: `/${command.name}`, detail: command.description??("inputHint" in command?command.inputHint??"":""), insert: `/${command.name} ` }));
+      return availableCommands
+        .filter((command) => command.name.toLowerCase().includes(query))
+        .map((command) => ({ key: command.name, kind: "command", label: `/${command.name}`, detail: command.description ?? command.inputHint ?? "", insert: `/${command.name} ` }));
     }
     const query = trigger.query.toLowerCase();
     const available = targets.key === targetKey ? targets.list : [];
@@ -325,12 +339,16 @@ export function Composer(props: ComposerProps) {
         insert: `${target.insert} `,
       }),
     );
+    const mentionOrder: Record<MentionKind, number> = { skill: 0, plugin: 1, app: 2 };
     const directories = new Set(files?.directories);
-    return [...skills, ...(files?.paths ?? []).map((path): Suggestion => ({
-      key: `file:${path}`, kind: "file", label: basename(path), detail: path,
-      insert: `@${path}${directories.has(path) ? "/" : " "}`, path, isDirectory: directories.has(path),
-    }))];
-  }, [trigger, props.commands, props.conversation, props.nativeThreadId, props.agent, props.readOnly, files, codex, t, targets, targetKey]);
+    return [
+      ...skills.sort((a, b) => mentionOrder[a.kind as MentionKind] - mentionOrder[b.kind as MentionKind]),
+      ...(files?.paths ?? []).map((path): Suggestion => ({
+        key: `file:${path}`, kind: "file", label: basename(path), detail: path,
+        insert: `@${path}${directories.has(path) ? "/" : " "}`, path, isDirectory: directories.has(path),
+      })),
+    ];
+  }, [trigger, availableCommands, files, targets, targetKey]);
   const highlight = Math.max(0, suggestions.findIndex((suggestion) => suggestion.key === highlightKey));
 
   useEffect(() => {
@@ -497,6 +515,11 @@ export function Composer(props: ComposerProps) {
   const statusCommand = !!props.conversation && draft.trim() === "/status";
   const canSend = hasContent && !sending && (statusCommand || (!props.readOnly && !props.sendBlocked));
   const unconfirmed = useStore((s) => !!s.unconfirmedDrafts[props.draftKey]);
+  const draftNotice = useStore((s) => s.draftNotices[props.draftKey]);
+  const knownCommands = useMemo(() => [...availableCommands, ...props.commands], [availableCommands, props.commands]);
+  const unknownCommand = props.readOnly ? null : unlistedCommand(draft, knownCommands, attachments.length);
+  const completingCommand = trigger?.kind === "command" && suggestions.length > 0 &&
+    !suggestions.some((item) => item.label.toLowerCase() === "/" + unknownCommand?.toLowerCase());
 
   const submit = async () => {
     if (!canSend) return;
@@ -637,6 +660,28 @@ export function Composer(props: ComposerProps) {
           </button>
         </div>
       ) : null}
+      {unknownCommand && !completingCommand ? (
+        <div role="status" className="mb-1.5 flex items-center gap-2 rounded-lg border border-border/70 bg-card/75 px-2.5 py-1 text-xs text-muted-foreground">
+          <InfoIcon className="size-3.5 shrink-0" />
+          <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+            {t("composer.unlistedCommand", { command: `/${unknownCommand}`, agent: props.agentName })}
+          </span>
+        </div>
+      ) : null}
+      {draftNotice && !props.readOnly ? (
+        <div role="status" className="mb-1.5 flex items-center gap-2 rounded-lg border border-border/70 bg-card/75 px-2.5 py-1 text-xs text-muted-foreground">
+          <InfoIcon className="size-3.5 shrink-0" />
+          <span className="min-w-0 flex-1">{t(draftNotice === "notKept" ? "composer.draftNotKept" : "composer.draftImagesLost")}</span>
+          <button
+            type="button"
+            aria-label={t("common.close")}
+            onClick={() => actions.dismissDraftNotice(props.draftKey)}
+            className="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+          >
+            <XIcon className="size-3" />
+          </button>
+        </div>
+      ) : null}
       {props.queue && props.queue.length > 0 ? (
         <div className="mb-1.5 flex flex-col gap-1 px-1">
           {props.queue.map((entry) => (
@@ -722,26 +767,34 @@ export function Composer(props: ComposerProps) {
                   <Fragment key={suggestion.key}>
                     {index === 0 || suggestions[index - 1]!.kind !== suggestion.kind ? (
                       <div role="presentation" className={cn("px-2 pb-1 text-xs font-medium text-muted-foreground", index === 0 ? "pt-1" : "pt-2")}>
-                        {suggestion.kind === "command" ? t("composer.commands") : suggestion.kind === "skill" ? t("composer.skills") : t("composer.files")}
+                        {suggestion.kind === "command" ? t("composer.commands") : suggestion.kind === "skill" ? t("composer.skills") : suggestion.kind === "plugin" ? t("composer.plugins") : suggestion.kind === "app" ? t("composer.apps") : t("composer.files")}
                       </div>
                     ) : null}
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected={index === highlight}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onMouseMove={() => setHighlightKey(suggestion.key)}
-                    onClick={() => accept(index)}
-                    className={cn("flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm", index === highlight && "bg-accent")}
-                  >
-                    {suggestion.kind === "command" ? null : suggestion.kind === "skill"
-                      ? <SparklesIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                      : suggestion.isDirectory
-                      ? <FolderIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                      : <FileIcon className="size-3.5 shrink-0 text-muted-foreground" />}
-                    <span className={cn("min-w-0 truncate font-medium", trigger.kind === "command" && "font-mono text-[13px]")}>{suggestion.label}{suggestion.isDirectory ? "/" : ""}</span>
-                    <span className="min-w-0 truncate text-xs text-muted-foreground">{suggestion.detail}</span>
-                  </button>
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={index === highlight}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onMouseMove={() => setHighlightKey(suggestion.key)}
+                      onClick={() => accept(index)}
+                      className={cn("flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm", index === highlight && "bg-accent")}
+                    >
+                      {suggestion.kind === "command" ? (
+                        <SlashIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                      ) : suggestion.kind === "skill" ? (
+                        <SparklesIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                      ) : suggestion.kind === "plugin" ? (
+                        <PuzzleIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                      ) : suggestion.kind === "app" ? (
+                        <AppWindowIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                      ) : suggestion.isDirectory ? (
+                        <FolderIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                      ) : (
+                        <FileIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                      )}
+                      <span className={cn("min-w-0 truncate font-medium", suggestion.kind === "command" && "shrink-0 font-mono text-[13px]")}>{suggestion.label}{suggestion.isDirectory ? "/" : ""}</span>
+                      <span className="min-w-0 truncate text-xs text-muted-foreground">{suggestion.detail}</span>
+                    </button>
                   </Fragment>
                 ))
               )}

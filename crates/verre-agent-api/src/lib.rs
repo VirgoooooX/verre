@@ -21,6 +21,65 @@ pub mod jsonrpc;
 pub mod process;
 pub mod wirelog;
 
+/// Local display fallback only. Never used in place of a user or agent supplied name.
+pub fn prompt_title(text: &str) -> String {
+    let mut in_fence = false;
+    let mut candidate = None;
+    for raw in text.lines() {
+        let trimmed = raw.trim();
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence || trimmed.is_empty() || trimmed.starts_with('>') {
+            continue;
+        }
+        candidate = Some(trimmed);
+        break;
+    }
+    let line = candidate.unwrap_or_else(|| text.trim().lines().next().unwrap_or_default());
+    let line = line.trim_start_matches('#').trim_start();
+    let mut title = String::new();
+    let mut chars = 0usize;
+    for word in line.split_whitespace() {
+        if !title.is_empty() {
+            if title.ends_with(['.', '?', '!']) && chars >= 16 {
+                break;
+            }
+            title.push(' ');
+            chars += 1;
+        }
+        for c in word.chars() {
+            if chars >= 64 {
+                return format!("{}…", title.trim_end());
+            }
+            title.push(c);
+            chars += 1;
+            if matches!(c, '。' | '！' | '？') && chars >= 8 {
+                return title;
+            }
+        }
+    }
+    if title.is_empty() {
+        text.trim().chars().take(64).collect()
+    } else {
+        title
+    }
+}
+
+#[test]
+fn local_title_skips_quotes_and_long_details() {
+    assert_eq!(
+        prompt_title("> quoted\n\n## Check the export dialog. More details"),
+        "Check the export dialog."
+    );
+    assert_eq!(
+        prompt_title("```ts\nconst x = 1;\n```\n\nFix the export button."),
+        "Fix the export button."
+    );
+    assert!(prompt_title(&"a".repeat(150)).ends_with('…'));
+}
+
 pub type Result<T> = std::result::Result<T, AgentError>;
 pub type EventSink = mpsc::UnboundedSender<SessionEvent>;
 
@@ -393,6 +452,11 @@ pub trait Agent: Send + Sync + 'static {
     fn session_watch(&self) -> Option<SessionWatch> {
         None
     }
+    /// Commands implemented by the adapter regardless of folder or cached agent version.
+    fn native_commands(&self) -> Option<Vec<SlashCommand>> {
+        None
+    }
+
     fn options_need_session(&self) -> bool {
         false
     }
@@ -493,7 +557,83 @@ pub trait Agent: Send + Sync + 'static {
             "Codex usage limits are not available for this agent",
         ))
     }
+    /// Renames a stored session in the agent's own records, the way the agent's own rename does.
+    /// Unless `manages_attached_sessions`, the session is not attached in Verre.
+    async fn rename(&self, _native_id: &str, _cwd: Option<&Path>, _title: &str) -> Result<()> {
+        Err(AgentError::new(
+            ErrorCode::BadRequest,
+            "This agent has no rename of its own",
+        ))
+    }
+    /// Archives or restores a stored session in the agent's own records. Unless
+    /// `manages_attached_sessions`, the session is not attached in Verre.
+    async fn set_archived(
+        &self,
+        _native_id: &str,
+        _cwd: Option<&Path>,
+        _archived: bool,
+    ) -> Result<()> {
+        Err(AgentError::new(
+            ErrorCode::BadRequest,
+            "This agent has no archive of its own",
+        ))
+    }
+    /// Whether `rename` and `set_archived` also work while the session is attached in Verre, so
+    /// the core need not release it first.
+    fn manages_attached_sessions(&self) -> bool {
+        false
+    }
+    /// Permanently deletes a stored session through the agent's own interface. The session is
+    /// not attached in Verre.
+    async fn delete(&self, _native_id: &str, _cwd: Option<&Path>) -> Result<()> {
+        Err(AgentError::new(
+            ErrorCode::BadRequest,
+            "This agent has no way to delete a session",
+        ))
+    }
+    async fn has_native_name(&self, _native_id: &str) -> Result<bool> {
+        Ok(true)
+    }
+
+    /// Asks the agent, in a side request that does not enter the conversation, for a short title
+    /// of the attached session's conversation so far.
+    async fn suggest_title(&self, _native_id: &str) -> Result<String> {
+        Err(AgentError::new(
+            ErrorCode::BadRequest,
+            "This agent cannot suggest a title",
+        ))
+    }
     async fn shutdown(&self);
+}
+
+/// The first line of a suggested title, without quotes, a `Title:` label or trailing full stop,
+/// and at most 80 characters. `None` when nothing is left.
+pub fn clean_title(text: &str) -> Option<String> {
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let line = line
+        .strip_prefix("Title:")
+        .or_else(|| line.strip_prefix("title:"))
+        .unwrap_or(line)
+        .trim();
+    let mut line = line;
+    loop {
+        let next = line
+            .trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '*' | '“' | '”' | '「' | '」'))
+            .trim_end_matches(['.', '。'])
+            .trim();
+        if next == line {
+            break;
+        }
+        line = next;
+    }
+    let title: String = line
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(80)
+        .collect();
+    (!title.is_empty()).then_some(title)
 }
 
 #[async_trait]
@@ -554,4 +694,23 @@ pub trait Session: Send + Sync + 'static {
     fn background_processes(&self) -> usize {
         0
     }
+}
+
+#[cfg(test)]
+#[test]
+fn suggested_titles_keep_one_plain_line() {
+    assert_eq!(
+        clean_title("\n  \"Fix the login flow.\"\nExtra").as_deref(),
+        Some("Fix the login flow")
+    );
+    assert_eq!(
+        clean_title("Title: **Refactor   storage**").as_deref(),
+        Some("Refactor storage")
+    );
+    assert_eq!(clean_title("「修复登录」。").as_deref(), Some("修复登录"));
+    assert_eq!(clean_title(" \n\"\" ").as_deref(), None);
+    assert_eq!(
+        clean_title(&"word ".repeat(40)).unwrap().chars().count(),
+        80
+    );
 }

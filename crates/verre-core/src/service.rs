@@ -39,11 +39,16 @@ pub struct Core {
     language: watch::Sender<Option<String>>,
     notify_tx: broadcast::Sender<NotifyParams>,
     pub(crate) store: Arc<Index>,
+    /// Why the index on disk could not open, so the one in use lives in memory.
+    index_error: Option<String>,
     pub(crate) sessions: Sessions,
     pub(crate) observed_child_status:
         StdMutex<HashMap<String, crate::ext::service_ext::ObservedChildStatus>>,
     pub(crate) history_edits: tokio::sync::RwLock<()>,
     pub(crate) handoff_operations: Mutex<()>,
+    /// Bumped whenever a native rename, archive, or delete updates the store so an in-flight
+    /// background scan does not write a stale snapshot over it.
+    pub(crate) session_change_gen: AtomicU64,
     pub(crate) events: broadcast::Sender<Arc<ServerEvent>>,
     detection: RwLock<Detection>,
     detection_refresh: Mutex<()>,
@@ -56,9 +61,9 @@ pub struct Core {
     shutting_down: AtomicBool,
     storage_change: Mutex<()>,
     pub(crate) idle_options: std::sync::Mutex<crate::sessions::IdleOptionReads>,
-    passive_options_refreshed: StdMutex<BTreeSet<String>>,
-    passive_options_refresh: Mutex<()>,
     agent_config_epochs: std::sync::Mutex<HashMap<String, u64>>,
+    /// When cached options were last checked against their agent, by `option_key`.
+    options_checked: std::sync::Mutex<HashMap<String, std::time::Instant>>,
     updater: RwLock<Arc<dyn UpdateDriver>>,
     pub home: Home,
 }
@@ -72,10 +77,13 @@ struct Detection {
 
 impl Core {
     pub fn new(home: Home, registry: Registry) -> Arc<Self> {
-        let store = Index::open(home.root()).unwrap_or_else(|error| {
-            home.log(&format!("Index unavailable: {error}"));
-            Index::temporary()
-        });
+        let (store, index_error) = match Index::open(home.root()) {
+            Ok(store) => (store, None),
+            Err(error) => {
+                home.log(&format!("Index unavailable: {error}"));
+                (Index::temporary(), Some(error.message))
+            }
+        };
         let local_prefs = home.prefs("local");
         let theme = watch::channel(window_theme(&local_prefs)).0;
         let language = watch::channel(window_language(&local_prefs)).0;
@@ -103,10 +111,12 @@ impl Core {
             language,
             notify_tx: broadcast::channel(64).0,
             store: Arc::new(store),
+            index_error,
             sessions: Sessions::default(),
             observed_child_status: StdMutex::new(HashMap::new()),
             history_edits: tokio::sync::RwLock::default(),
             handoff_operations: Mutex::new(()),
+            session_change_gen: AtomicU64::new(0),
             events: broadcast::channel(1024).0,
             detection: RwLock::new(Detection {
                 external_rate_limits,
@@ -121,9 +131,8 @@ impl Core {
             shutting_down: AtomicBool::new(false),
             storage_change: Mutex::new(()),
             idle_options: Default::default(),
-            passive_options_refreshed: StdMutex::new(BTreeSet::new()),
-            passive_options_refresh: Mutex::new(()),
             agent_config_epochs: Default::default(),
+            options_checked: Default::default(),
             updater: RwLock::new(Arc::new(GithubReleasesUpdater)),
         })
     }
@@ -245,7 +254,11 @@ impl Core {
             } else {
                 Some(files::directory(Path::new(raw_cwd))?)
             };
-            workspace::read_file(cwd.as_deref(), &params.path, remote)
+            workspace::read_file(
+                cwd.as_deref(),
+                &params.path,
+                remote || params.workspace_only == Some(true),
+            )
         })
         .await
         .map_err(internal)?
@@ -282,9 +295,7 @@ impl Core {
         let core = self.clone();
         tokio::spawn(async move {
             let thread = core.thread(&params.thread_id).await?;
-            let snapshot = thread
-                .rollback(&params.before_turn_id, &params.last_seen_user_message_id)
-                .await?;
+            let snapshot = thread.rollback(&params).await?;
             Ok((snapshot, thread))
         })
         .await
@@ -373,7 +384,78 @@ impl Core {
         self.registry.read().unwrap().clone()
     }
 
+    async fn refresh_binary_presence(&self) {
+        let Ok(_refresh) = self.detection_refresh.try_lock() else {
+            return;
+        };
+        let candidates: Vec<_> = self
+            .detection
+            .read()
+            .unwrap()
+            .agents
+            .iter()
+            .flatten()
+            .filter_map(|info| {
+                let path = info.path.as_deref()?;
+                Path::new(path).is_absolute().then(|| {
+                    (
+                        info.id.clone(),
+                        std::path::PathBuf::from(path),
+                        info.installed,
+                    )
+                })
+            })
+            .filter(|(id, _, _)| {
+                self.check_agent_enabled(id).is_ok() && !self.sessions.has_live(id)
+            })
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+        let checked = tokio::task::spawn_blocking(move || {
+            candidates
+                .into_iter()
+                .filter_map(|(id, path, installed)| {
+                    let present = match std::fs::metadata(&path) {
+                        Ok(metadata) => metadata.is_file(),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                        Err(_) => return None,
+                    };
+                    (present != installed).then_some((id, present))
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        if checked.is_empty() {
+            return;
+        }
+        let mut detection = self.detection.write().unwrap();
+        for (id, present) in checked {
+            if self.check_agent_enabled(&id).is_err() || self.sessions.has_live(&id) {
+                continue;
+            }
+            if let Some(info) = detection
+                .agents
+                .iter_mut()
+                .flatten()
+                .find(|info| info.id == id)
+            {
+                if info.installed == present {
+                    continue;
+                }
+                info.installed = present;
+                self.publish(ServerEvent::AgentChanged {
+                    agent: info.clone(),
+                });
+            }
+        }
+    }
+
     pub(crate) async fn session_worker(self: Arc<Self>) {
+        let mut last_check = std::time::Instant::now();
+        let started = std::time::Instant::now();
+        let mut last_upkeep = None::<std::time::Instant>;
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
             let minutes = self.home.settings().idle_release_minutes;
@@ -383,6 +465,16 @@ impl Core {
                 .release_idle(|id| self.sessions.has_live(id), idle)
                 .await;
             self.log_native_drift();
+            if last_check.elapsed() >= Duration::from_secs(60) {
+                last_check = std::time::Instant::now();
+                self.refresh_binary_presence().await;
+            }
+            if started.elapsed() >= Duration::from_secs(60)
+                && last_upkeep.is_none_or(|at| at.elapsed() >= Duration::from_secs(3600))
+            {
+                last_upkeep = Some(std::time::Instant::now());
+                self.housekeeping().await;
+            }
         }
     }
 
@@ -433,7 +525,15 @@ impl Core {
                 .iter()
                 .map(|dir| dir.to_string_lossy().into_owned())
                 .collect(),
+            manage_host: !remote_client,
+            builtin_agent_ids: {
+                let ids = ["claude", "codex", "pi"].into_iter();
+                #[cfg(feature = "acp")]
+                let ids = ids.chain(crate::registry::ACP_BUILTINS.iter().map(|preset| preset.id));
+                ids.map(str::to_owned).collect()
+            },
             remote_client,
+            index_error: self.index_error.clone(),
         }
     }
 
@@ -451,10 +551,6 @@ impl Core {
             ));
         }
         Ok(())
-    }
-
-    pub(crate) fn detected_agents(&self) -> Option<Vec<AgentInfo>> {
-        self.detection.read().unwrap().agents.clone()
     }
 
     pub async fn agents(&self, refresh: bool) -> Vec<AgentInfo> {
@@ -889,7 +985,7 @@ impl Core {
     }
 
     pub(crate) async fn agent_options(
-        &self,
+        self: &Arc<Self>,
         params: AgentOptionsParams,
     ) -> Result<AgentOptionsResult> {
         self.check_agent_enabled(&params.agent_id)?;
@@ -924,6 +1020,17 @@ impl Core {
             verre_agent_api::AgentOptions::default()
         };
         let merge_independent = |cached: &mut AgentOptionsResult| {
+            if let Some(commands) = agent.native_commands() {
+                let mut merged = commands;
+                for existing in std::mem::take(&mut cached.commands) {
+                    if existing.native != Some(true)
+                        && !merged.iter().any(|cmd| cmd.name == existing.name)
+                    {
+                        merged.push(existing);
+                    }
+                }
+                cached.commands = merged;
+            }
             for option in &independent.options {
                 if let Some(existing) = cached.options.iter_mut().find(|item| item.id == option.id)
                 {
@@ -933,55 +1040,6 @@ impl Core {
                 }
             }
         };
-        if params.prepare != Some(true)
-            && selected.is_empty()
-            && agent.options_are_passive()
-            && !self
-                .passive_options_refreshed
-                .lock()
-                .unwrap()
-                .contains(agent.id())
-        {
-            let _refresh = self.passive_options_refresh.lock().await;
-            if !self
-                .passive_options_refreshed
-                .lock()
-                .unwrap()
-                .contains(agent.id())
-            {
-                let live = self
-                    .user_agent_call_on(&registry, agent.id(), || {
-                        agent.options(cwd.as_deref(), &selected)
-                    })
-                    .await;
-                self.passive_options_refreshed
-                    .lock()
-                    .unwrap()
-                    .insert(agent.id().to_owned());
-                if let Ok(options) = live {
-                    let mut result = AgentOptionsResult {
-                        options: options.options,
-                        commands: options.commands,
-                        defaults: None,
-                        needs_session: false,
-                    };
-                    normalize_agent_options(agent.id(), &mut result.options);
-                    if !result.options.is_empty() {
-                        self.home.change_state(|state| {
-                            crate::ext::service_ext::sync_refreshed_agent_cache(
-                                state,
-                                agent.id(),
-                                version.as_deref(),
-                                &key,
-                                &result,
-                            );
-                        })?;
-                        self.refresh_open_thread_models(agent.id(), &result.options);
-                        return Ok(result);
-                    }
-                }
-            }
-        }
         if let Some(mut cached) = (params.prepare != Some(true))
             .then(|| {
                 self.home
@@ -991,6 +1049,7 @@ impl Core {
         {
             merge_independent(&mut cached);
             normalize_agent_options(agent.id(), &mut cached.options);
+            self.revalidate_options(&agent, key, cwd, selected, epoch, &cached);
             return Ok(cached);
         }
         // Two-tier lookup: fall back to any cached (agent, version, *, selected) snapshot from
@@ -1009,6 +1068,7 @@ impl Core {
             if let Some(mut cached) = fallback {
                 merge_independent(&mut cached);
                 normalize_agent_options(agent.id(), &mut cached.options);
+                self.revalidate_options(&agent, key, cwd, selected, epoch, &cached);
                 return Ok(cached);
             }
         }
@@ -1054,11 +1114,84 @@ impl Core {
                     self.refresh_open_thread_models(agent.id(), &result.options);
                 } else {
                     self.home
-                        .change_state(|state| state.options.insert(key, result.clone()))?;
+                        .change_state(|state| cache_options(state, key, result.clone()))?;
                 }
             }
         }
         Ok(result)
+    }
+
+    /// Served from the cache, options are read again in the background for agents that read them
+    /// without starting anything, at most every ten minutes per key, so models the agent's
+    /// service added appear without an update of the agent. A change is cached and announced.
+    fn revalidate_options(
+        self: &Arc<Self>,
+        agent: &Arc<dyn verre_agent_api::Agent>,
+        key: String,
+        cwd: Option<std::path::PathBuf>,
+        selected: BTreeMap<String, String>,
+        epoch: u64,
+        shown: &AgentOptionsResult,
+    ) {
+        const AGAIN: Duration = Duration::from_secs(600);
+        if agent.options_need_session() || !agent.options_are_passive() {
+            return;
+        }
+        {
+            let mut checked = self.options_checked.lock().unwrap();
+            checked.retain(|_, at| at.elapsed() < AGAIN);
+            if checked.contains_key(&key) {
+                return;
+            }
+            checked.insert(key.clone(), std::time::Instant::now());
+        }
+        let core = Arc::clone(self);
+        let agent = Arc::clone(agent);
+        let shown = shown.clone();
+        tokio::spawn(async move {
+            let registry = core.registry();
+            let fresh = core
+                .user_agent_call_on(&registry, agent.id(), || {
+                    agent.options(cwd.as_deref(), &selected)
+                })
+                .await;
+            let fresh = match fresh {
+                Ok(fresh) => fresh,
+                Err(error) => {
+                    core.home.log(&format!(
+                        "Could not check the cached options of {}: {error}",
+                        agent.id()
+                    ));
+                    return;
+                }
+            };
+            let mut result = AgentOptionsResult {
+                options: fresh.options,
+                commands: fresh.commands,
+                defaults: None,
+                needs_session: false,
+            };
+            normalize_agent_options(agent.id(), &mut result.options);
+            if result.options == shown.options && result.commands == shown.commands {
+                return;
+            }
+            if core.agent_config_epoch(agent.id()) != epoch {
+                return;
+            }
+            let refreshed = result.options.clone();
+            if let Err(error) = core
+                .home
+                .change_state(|state| cache_options(state, key, result))
+            {
+                core.home
+                    .log(&format!("Could not cache new options: {error}"));
+                return;
+            }
+            core.refresh_open_thread_models(agent.id(), &refreshed);
+            core.publish(ServerEvent::AgentOptionsChanged {
+                agent_id: agent.id().to_owned(),
+            });
+        });
     }
 
     /// What a thread without a running agent shows. The options its own session last reported
@@ -1071,6 +1204,11 @@ impl Core {
         summary: &ThreadSummary,
     ) -> (AgentOptionsResult, CachedOptions) {
         let own = self.store.thread_options(&summary.id).ok().flatten();
+        let native_commands = self
+            .registry()
+            .get(&summary.agent_id)
+            .ok()
+            .and_then(|a| a.native_commands());
         let detection = self.detection.read().unwrap();
         let info = detection
             .agents
@@ -1109,12 +1247,25 @@ impl Core {
                     })
                 })
                 .collect();
-            let commands = entries
+            let cached_commands = entries
                 .iter()
                 .filter(|(_, _, _, value)| !value.commands.is_empty())
                 .max_by_key(|(current, cwd, choices, _)| (*current, *cwd, choices.is_empty()))
                 .map(|(_, _, _, value)| value.commands.clone())
                 .unwrap_or_default();
+            let commands = match native_commands {
+                Some(mut commands) => {
+                    for existing in cached_commands {
+                        if existing.native != Some(true)
+                            && !commands.iter().any(|cmd| cmd.name == existing.name)
+                        {
+                            commands.push(existing);
+                        }
+                    }
+                    commands
+                }
+                None => cached_commands,
+            };
             if let Some(mut options) = own {
                 if let Some((_, _, _, fresh)) = entries
                     .iter()
@@ -1227,7 +1378,7 @@ impl Core {
             if let Some(fuller) = fuller {
                 return Some((key, result, fuller));
             }
-            state.options.insert(key, result);
+            cache_options(state, key, result);
             None
         })
     }
@@ -1265,6 +1416,9 @@ impl Core {
                     .retain(|(agent_id, _), _| !reconfigured.contains(agent_id));
             }
             *self.registry.write().unwrap() = Arc::new(next);
+            for thread in self.sessions.snapshot() {
+                thread.invalidate_idle_options(self, &reconfigured);
+            }
             {
                 let mut detection = self.detection.write().unwrap();
                 *detection = Detection {
@@ -1274,10 +1428,9 @@ impl Core {
                 };
             }
             self.registry_changed.send_replace(());
-            self.passive_options_refreshed
-                .lock()
-                .unwrap()
-                .retain(|agent| !reconfigured.contains(agent));
+            self.options_checked.lock().unwrap().retain(|key, _| {
+                option_key_agent(key).is_none_or(|agent| !reconfigured.contains(&agent))
+            });
             tokio::spawn(async move { retired.shutdown().await });
             drop(refresh);
             self.agents(true).await;
@@ -1285,22 +1438,33 @@ impl Core {
         Ok(updated)
     }
 
-    pub(crate) fn overlay(&self, mut thread: ThreadSummary) -> ThreadSummary {
-        self.home.read_state(|state| {
-            if let Some(overlay) = state.threads.get(&thread.id) {
-                if let Some(title) = &overlay.title {
-                    thread.title.clone_from(title);
-                }
-                if let Some(archived) = overlay.archived {
-                    if !archived || overlay.archived_at.is_none_or(|at| thread.updated_at <= at) {
-                        thread.archived = archived;
-                    }
-                }
-                if let Some(pinned) = overlay.pinned {
-                    thread.pinned = pinned;
+    pub(crate) fn overlay(&self, thread: ThreadSummary) -> ThreadSummary {
+        self.home
+            .read_state(|state| Self::apply_overlay(thread, &state.threads))
+    }
+
+    fn apply_overlay(
+        mut thread: ThreadSummary,
+        overlays: &BTreeMap<String, crate::home::ThreadOverlay>,
+    ) -> ThreadSummary {
+        if let Some(overlay) = overlays.get(&thread.id) {
+            if let Some(title) = overlay.title.as_ref().filter(|_| {
+                overlay
+                    .title_base
+                    .as_ref()
+                    .is_none_or(|base| *base == thread.title)
+            }) {
+                thread.title.clone_from(title);
+            }
+            if let Some(archived) = overlay.archived {
+                if !archived || overlay.archived_at.is_none_or(|at| thread.updated_at <= at) {
+                    thread.archived = archived;
                 }
             }
-        });
+            if let Some(pinned) = overlay.pinned {
+                thread.pinned = pinned;
+            }
+        }
         thread
     }
 
@@ -1355,6 +1519,11 @@ impl Core {
         }
         let archive_changed = params.archived.is_some();
         let title_changed = params.title.is_some();
+        let native_title = match (&actor, &existing) {
+            (Some(live), _) => live.summary().title,
+            (None, Some(thread)) => thread.title.clone(),
+            (None, None) => String::new(),
+        };
         let current_updated_at = match (&existing, &actor) {
             (Some(thread), Some(live)) => thread.updated_at.max(live.updated_at()),
             (Some(thread), None) => thread.updated_at,
@@ -1363,8 +1532,10 @@ impl Core {
         };
         self.home.change_state(|state| {
             let overlay = state.threads.entry(params.thread_id.clone()).or_default();
-            if params.title.is_some() {
-                overlay.title = params.title;
+            if let Some(title) = params.title {
+                let title = title.trim();
+                overlay.title = (!title.is_empty()).then(|| title.to_owned());
+                overlay.title_base = overlay.title.is_some().then_some(native_title);
             }
             if let Some(archived) = params.archived {
                 overlay.archived = Some(archived);
@@ -1405,10 +1576,10 @@ impl Core {
             .ok_or_else(|| not_found("Unknown thread"))
     }
 
-    pub(crate) fn archive_project_threads(
+    pub(crate) fn archive_candidates(
         &self,
-        params: ProjectAddParams,
-    ) -> Result<ProjectArchiveResult> {
+        params: ProjectArchiveParams,
+    ) -> Result<Vec<ThreadSummary>> {
         let path = Path::new(&params.path);
         if !path.is_absolute() {
             return Err(bad_request("Expected an absolute project path"));
@@ -1428,16 +1599,28 @@ impl Core {
             .into_iter()
             .map(|thread| self.overlay_with_live(thread))
             .filter(|thread| {
-                !thread.live
+                params
+                    .thread_ids
+                    .as_ref()
+                    .is_none_or(|ids| ids.contains(&thread.id))
+                    && !thread.live
                     && matches!(thread.status, ThreadStatus::Idle | ThreadStatus::Error)
                     && !thread.archived
                     && !thread.pinned
             })
             .collect();
+        Ok(candidates)
+    }
+
+    pub(crate) fn archive_local(
+        &self,
+        candidates: Vec<ThreadSummary>,
+    ) -> Result<ProjectArchiveResult> {
         if candidates.is_empty() {
             return Ok(ProjectArchiveResult {
                 archived_count: 0,
                 archived_thread_ids: Vec::new(),
+                failures: Default::default(),
             });
         }
 
@@ -1479,6 +1662,7 @@ impl Core {
         Ok(ProjectArchiveResult {
             archived_count,
             archived_thread_ids,
+            failures: Default::default(),
         })
     }
 
@@ -1618,10 +1802,11 @@ impl Core {
                     .collect()
             })
         };
+        let overlays = self.home.read_state(|state| state.threads.clone());
         let mut hits = self.store.search(
             params.query.trim(),
             page_limit(params.limit, 50, 500),
-            &self.overlay_json()?,
+            &serde_json::to_string(&overlays).map_err(internal)?,
             SearchScope {
                 agent,
                 parent,
@@ -1644,7 +1829,10 @@ impl Core {
             },
         )?;
         for hit in &mut hits {
-            hit.thread = self.overlay_with_live(hit.thread.clone());
+            if let Some(actor) = self.sessions.get(&hit.thread.id) {
+                actor.live_overlay_into(&mut hit.thread);
+            }
+            hit.thread = Self::apply_overlay(hit.thread.clone(), &overlays);
         }
         Ok(SearchResult { hits })
     }
@@ -1799,6 +1987,35 @@ impl Core {
             .map_err(internal)?
     }
 
+    pub(crate) async fn clear_diagnostics(self: &Arc<Self>) -> Result<StorageStatus> {
+        let core = Arc::clone(self);
+        tokio::task::spawn_blocking(move || core.home.clear_diagnostics())
+            .await
+            .map_err(internal)??;
+        self.storage_status().await
+    }
+
+    /// Hourly upkeep of what Verre keeps for itself, so none of it grows without limit.
+    async fn housekeeping(self: &Arc<Self>) {
+        let core = Arc::clone(self);
+        let _ = tokio::task::spawn_blocking(move || {
+            core.record_title_bases();
+            core.home.prune_raw();
+            match core.store.compact_if_wasteful() {
+                Ok(0) => {}
+                Ok(bytes) => core
+                    .home
+                    .log(&format!("Compacted the index, {bytes} bytes given back")),
+                Err(error) => core
+                    .home
+                    .log(&format!("Could not compact the index: {error}")),
+            }
+        })
+        .await;
+    }
+
+    /// Changes where quick chats are kept. Quick chats already started stay where they are,
+    /// because each agent resumes a session in the folder it started in.
     pub(crate) async fn set_storage(
         self: &Arc<Self>,
         params: StorageSetParams,
@@ -1883,6 +2100,49 @@ fn cached_elsewhere<'a>(
             && !value.options.is_empty())
         .then_some(value)
     })
+}
+
+type OptionKey = (
+    String,
+    Option<String>,
+    Option<String>,
+    BTreeMap<String, String>,
+);
+
+/// Caches options under an `option_key`. The agent's entries from other versions go, and at most
+/// a few remain per agent, those for a chosen model first to leave, so the cache follows the
+/// installed agent instead of growing with every version, folder and model tried.
+pub(crate) fn cache_options(
+    state: &mut crate::home::State,
+    key: String,
+    value: AgentOptionsResult,
+) {
+    const PER_AGENT: usize = 8;
+    if let Ok((agent, version, ..)) = serde_json::from_str::<OptionKey>(&key) {
+        let mut kept = Vec::new();
+        state.options.retain(|other, _| {
+            let Ok(parts) = serde_json::from_str::<OptionKey>(other) else {
+                return true;
+            };
+            if parts.0 != agent || *other == key {
+                return true;
+            }
+            if version.is_some() && parts.1 != version {
+                return false;
+            }
+            kept.push((!parts.3.is_empty(), other.clone()));
+            true
+        });
+        kept.sort();
+        for (_, other) in kept
+            .iter()
+            .rev()
+            .take((kept.len() + 1).saturating_sub(PER_AGENT))
+        {
+            state.options.remove(other);
+        }
+    }
+    state.options.insert(key, value);
 }
 
 /// The agent an `option_key` belongs to.
@@ -2123,6 +2383,67 @@ mod tests {
         assert_eq!(option_key_agent(&key).as_deref(), Some("codex"));
     }
 
+    #[test]
+    fn option_cache_keeps_the_current_agent_version_and_a_few_entries() {
+        let mut state = crate::home::State::default();
+        let empty = || AgentOptionsResult {
+            options: Vec::new(),
+            commands: Vec::new(),
+            defaults: None,
+            needs_session: false,
+        };
+        let key = |agent: &str, version: Option<&str>, cwd: &str, model: Option<&str>| {
+            let selected = model
+                .map(|model| BTreeMap::from([("model".to_owned(), model.to_owned())]))
+                .unwrap_or_default();
+            option_key(agent, version, Some(Path::new(cwd)), &selected).unwrap()
+        };
+        cache_options(&mut state, key("codex", Some("1"), "/a", None), empty());
+        cache_options(&mut state, key("claude", Some("1"), "/a", None), empty());
+        cache_options(&mut state, key("codex", Some("2"), "/a", None), empty());
+        assert!(!state
+            .options
+            .contains_key(&key("codex", Some("1"), "/a", None)));
+        assert!(state
+            .options
+            .contains_key(&key("claude", Some("1"), "/a", None)));
+        cache_options(&mut state, key("codex", None, "/a", None), empty());
+        assert!(state
+            .options
+            .contains_key(&key("codex", Some("2"), "/a", None)));
+
+        for index in 0..6 {
+            let cwd = format!("/folder{index}");
+            cache_options(&mut state, key("codex", Some("2"), &cwd, None), empty());
+        }
+        for model in ["x", "y"] {
+            cache_options(
+                &mut state,
+                key("codex", Some("2"), "/a", Some(model)),
+                empty(),
+            );
+        }
+        let codex = |state: &crate::home::State| {
+            state
+                .options
+                .keys()
+                .filter(|key| option_key_agent(key).as_deref() == Some("codex"))
+                .count()
+        };
+        assert_eq!(codex(&state), 8);
+        cache_options(&mut state, key("codex", Some("2"), "/b", None), empty());
+        assert_eq!(codex(&state), 8);
+        assert!(state
+            .options
+            .contains_key(&key("codex", Some("2"), "/b", None)));
+        assert!(!state
+            .options
+            .contains_key(&key("codex", Some("2"), "/a", Some("y"))));
+        assert!(state
+            .options
+            .contains_key(&key("codex", Some("2"), "/a", None)));
+    }
+
     #[tokio::test]
     async fn chosen_storage_folders_hold_new_quick_chats() {
         let root = tempfile::tempdir().unwrap();
@@ -2162,8 +2483,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn project_archive_only_changes_inactive_unpinned_roots_in_that_project() {
+    #[tokio::test]
+    async fn project_archive_only_changes_inactive_unpinned_roots_in_that_project() {
         let root = tempfile::tempdir().unwrap();
         let project = root.path().join("project");
         let other = root.path().join("other");
@@ -2208,15 +2529,17 @@ mod tests {
                 .unwrap();
             }
         }
-        let archive = || {
-            core.archive_project_threads(ProjectAddParams {
+        let archive = || async {
+            core.archive_project_threads_everywhere(ProjectArchiveParams {
+                thread_ids: None,
                 path: project.to_string_lossy().into_owned(),
             })
+            .await
             .unwrap()
             .archived_count
         };
-        assert_eq!(archive(), 2);
-        assert_eq!(archive(), 0);
+        assert_eq!(archive().await, 2);
+        assert_eq!(archive().await, 0);
         for (id, archived) in [
             ("first", true),
             ("second", true),
@@ -2617,8 +2940,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn archive_wakes_on_new_activity_and_returns_archived_ids() {
+    #[tokio::test]
+    async fn archive_wakes_on_new_activity_and_returns_archived_ids() {
         let root = tempfile::tempdir().unwrap();
         let project = files::normalize(root.path());
         let cwd = project.to_string_lossy().into_owned();
@@ -2661,7 +2984,11 @@ mod tests {
             .unwrap();
 
         let batch = core
-            .archive_project_threads(ProjectAddParams { path: cwd.clone() })
+            .archive_project_threads_everywhere(ProjectArchiveParams {
+                thread_ids: None,
+                path: cwd.clone(),
+            })
+            .await
             .unwrap();
         assert_eq!(batch.archived_count, 1);
         assert_eq!(batch.archived_thread_ids, vec![initial.id.clone()]);
@@ -2699,14 +3026,18 @@ mod tests {
         assert_eq!(needle(), vec![false]);
 
         let rebatch = core
-            .archive_project_threads(ProjectAddParams { path: cwd })
+            .archive_project_threads_everywhere(ProjectArchiveParams {
+                thread_ids: None,
+                path: cwd,
+            })
+            .await
             .unwrap();
         assert_eq!(rebatch.archived_count, 1);
         assert!(core.overlay(woken).archived);
     }
 
-    #[test]
-    fn search_follows_list_visibility_and_weights_archived_down() {
+    #[tokio::test]
+    async fn search_follows_list_visibility_and_weights_archived_down() {
         let root = tempfile::tempdir().unwrap();
         let folder = |name: &str| {
             let path = root.path().join(name);
@@ -2760,9 +3091,11 @@ mod tests {
         add("nested", &nested, false, "needleword");
         add("automated", &automated, true, "needleword");
         add("faint", &faint, false, &passing);
-        core.archive_project_threads(ProjectAddParams {
+        core.archive_project_threads_everywhere(ProjectArchiveParams {
+            thread_ids: None,
             path: shelf.to_string_lossy().into_owned(),
         })
+        .await
         .unwrap();
         let search = |include_hidden: bool, include_internal: bool| {
             core.search(verre_proto::rpc::SearchParams {

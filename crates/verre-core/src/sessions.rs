@@ -45,6 +45,15 @@ static NEXT_FAILURE: AtomicU64 = AtomicU64::new(0);
 #[derive(Default)]
 pub(crate) struct Sessions(Mutex<HashMap<String, Arc<Thread>>>);
 
+#[derive(Clone, Copy)]
+enum Release<'a> {
+    Idle(Duration),
+    Restart,
+    Edit(&'a ThreadRollbackParams),
+    Detach { force: bool },
+    Shutdown,
+}
+
 pub(crate) struct Thread {
     operations: AsyncMutex<()>,
     state: Mutex<Timeline>,
@@ -92,6 +101,7 @@ struct Timeline {
     /// `options` came from the agent's session, or were shown again when it ended, so they beat
     /// any cache.
     options_live: bool,
+    options_revision: u64,
     /// The session's latest options are not yet remembered for this thread.
     options_dirty: bool,
     /// What the thread showed before its session reported options that offer fewer, or the
@@ -114,11 +124,17 @@ struct Timeline {
     side_questions: usize,
     /// A live session added items since the timeline was last built from stored history.
     session_items: bool,
+    /// Ask the agent for a title once the first turn of this new session is confirmed.
+    title_requested: bool,
 }
 
 impl Sessions {
     pub(crate) fn get(&self, id: &str) -> Option<Arc<Thread>> {
         self.0.lock().unwrap().get(id).cloned()
+    }
+
+    pub(crate) fn remove(&self, id: &str) {
+        self.0.lock().unwrap().remove(id);
     }
 
     fn insert(&self, thread: Arc<Thread>) -> Arc<Thread> {
@@ -481,15 +497,9 @@ impl Core {
             .content
             .iter()
             .find_map(|block| match block {
-                ContentBlock::Text { text } if !text.trim().is_empty() => Some(
-                    text.trim()
-                        .lines()
-                        .next()
-                        .unwrap()
-                        .chars()
-                        .take(100)
-                        .collect(),
-                ),
+                ContentBlock::Text { text } if !text.trim().is_empty() => {
+                    Some(verre_agent_api::prompt_title(text))
+                }
                 _ => None,
             })
             .unwrap_or_else(|| "New thread".into());
@@ -560,6 +570,10 @@ impl Core {
         let mut state = Timeline::new(summary.clone());
         state.initial_options = initial_options;
         state.options_before = options_before;
+        state.title_requested = self.home.settings().auto_title
+            && agent
+                .snapshot()
+                .is_some_and(|info| info.capabilities.session_management.auto_title);
         match session.current_options() {
             Some(reported) => {
                 if options
@@ -748,6 +762,38 @@ impl Thread {
         }
     }
 
+    pub(crate) fn summary(&self) -> ThreadSummary {
+        self.state.lock().unwrap().summary.clone()
+    }
+
+    pub(crate) fn invalidate_idle_options(&self, core: &Core, agents: &BTreeSet<String>) {
+        let mut state = self.state.lock().unwrap();
+        if state.session.is_some()
+            || state.options_live
+            || !agents.contains(&state.summary.agent_id)
+        {
+            return;
+        }
+        if !state.options.is_empty() {
+            state.options.clear();
+            state.emit(
+                core,
+                ThreadEvent::Options {
+                    options: Vec::new(),
+                },
+            );
+        }
+        if !state.commands.is_empty() {
+            state.commands.clear();
+            state.emit(
+                core,
+                ThreadEvent::Commands {
+                    commands: Vec::new(),
+                },
+            );
+        }
+    }
+
     /// This thread's options came from its session during this run, so they beat any cache.
     pub(crate) fn options_reported(&self) -> bool {
         self.state.lock().unwrap().options_live
@@ -919,7 +965,11 @@ impl Thread {
             || state.summary.child_count != summary.child_count
             || state.summary.internal != summary.internal
             || state.summary.archived != summary.archived
-            || state.summary.resumable != resumable;
+            || state.summary.resumable != resumable
+            || (state.session.is_none() && state.summary.title != summary.title);
+        if state.session.is_none() {
+            state.summary.title.clone_from(&summary.title);
+        }
         state.summary.archived = summary.archived;
         state.summary.parent.clone_from(&summary.parent);
         state.summary.child_count = summary.child_count;
@@ -1003,13 +1053,24 @@ impl Thread {
         }
     }
 
-    pub(crate) fn items(&self, before: u64, limit: Option<u32>) -> ThreadItemsResult {
+    pub(crate) fn items(
+        &self,
+        before: u64,
+        after: Option<u64>,
+        limit: Option<u32>,
+    ) -> ThreadItemsResult {
         let mut state = self.state.lock().unwrap();
         state.last_access = Instant::now();
-        state.page(
-            state.items.partition_point(|item| item.ordinal < before),
-            limit,
-        )
+        let end = state.items.partition_point(|item| item.ordinal < before);
+        if let Some(after) = after {
+            let start = state.items[..end].partition_point(|item| item.ordinal <= after);
+            let stop = end.min(start + page_limit(limit, 200, 2000));
+            return ThreadItemsResult {
+                items: state.items[start..stop].to_vec(),
+                has_more: stop < end,
+            };
+        }
+        state.page(end, limit)
     }
 
     pub(crate) fn find(&self, query: &str) -> ThreadFindResult {
@@ -1037,13 +1098,23 @@ impl Thread {
                         ItemKind::AgentMessage { text, .. } => text.clone(),
                         _ => return None,
                     };
-                    Some((item.id.clone(), item.ordinal, text))
+                    Some((
+                        item.id.clone(),
+                        item.ordinal,
+                        text,
+                        matches!(item.kind, ItemKind::AgentMessage { .. }),
+                    ))
                 })
                 .collect()
         };
         let matches = messages
             .into_iter()
-            .filter_map(|(item_id, ordinal, text)| {
+            .filter_map(|(item_id, ordinal, text, markdown)| {
+                let text = if markdown {
+                    searchable_markdown(&text)
+                } else {
+                    text
+                };
                 let count = text.to_lowercase().matches(&needle).count();
                 (count > 0).then_some(ThreadFindMatch {
                     item_id,
@@ -1121,10 +1192,15 @@ impl Thread {
                 }
                 let summary = core.overlay(state.summary.clone());
                 let initial = state.vouch_confirmed(generation);
+                let title =
+                    std::mem::take(&mut state.title_requested).then(|| state.summary.clone());
                 drop(state);
                 core.push_thread(&summary, crate::push::PushKind::Finished);
                 core.publish(ServerEvent::ThreadCompleted { thread: summary });
                 self.turn_confirmed(&core, generation, initial);
+                if let Some(summary) = title {
+                    core.request_title(summary);
+                }
                 return true;
             }
             SessionEvent::Item(mut draft) => {
@@ -1200,6 +1276,7 @@ impl Thread {
                 None
             }
             SessionEvent::Options(options) => {
+                state.options_revision += 1;
                 if state.options_live && state.options == options {
                     return true;
                 }
@@ -1316,7 +1393,7 @@ impl Thread {
         let registry = core.registry();
         let agent = registry.get(&summary.agent_id)?;
         if change.is_some_and(|(id, _)| agent.resume_option_requires_detach(id)) {
-            self.release(false, Some(Duration::ZERO)).await?;
+            self.release(Release::Restart).await?;
         }
         let mut saved = core.home.read_state(|state| {
             state
@@ -1353,6 +1430,7 @@ impl Thread {
             .await;
         if let Err(error) = &result {
             if change.is_none() && error.code == ErrorCode::NotResumable {
+                let _listing = self.listing.lock().unwrap();
                 let mut state = self.state.lock().unwrap();
                 state.summary.resumable = false;
                 state.changed(&core);
@@ -1750,7 +1828,10 @@ impl Thread {
         let agent = registry.get(&agent_id)?;
         if !agent.resume_option_requires_detach(&params.option_id) && live {
             let session = self.attach(None).await?;
-            let generation = self.state.lock().unwrap().generation;
+            let (generation, revision) = {
+                let state = self.state.lock().unwrap();
+                (state.generation, state.options_revision)
+            };
             let result = core
                 .user_agent_call_on(&registry, &agent_id, || {
                     session.set_option(&params.option_id, &params.value)
@@ -1803,20 +1884,40 @@ impl Thread {
                             .unapplied_choices
                             .retain(|(choice, _)| *choice != id);
                     }
-                    {
+                    let returned = {
                         let mut state = self.state.lock().unwrap();
-                        if state.generation == generation
-                            && shows_model(&options, &params.option_id, &params.value)
-                        {
-                            state.vouched_options = Some((generation, options.clone()));
+                        if state.generation != generation || state.session.is_none() {
+                            return Ok(OptionsResult {
+                                options: state.options.clone(),
+                            });
                         }
-                    }
-                    if !self.handle(generation, SessionEvent::Options(options.clone())) {
-                        let options = self.state.lock().unwrap().options.clone();
-                        return Ok(OptionsResult { options });
-                    }
+                        let concurrent_update =
+                            state.options_revision != revision && state.options != options;
+                        let effective = if concurrent_update {
+                            state.options.clone()
+                        } else {
+                            options
+                        };
+                        if shows_model(&effective, &params.option_id, &params.value) {
+                            state.vouched_options = Some((generation, effective.clone()));
+                        }
+                        if !concurrent_update {
+                            let changed = state.options != effective;
+                            state.set_options(&effective);
+                            state.last_activity = Instant::now();
+                            if changed {
+                                state.emit(
+                                    &core,
+                                    ThreadEvent::Options {
+                                        options: effective.clone(),
+                                    },
+                                );
+                            }
+                        }
+                        effective
+                    };
                     self.remember_options(&core);
-                    return Ok(OptionsResult { options });
+                    return Ok(OptionsResult { options: returned });
                 }
                 Ok(_) => {
                     return Err(bad_request(format!(
@@ -1874,7 +1975,7 @@ impl Thread {
             if let Some((key, options)) = initial {
                 if let Err(error) = core
                     .home
-                    .change_state(|state| state.options.insert(key, options))
+                    .change_state(|state| crate::service::cache_options(state, key, options))
                 {
                     core.home
                         .log(&format!("Could not cache new session options: {error}"));
@@ -2002,6 +2103,18 @@ impl Thread {
         Ok(())
     }
 
+    pub(crate) fn set_native_title(&self, title: String) {
+        let core = self.core();
+        let mut state = self.state.lock().unwrap();
+        if state.summary.title == title {
+            return;
+        }
+        state.summary.title = title;
+        state.summary.internal = crate::storage::classified(&state.summary);
+        let thread = core.overlay(state.summary.clone());
+        state.emit(&core, ThreadEvent::Summary { thread });
+    }
+
     pub(crate) fn overlay_changed(&self) -> ThreadSummary {
         let core = self.core();
         let mut state = self.state.lock().unwrap();
@@ -2032,17 +2145,8 @@ impl Thread {
 
     pub(crate) async fn detach(&self, force: bool) -> Result<()> {
         let _operation = self.operations.lock().await;
-        let background = self.background_processes();
-        if !force && background > 0 {
-            return Err(AgentError::new(
-                ErrorCode::BackgroundWork,
-                format!(
-                    "{background} background process(es) in this agent runtime are still running"
-                ),
-            ));
-        }
         let agent_id = self.state.lock().unwrap().summary.agent_id.clone();
-        self.release(false, None).await?;
+        self.release(Release::Detach { force }).await?;
         let core = self.core();
         core.registry()
             .release_requested(&agent_id, || core.sessions.has_live(&agent_id))
@@ -2050,11 +2154,7 @@ impl Thread {
         Ok(())
     }
 
-    pub(crate) async fn rollback(
-        &self,
-        before_turn_id: &str,
-        last_seen_user_message_id: &str,
-    ) -> Result<ThreadOpenResult> {
+    pub(crate) async fn rollback(&self, params: &ThreadRollbackParams) -> Result<ThreadOpenResult> {
         let _operation = self.operations.lock().await;
         let summary = self.state.lock().unwrap().editable_history()?;
         let core = self.core();
@@ -2067,20 +2167,11 @@ impl Thread {
         let _history_guard = core.history_edits.write().await;
         let requires_detach = agent.rollback_requires_detach();
         if requires_detach {
-            self.release(false, Some(Duration::ZERO)).await?;
+            self.release(Release::Edit(params)).await?;
         }
         let last_seen_native_id = {
             let state = self.state.lock().unwrap();
-            state.editable_history()?;
-            let latest = state
-                .items
-                .iter()
-                .rfind(|item| matches!(item.kind, ItemKind::UserMessage { .. }));
-            if !latest.is_some_and(|item| item.id == last_seen_user_message_id) {
-                return Err(bad_request(
-                    "The conversation changed. Reopen the message and try again",
-                ));
-            }
+            state.check_rollback(params)?;
             if requires_detach && state.session.is_some() {
                 return Err(AgentError::new(
                     ErrorCode::Busy,
@@ -2089,15 +2180,15 @@ impl Thread {
             }
             state
                 .native_user_ids
-                .get(last_seen_user_message_id)
-                .map_or(last_seen_user_message_id, String::as_str)
+                .get(&params.last_seen_user_message_id)
+                .map_or(params.last_seen_user_message_id.as_str(), String::as_str)
                 .to_owned()
         };
         core.user_agent_call_on(&registry, &summary.agent_id, || {
             agent.rollback_conversation(
                 &summary.native_id,
                 summary.cwd.as_deref().map(Path::new),
-                before_turn_id,
+                &params.before_turn_id,
                 &last_seen_native_id,
             )
         })
@@ -2214,9 +2305,13 @@ impl Thread {
         session.map_or(0, |session| session.background_processes())
     }
 
-    async fn release(&self, force: bool, idle: Option<Duration>) -> Result<()> {
+    async fn release(&self, reason: Release<'_>) -> Result<()> {
         let core = self.core();
-        let automatic = idle.is_some_and(|idle| !idle.is_zero());
+        let idle = match reason {
+            Release::Idle(duration) => Some(duration),
+            Release::Restart => Some(Duration::ZERO),
+            _ => None,
+        };
         let agent_id = {
             let state = self.state.lock().unwrap();
             if state.session.is_none() {
@@ -2234,18 +2329,9 @@ impl Thread {
             None
         };
         let background = self.background_processes();
-        if idle.is_some() && background > 0 {
-            if automatic {
-                return Ok(());
-            }
-            return Err(AgentError::new(
-                ErrorCode::BackgroundWork,
-                "Wait for the agent's background processes before editing history",
-            ));
-        }
         if idle.is_some() {
             if let Err(error) = self.ensure_switchable().await {
-                if automatic {
+                if matches!(reason, Release::Idle(_)) {
                     return Ok(());
                 }
                 return Err(error);
@@ -2253,7 +2339,23 @@ impl Thread {
         }
         let (session, id) = {
             let mut state = self.state.lock().unwrap();
-            if !force && !state.pending.is_empty() {
+            if let Release::Edit(params) = reason {
+                state.check_rollback(params)?;
+            }
+            if background > 0 {
+                match reason {
+                    Release::Idle(_) => return Ok(()),
+                    Release::Shutdown | Release::Detach { force: true } => {}
+                    Release::Edit(params) if params.allow_background_release == Some(true) => {}
+                    _ => {
+                        return Err(AgentError::new(
+                            ErrorCode::BackgroundWork,
+                            format!("{background} background process(es) in this agent runtime are still running"),
+                        ));
+                    }
+                }
+            }
+            if !matches!(reason, Release::Shutdown) && !state.pending.is_empty() {
                 return Err(AgentError::new(
                     ErrorCode::Busy,
                     "Thread has unanswered requests",
@@ -2276,11 +2378,12 @@ impl Thread {
             (session, state.summary.id.clone())
         };
         self.remember_options(&core);
-        let reason = match (force, idle) {
-            (true, _) => "shutdown",
-            (false, Some(idle)) if idle.is_zero() => "history edit",
-            (false, Some(_)) => "idle",
-            (false, None) => "user detach",
+        let reason = match reason {
+            Release::Shutdown => "shutdown",
+            Release::Edit(_) => "history edit",
+            Release::Restart => "option change",
+            Release::Idle(_) => "idle",
+            Release::Detach { .. } => "user detach",
         };
         core.home.log(&format!(
             "Released {id} ({reason}); {background} background process(es) were running"
@@ -2296,7 +2399,7 @@ impl Thread {
             return;
         };
         if let Some(idle) = idle {
-            let _ = self.release(false, Some(idle)).await;
+            let _ = self.release(Release::Idle(idle)).await;
         }
         let mut state = self.state.lock().unwrap();
         if let Some(session) = &state.session {
@@ -2312,7 +2415,7 @@ impl Thread {
 
     pub(crate) async fn shutdown(&self) {
         let _operation = self.operations.lock().await;
-        let _ = self.release(true, None).await;
+        let _ = self.release(Release::Shutdown).await;
     }
 
     pub(crate) fn raw(&self, params: ThreadRawParams) -> Result<ThreadRawResult> {
@@ -2454,6 +2557,7 @@ impl Timeline {
             index_dirty: false,
             history_part: None,
             options_live: false,
+            options_revision: 0,
             options_dirty: false,
             options_before: None,
             vouched_options: None,
@@ -2462,6 +2566,7 @@ impl Timeline {
             history_reload_needed: false,
             side_questions: 0,
             session_items: false,
+            title_requested: false,
         }
     }
 
@@ -2536,6 +2641,27 @@ impl Timeline {
             ));
         }
         Ok(self.summary.clone())
+    }
+
+    fn check_rollback(&self, params: &ThreadRollbackParams) -> Result<()> {
+        self.editable_history()?;
+        let mut messages = self
+            .items
+            .iter()
+            .rev()
+            .filter(|item| matches!(item.kind, ItemKind::UserMessage { .. }));
+        if !messages
+            .clone()
+            .next()
+            .is_some_and(|item| item.id == params.last_seen_user_message_id)
+            || (self.session.is_some()
+                && !messages.any(|item| item.turn_id.as_ref() == Some(&params.before_turn_id)))
+        {
+            return Err(bad_request(
+                "The conversation changed. Reopen the message and try again",
+            ));
+        }
+        Ok(())
     }
 
     fn can_release_idle(&self, idle: Duration) -> bool {
@@ -3199,6 +3325,27 @@ fn rollback_reload_error(error: AgentError) -> AgentError {
     )
 }
 
+fn searchable_markdown(text: &str) -> String {
+    use pulldown_cmark::{Event, Options, Parser, TagEnd};
+    let mut visible = String::with_capacity(text.len());
+    for event in Parser::new_ext(
+        text,
+        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS,
+    ) {
+        match event {
+            Event::Text(s) | Event::Code(s) | Event::Html(s) | Event::InlineHtml(s) => {
+                visible.push_str(&s)
+            }
+            Event::End(
+                TagEnd::Link | TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough,
+            ) => (),
+            Event::End(_) | Event::SoftBreak | Event::HardBreak | Event::Rule => visible.push('\n'),
+            _ => (),
+        }
+    }
+    visible
+}
+
 fn new_summary(
     agent_id: &str,
     native_id: &str,
@@ -3742,6 +3889,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn find_visible_text_and_page_both_directions() {
+        let body = searchable_markdown("a **bold** [label](https://hidden.test) and `x_y`");
+        assert!(body.contains("a bold label and x_y"));
+        assert!(!body.contains("hidden.test"));
+        let (_root, core) = test_core();
+        let mut state = Timeline::new(new_summary("fake", "test", "test".into(), None));
+        for i in 1..=10 {
+            state.item(user(&i.to_string(), None, "message"));
+        }
+        let thread = Thread::new(&core, state);
+        let older = thread.items(7, None, Some(2));
+        assert_eq!(older.items[0].ordinal, 5);
+        assert!(older.has_more);
+        let newer = thread.items(7, Some(2), Some(2));
+        assert_eq!(newer.items[0].ordinal, 3);
+        assert!(newer.has_more);
+        assert!(!thread.items(7, Some(4), Some(2)).has_more);
+        assert!(thread.items(7, Some(9), Some(2)).items.is_empty());
+    }
+
     fn test_core() -> (tempfile::TempDir, Arc<Core>) {
         let root = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open(root.path().join(".verre"), root.path().into()).unwrap();
@@ -3966,7 +4134,7 @@ mod tests {
             .unwrap();
         let (thread, generation) = attached_to(&core, Quiet { stuck: true });
         thread.handle(generation, SessionEvent::Options(options(&["mode"], "")));
-        let release = thread.release(false, None);
+        let release = thread.release(Release::Detach { force: false });
         assert!(tokio::time::timeout(Duration::from_millis(50), release)
             .await
             .is_err());
@@ -4142,5 +4310,154 @@ mod tests {
             SessionEvent::Options(options(&["model", "permissions"], "pro")),
         );
         assert_eq!(remembered(&core), ["model", "permissions"]);
+    }
+
+    #[tokio::test]
+    async fn set_option_vouches_when_adapter_emits_same_options_before_returning() {
+        struct OptionSession {
+            emitted: Mutex<Option<Vec<ConfigOption>>>,
+            returned: Vec<ConfigOption>,
+            thread: Mutex<Option<std::sync::Weak<Thread>>>,
+            generation: u64,
+        }
+        #[verre_agent_api::async_trait]
+        impl Session for OptionSession {
+            fn native_id(&self) -> &str {
+                "c1"
+            }
+            async fn send(&self, _: Vec<ContentBlock>) -> Result<()> {
+                Ok(())
+            }
+            async fn interrupt(&self) -> Result<()> {
+                Ok(())
+            }
+            async fn set_option(&self, _: &str, _: &str) -> Result<Vec<ConfigOption>> {
+                if let (Some(emitted), Some(thread)) = (
+                    self.emitted.lock().unwrap().take(),
+                    self.thread
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .and_then(std::sync::Weak::upgrade),
+                ) {
+                    thread.handle(self.generation, SessionEvent::Options(emitted));
+                }
+                Ok(self.returned.clone())
+            }
+            async fn respond(&self, _: &str, _: RequestResolution) -> Result<()> {
+                Ok(())
+            }
+            async fn detach(&self) {}
+            fn wire_log(&self) -> Arc<verre_agent_api::WireLog> {
+                Arc::new(verre_agent_api::WireLog::new(1024))
+            }
+        }
+
+        struct DummyAgent;
+        #[verre_agent_api::async_trait]
+        impl verre_agent_api::Agent for DummyAgent {
+            fn id(&self) -> &str {
+                "antigravity"
+            }
+            async fn info(&self) -> verre_proto::AgentInfo {
+                unreachable!()
+            }
+            async fn authenticate(&self, _: &str) -> Result<verre_proto::rpc::AuthenticateResult> {
+                unreachable!()
+            }
+            async fn options(
+                &self,
+                _: Option<&Path>,
+                _: &BTreeMap<String, String>,
+            ) -> Result<verre_agent_api::AgentOptions> {
+                unreachable!()
+            }
+            async fn list(&self, _: Option<String>) -> Result<verre_agent_api::SessionPage> {
+                unreachable!()
+            }
+            async fn read(&self, _: &str, _: Option<&Path>) -> Result<verre_agent_api::Transcript> {
+                unreachable!()
+            }
+            async fn start(
+                &self,
+                _: verre_agent_api::StartRequest,
+                _: verre_agent_api::EventSink,
+            ) -> Result<Arc<dyn Session>> {
+                unreachable!()
+            }
+            async fn attach(
+                &self,
+                _: &str,
+                _: Option<&Path>,
+                _: verre_agent_api::EventSink,
+            ) -> Result<Arc<dyn Session>> {
+                unreachable!()
+            }
+            async fn shutdown(&self) {}
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(root.path().join(".verre"), root.path().into()).unwrap();
+        let registry = crate::registry::Registry::new([
+            Arc::new(DummyAgent) as Arc<dyn verre_agent_api::Agent>
+        ])
+        .unwrap();
+        let core = Core::new(home, registry);
+        core.store
+            .set_thread_options(
+                "antigravity:c1",
+                &options(&["model", "thought_level", "mode"], "pro"),
+            )
+            .unwrap();
+
+        // Case 1: Adapter emits the exact same reduced option list before set_option returns.
+        let switched = options(&["model", "mode"], "flash");
+        let session = Arc::new(OptionSession {
+            emitted: Mutex::new(Some(switched.clone())),
+            returned: switched.clone(),
+            thread: Mutex::new(None),
+            generation: 0,
+        });
+        let mut state = Timeline::new(new_summary("antigravity", "c1", "c1".into(), None));
+        state.session = Some(session.clone());
+        state.summary.live = true;
+        state.show_options(&options(&["model", "thought_level", "mode"], "pro"));
+        let thread = Arc::new(Thread::new(&core, state));
+        *session.thread.lock().unwrap() = Some(Arc::downgrade(&thread));
+        let result = thread
+            .set_option(ThreadSetOptionParams {
+                thread_id: "antigravity:c1".into(),
+                option_id: "model".into(),
+                value: "flash".into(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(result.options, switched);
+        assert_eq!(remembered(&core), ["model", "mode"]);
+
+        // Case 2: A newer concurrent event with different options wins over the stale return value.
+        let newer = options(&["model", "mode"], "pro");
+        let stale = options(&["model", "mode"], "flash");
+        let session2 = Arc::new(OptionSession {
+            emitted: Mutex::new(Some(newer.clone())),
+            returned: stale,
+            thread: Mutex::new(None),
+            generation: 0,
+        });
+        let mut state2 = Timeline::new(new_summary("antigravity", "c1", "c1".into(), None));
+        state2.session = Some(session2.clone());
+        state2.summary.live = true;
+        let thread2 = Arc::new(Thread::new(&core, state2));
+        *session2.thread.lock().unwrap() = Some(Arc::downgrade(&thread2));
+        let result2 = thread2
+            .set_option(ThreadSetOptionParams {
+                thread_id: "antigravity:c1".into(),
+                option_id: "model".into(),
+                value: "flash".into(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(result2.options, newer);
+        assert_eq!(thread2.state.lock().unwrap().options, newer);
     }
 }

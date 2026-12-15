@@ -39,15 +39,17 @@ import { ariaShortcut, formatShortcut, useBinding } from "~/lib/keyboard";
 import { cn, copyText } from "~/lib/utils";
 import { RpcFailure } from "~/api/protocol";
 import { type SidebarScope, setSidebarGroupOpen, setSidebarScope, setSidebarProject, THREAD_SOURCES, usePrefs } from "~/state/prefs";
-import { actions, compareActive, hasUnseenFailure, hiddenProjectKeys, isActiveRootThread, isCatalogStub, needsThreadAttention, useIsLocalDesktop, useStore } from "~/state/store";
+import { actions, compareActive, hasUnseenFailure, hiddenProjectKeys, isActiveRootThread, isCatalogStub, needsThreadAttention, useCanManageHost, useIsLocalDesktop, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
 import { ProjectIcon, ProjectIconDialog } from "~/ext/project/ProjectIcon";
 import { UsageOverviewButton } from "../chat/RateLimits";
+import { DeleteThreadDialog } from "../DeleteThreadDialog";
 import { FolderBrowser } from "../FolderBrowser";
 import { useNow } from "../hooks";
 import { RenameDialog } from "../RenameDialog";
 import { projectActivityAt } from "../chat/ProjectPicker";
+import { ThreadDeleteMenuItem, ThreadResumeMenuItem, toggleThreadArchive } from "../ThreadMenuActions";
 import { Button } from "../ui/button";
 import { OverlayScrollArea } from "~/ext/ui/OverlayScrollArea";
 import {
@@ -78,6 +80,7 @@ const QUICK_KEY = "\u0000quick";
 const rowBase =
   "group/sidebar-row relative flex w-full cursor-pointer select-none items-center gap-2.5 overflow-hidden rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
 
+/** The word appears only when the row has room to spare, so a status never squeezes the title. */
 function StatusLabel({ thread, iconOnly }: { thread: ThreadSummary; iconOnly?: boolean }) {
   const t = useT();
   const status =
@@ -91,9 +94,13 @@ function StatusLabel({ thread, iconOnly }: { thread: ThreadSummary; iconOnly?: b
   if (!status || thread.status === "idle") return null;
   const label = t(`status.${thread.status}`);
   return (
-    <span className={cn("inline-flex items-center gap-1 text-xs font-medium", status.className)} title={iconOnly ? label : undefined}>
-      <status.Icon className={cn(iconOnly ? "size-3.5" : "size-3", status.spin && "animate-spin")} aria-label={iconOnly ? label : undefined} />
-      {iconOnly ? null : label}
+    <span className={cn("inline-flex items-center gap-1 text-xs font-medium", status.className)} title={label}>
+      <status.Icon className={cn("size-3.5", status.spin && "animate-spin")} aria-label={label} />
+      {iconOnly ? null : (
+        <span aria-hidden className="hidden @min-[20rem]:inline">
+          {label}
+        </span>
+      )}
     </span>
   );
 }
@@ -172,22 +179,8 @@ function byPinThenRecent(a: ThreadSummary, b: ThreadSummary) {
 }
 
 const RenameContext = createContext<(thread: ThreadSummary) => void>(() => undefined);
+const DeleteContext = createContext<(thread: ThreadSummary) => void>(() => undefined);
 
-function toggleThreadArchive(thread: ThreadSummary, t: ReturnType<typeof useT>) {
-  const next = !thread.archived;
-  const wasUnread = next && !!useStore.getState().unreadCompleted[thread.id];
-  void actions.updateThread(thread.id, { archived: next }).then((ok) => {
-    if (ok && next) {
-      toast.info(t("thread.archivedToast"), {
-        label: t("common.undo"),
-        onClick: () =>
-          void actions.updateThread(thread.id, { archived: false }).then((restored) => {
-            if (restored && wasUnread) actions.restoreUnread(thread.id);
-          }),
-      });
-    }
-  });
-}
 function copy(text: string, t: ReturnType<typeof useT>) {
   void copyText(text).then((ok) => (ok ? toast.success(t("common.copied")) : undefined));
 }
@@ -197,6 +190,7 @@ function ThreadMenuItems({ thread }: { thread: ThreadSummary }) {
   const local = useIsLocalDesktop();
   const app = useStore((s) => s.app);
   const rename = useContext(RenameContext);
+  const remove = useContext(DeleteContext);
   const cwd = thread.cwd?.trim() ? thread.cwd : null;
   const projects = useStore((s) => s.projects);
   const quick = isQuickChatFolder(cwd, projects, app);
@@ -236,6 +230,7 @@ function ThreadMenuItems({ thread }: { thread: ThreadSummary }) {
               {t("open.folder")}
             </MenuItem>
           ) : null}
+          {local ? <ThreadResumeMenuItem thread={thread} cwd={cwd} /> : null}
         </>
       ) : null}
       <MenuSeparator />
@@ -243,6 +238,7 @@ function ThreadMenuItems({ thread }: { thread: ThreadSummary }) {
         <CopyIcon />
         {t("thread.copyId")}
       </MenuItem>
+      {!local ? <ThreadResumeMenuItem thread={thread} cwd={cwd} /> : null}
       {cwd ? (
         <MenuItem onClick={() => copy(cwd, t)}>
           <CopyIcon />
@@ -264,6 +260,7 @@ function ThreadMenuItems({ thread }: { thread: ThreadSummary }) {
           {t("thread.detach")}
         </MenuItem>
       ) : null}
+      <ThreadDeleteMenuItem thread={thread} onDelete={remove} />
     </>
   );
 }
@@ -312,7 +309,7 @@ const ThreadRow = memo(function ThreadRow({
         title={context ? `${thread.title} · ${thread.cwd ?? context}` : thread.title}
         className={cn(
           rowBase,
-          "h-[30px] pe-2.5",
+          "@container h-[30px] pe-2.5",
           inProject
             ? parentId
               ? "ps-6"
@@ -357,7 +354,7 @@ const ThreadRow = memo(function ThreadRow({
             onKeyDown={(event) => (event.key === "Enter" || event.key === " ") && toggle(event)}
             className={cn(
               "inline-flex h-5 shrink-0 items-center gap-0.5 rounded px-1 text-[11px] tabular-nums text-sidebar-muted-foreground/80 outline-none transition-opacity hover:bg-sidebar-row-active hover:text-sidebar-foreground focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-ring",
-              childrenOpen ? "opacity-100" : "opacity-0 group-focus-within/sidebar-row:opacity-100 group-hover/sidebar-row:opacity-100 pointer-coarse:opacity-100",
+              !childrenOpen && "hidden group-focus-within/sidebar-row:inline-flex group-hover/sidebar-row:inline-flex pointer-coarse:inline-flex",
             )}
           >
             <ChevronDownIcon className={cn("size-3 transition-transform", !childrenOpen && "-rotate-90")} />
@@ -485,21 +482,32 @@ const ProjectHeader = memo(function ProjectHeader({ row }: { row: Extract<Sideba
   const [iconOpen,setIconOpen]=useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [archiving, setArchiving] = useState(false);
-  const archive = async () => {
+  const archive = async (threadIds?: string[]) => {
+    if (archiving) return;
     setArchiving(true);
     try {
-      const result = await actions.archiveProjectThreads(project.path);
+      const result = await actions.archiveProjectThreads(project.path, threadIds);
       const archivedCount = result.archivedCount;
       const archivedThreadIds = result.archivedThreadIds ?? [];
-      if (archivedCount === 0) {
+      const failed = Object.keys(result.failures ?? {});
+      if (failed.length) {
+        toast.error(t("sidebar.archiveFailed", { count: failed.length }) + " " + result.failures[failed[0]!]!, {
+          label: t("common.retry"),
+          onClick: () => void archive(failed),
+        });
+      }
+      if (archivedCount === 0 && !failed.length) {
         toast.info(t("sidebar.archiveProjectEmpty"));
-      } else {
+      } else if (archivedCount) {
         toast.success(
           t("sidebar.archiveProjectDone", { count: archivedCount }),
           archivedThreadIds.length > 0
             ? {
                 label: t("common.undo"),
-                onClick: () => void actions.setThreadsArchived(archivedThreadIds, false),
+                onClick: () =>
+                  void actions.setThreadsArchived(archivedThreadIds, false).then(({ failed: undoFailed, firstError }) => {
+                    if (undoFailed.length && firstError) toast.error(firstError);
+                  }),
               }
             : undefined,
         );
@@ -709,7 +717,7 @@ function HeadingRow({ row }: { row: Extract<SidebarRow, { kind: "heading" }> }) 
 
 function AddProjectButton() {
   const t = useT();
-  const local = useIsLocalDesktop();
+  const local = useCanManageHost();
   const [open, setOpen] = useState(false);
   if (!local) return null;
   return (
@@ -1117,6 +1125,7 @@ export function SidebarContent() {
   const scope = usePrefs((s) => s.sidebarScope);
   const minute = Math.floor(now / 60_000);
   const [renaming, setRenaming] = useState<ThreadSummary | null>(null);
+  const [deleting, setDeleting] = useState<ThreadSummary | null>(null);
 
   const filtering = filters.agentIds.length > 0 || filters.sources.length > 0;
   const scoped = scope === "verre";
@@ -1529,6 +1538,7 @@ export function SidebarContent() {
 
   return (
     <RenameContext value={setRenaming}>
+      <DeleteContext value={setDeleting}>
       <div data-sidebar-surface className="flex h-full min-h-0 flex-col select-none">
         <div {...drag} className={cn("flex h-(--workspace-topbar-height) shrink-0 items-center gap-1 ps-4 pe-2", chromeClass)}>
           {brand ? (
@@ -1642,8 +1652,16 @@ export function SidebarContent() {
         </footer>
       </div>
       {renaming ? (
-        <RenameDialog open onOpenChange={(open) => !open && setRenaming(null)} threadId={renaming.id} title={renaming.title} />
+        <RenameDialog
+          open
+          onOpenChange={(open) => !open && setRenaming(null)}
+          threadId={renaming.id}
+          agentId={renaming.agentId}
+          title={renaming.title}
+        />
       ) : null}
+      {deleting ? <DeleteThreadDialog thread={deleting} onOpenChange={(open) => !open && setDeleting(null)} /> : null}
+      </DeleteContext>
     </RenameContext>
   );
 }

@@ -92,6 +92,16 @@ impl Antigravity {
         })
     }
 
+    fn forget_cached(&self, native_id: &str) {
+        self.acp_records
+            .lock()
+            .unwrap()
+            .retain(|record| record.native_id != native_id);
+        for cache in self.caches.iter() {
+            *cache.lock().unwrap() = ListCache::default();
+        }
+    }
+
     /// Whether CLI sessions the agent did not list can be continued. Before the agent has started
     /// in this process, being installed is the best guess, so a scan that never asked it (or a
     /// listing that came back empty) does not turn every session read-only; `attach` corrects a
@@ -287,6 +297,12 @@ impl Agent for Antigravity {
         self.acp.fork(native_id, cwd, turn_id, sink).await
     }
 
+    async fn delete(&self, native_id: &str, cwd: Option<&Path>) -> Result<()> {
+        self.acp.delete(native_id, cwd).await?;
+        self.forget_cached(native_id);
+        Ok(())
+    }
+
     async fn shutdown(&self) {
         self.acp.shutdown().await;
     }
@@ -435,5 +451,39 @@ mod tests {
             assert_eq!(sessions[1].native_id, "desktop");
             assert!(!sessions[1].resumable);
         }
+    }
+
+    #[tokio::test]
+    async fn forgetting_a_deleted_session_removes_it_from_offline_listings() {
+        let home = tempfile::tempdir().unwrap();
+        let adapter = Antigravity::new(
+            AcpAgent::new(
+                "antigravity",
+                "Antigravity",
+                SpawnSpec::new(std::env::current_exe().unwrap()),
+            ),
+            home.path().into(),
+        );
+        adapter.acp_records.lock().unwrap().push(sample_record(
+            "gone",
+            "Deleted",
+            ThreadSource::Cli,
+        ));
+        assert!(adapter
+            .list_without_runtime()
+            .await
+            .unwrap()
+            .unwrap()
+            .sessions
+            .iter()
+            .any(|record| record.native_id == "gone"));
+        adapter.forget_cached("gone");
+        assert!(adapter
+            .list_without_runtime()
+            .await
+            .unwrap()
+            .unwrap()
+            .sessions
+            .is_empty());
     }
 }

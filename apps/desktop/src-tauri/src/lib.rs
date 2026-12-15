@@ -1,6 +1,7 @@
 mod autostart;
 mod core;
 mod ext;
+mod files;
 mod fonts;
 mod updater;
 
@@ -42,6 +43,9 @@ pub(crate) struct CoreShutdown(pub(crate) Mutex<Option<ShutdownHandle>>);
 struct BadgeState(AtomicU32);
 
 struct LocalOrigin(String);
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) struct InstanceTag(Option<String>);
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -96,6 +100,9 @@ pub fn run() -> Result<()> {
     }
     let app = builder
         .invoke_handler(tauri::generate_handler![
+            files::save_download,
+            files::open_host,
+            files::desktop_recovery,
             list_font_families,
             launch_at_login,
             set_launch_at_login,
@@ -121,6 +128,12 @@ pub fn run() -> Result<()> {
         })
         .setup(move |app| {
             let tag = tag.as_deref();
+            #[cfg(not(target_os = "macos"))]
+            app.manage(InstanceTag(tag.map(str::to_owned)));
+            #[cfg(not(target_os = "macos"))]
+            if let Some(dir) = verre_home(app.handle()).filter(|_| tag.is_none()) {
+                std::thread::spawn(move || remove_stale_instances(&dir.join("webview-instances")));
+            }
             let handle_app = app.handle().clone();
             let core = tauri::async_runtime::block_on(crate::core::start());
             let (language_rx, lang) = match core {
@@ -131,6 +144,7 @@ pub fn run() -> Result<()> {
                             Arc::downgrade(&core_arc),
                         )));
                     }
+                    app.manage(handle.embedded_core.clone());
                     app.manage(CoreShutdown(Mutex::new(handle.shutdown.take())));
                     app.manage(BadgeState(AtomicU32::new(0)));
                     let language_rx = handle.language_rx.clone();
@@ -442,17 +456,74 @@ fn window_builder<'app>(
     {
         builder.incognito(true)
     }
+    #[cfg(target_os = "windows")]
+    let builder = builder.additional_browser_args(BROWSER_ARGS);
     #[cfg(not(target_os = "macos"))]
     {
-        if let Some(dir) = verre_home(app) {
-            let data = match tag {
-                Some(tag) => dir.join("webview-instances").join(tag),
-                None => dir.join("webview"),
-            };
+        if let Some(data) = webview_data_dir(app, tag) {
             return builder.data_directory(data);
         }
         builder
     }
+}
+
+/// wry's defaults plus a bounded HTTP cache: the page itself comes from the core, so the cache
+/// would otherwise grow with nothing to gain. Every window sharing a profile needs the same
+/// arguments.
+#[cfg(target_os = "windows")]
+pub(crate) const BROWSER_ARGS: &str =
+    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disk-cache-size=16777216";
+
+/// Removes the window profiles of side-by-side builds and `--new-instance` windows that nobody
+/// opened for two weeks. A profile still in use keeps its lock file and is left alone.
+#[cfg(not(target_os = "macos"))]
+fn remove_stale_instances(dir: &std::path::Path) {
+    const STALE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir())
+            || last_change(&path).is_none_or(|at| !at.elapsed().is_ok_and(|age| age >= STALE))
+        {
+            continue;
+        }
+        match std::fs::remove_file(path.join("EBWebView").join("lockfile")) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => continue,
+            _ => {}
+        }
+        let _ = std::fs::remove_dir_all(&path);
+    }
+}
+
+/// When a file in `dir` last changed, or the folder itself when it holds none.
+#[cfg(not(target_os = "macos"))]
+fn last_change(dir: &std::path::Path) -> Option<std::time::SystemTime> {
+    let mut newest = None;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        for entry in std::fs::read_dir(&current).into_iter().flatten().flatten() {
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            if metadata.is_dir() {
+                stack.push(entry.path());
+            } else {
+                newest = newest.max(metadata.modified().ok());
+            }
+        }
+    }
+    newest.or_else(|| std::fs::symlink_metadata(dir).ok()?.modified().ok())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn webview_data_dir(app: &AppHandle, tag: Option<&str>) -> Option<PathBuf> {
+    let dir = verre_home(app)?;
+    Some(match tag {
+        Some(tag) => dir.join("webview-instances").join(tag),
+        None => dir.join("webview"),
+    })
 }
 
 /// Places the traffic lights so they are centred in the page's top strip. tao grows the title bar
@@ -514,6 +585,12 @@ fn watch_window_close(window: &WebviewWindow, core: Weak<Core>) {
                 api.prevent_close();
                 let _ = w.hide();
                 report_hidden(&w, true);
+            } else {
+                for (label, remote) in w.app_handle().webview_windows() {
+                    if label.starts_with("host-") {
+                        let _ = remote.close();
+                    }
+                }
             }
         }
     });
@@ -815,6 +892,15 @@ fn build_tray(
                 show_main_window(tray.app_handle());
             }
         });
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder
+            .icon(tauri::image::Image::from_bytes(include_bytes!(
+                "../icons/menu.png"
+            ))?)
+            .icon_as_template(true);
+    }
+    #[cfg(not(target_os = "macos"))]
     if let Some(icon) = app.default_window_icon() {
         builder = builder.icon(icon.clone());
     }
@@ -852,6 +938,44 @@ pub(crate) fn open_external(app: &AppHandle, url: &Url) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn unused_window_profiles_go_after_two_weeks() {
+        let root = tempfile_dir();
+        let instances = root.join("webview-instances");
+        let profile = |name: &str, days: u64| {
+            let dir = instances.join(name).join("EBWebView").join("Default");
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = std::fs::File::create(dir.join("Cache")).unwrap();
+            file.set_modified(
+                std::time::SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60),
+            )
+            .unwrap();
+        };
+        profile("old-build", 20);
+        profile("recent-build", 3);
+        std::fs::write(instances.join("note.txt"), "kept").unwrap();
+        remove_stale_instances(&instances);
+        assert!(!instances.join("old-build").exists());
+        assert!(instances.join("recent-build").exists());
+        assert!(instances.join("note.txt").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn tempfile_dir() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "verre-desktop-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
 
     #[test]
     fn instance_tags_and_titles_distinguish_parallel_builds() {
@@ -956,5 +1080,17 @@ mod tests {
             .as_chunks::<4>()
             .0
             .contains(&[255, 255, 255, 255]));
+    }
+
+    #[test]
+    fn macos_menu_bar_template_icon_decodes_as_monochrome() {
+        let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/menu.png")).unwrap();
+        assert_eq!((icon.width(), icon.height()), (36, 36));
+        assert!(icon
+            .rgba()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|&[r, g, b, a]| a == 0 || (r == 0 && g == 0 && b == 0)));
     }
 }

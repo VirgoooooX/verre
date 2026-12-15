@@ -3,8 +3,8 @@ use std::{collections::BTreeMap, path::Path, sync::Arc, time::Instant};
 use verre_agent_api::Result;
 use verre_proto::{
     rpc::{AgentOptionsParams, AgentOptionsResult, ServerEvent},
-    AuthState, ConfigCategory, ConfigOption, ItemKind, NoticeLevel, StopReason, ThreadStatus,
-    ThreadSummary, ToolStatus,
+    ConfigCategory, ConfigOption, ItemKind, NoticeLevel, StopReason, ThreadStatus, ThreadSummary,
+    ToolStatus,
 };
 
 use crate::{files, now, workspace, Core};
@@ -22,7 +22,7 @@ pub(crate) struct ObservedChildStatus {
 
 impl Core {
     pub(crate) async fn agent_options_with_defaults(
-        &self,
+        self: &Arc<Self>,
         params: AgentOptionsParams,
     ) -> Result<AgentOptionsResult> {
         let mut result = self.agent_options(params.clone()).await?;
@@ -39,61 +39,6 @@ impl Core {
         Ok(result)
     }
 
-    pub(crate) async fn refresh_passive_options_on_start(self: Arc<Self>) {
-        let has_passive = self.registry().all().into_iter().any(|agent| {
-            self.check_agent_enabled(agent.id()).is_ok() && agent.options_are_passive()
-        });
-        if !has_passive {
-            return;
-        }
-        let mut events = self.events.subscribe();
-        let agents = loop {
-            if let Some(agents) = self.detected_agents() {
-                break agents;
-            }
-            match events.recv().await {
-                Ok(event) => {
-                    if let ServerEvent::AgentsUpdated { agents } = &*event {
-                        if self.detected_agents().is_some() {
-                            break agents.clone();
-                        }
-                    }
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-            }
-        };
-        for info in agents {
-            if !info.installed || info.error.is_some() || info.auth.state == AuthState::Required {
-                continue;
-            }
-            if self.check_agent_enabled(&info.id).is_err() {
-                continue;
-            }
-            let passive = self
-                .registry()
-                .get(&info.id)
-                .is_ok_and(|agent| agent.options_are_passive());
-            if !passive {
-                continue;
-            }
-            if let Err(error) = self
-                .agent_options(AgentOptionsParams {
-                    agent_id: info.id.clone(),
-                    cwd: None,
-                    selected: None,
-                    prepare: None,
-                })
-                .await
-            {
-                self.home.log(&format!(
-                    "Background option refresh for {} failed: {error}",
-                    info.id
-                ));
-            }
-        }
-    }
-
     pub(crate) fn refresh_open_thread_models(&self, agent_id: &str, fresh: &[ConfigOption]) {
         for thread in self.sessions.snapshot() {
             if thread.agent_id() == agent_id {
@@ -103,7 +48,7 @@ impl Core {
     }
 
     pub(crate) async fn thread_defaults(
-        &self,
+        self: &Arc<Self>,
         agent_id: &str,
         cwd: Option<&Path>,
         selected: &BTreeMap<String, String>,
@@ -489,7 +434,7 @@ pub(crate) fn sync_refreshed_agent_cache(
         }
         true
     });
-    state.options.insert(key.to_owned(), result.clone());
+    crate::service::cache_options(state, key.to_owned(), result.clone());
 }
 
 #[cfg(test)]

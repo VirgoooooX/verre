@@ -5,6 +5,7 @@
     "windows": {
       "nsis": {
         "template": "src/ext/windows/installer.nsi",
+        "installerHooks": "windows/hooks.nsh",
         "languages": ["English", "SimpChinese", "TradChinese", "Japanese", "Korean", "Spanish", "German", "French"]
       }
     }

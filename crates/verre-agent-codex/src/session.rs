@@ -154,9 +154,14 @@ impl Live {
             self.emit(SessionEvent::Title(title));
         }
         self.emit(SessionEvent::Model(state.selected.get("model").cloned()));
-        self.emit(SessionEvent::Options(
-            self.catalog.read().unwrap().options(&state.selected),
-        ));
+        let catalog = self.catalog.read().unwrap();
+        self.emit(SessionEvent::Options(catalog.options(&state.selected)));
+        self.emit(SessionEvent::Commands(catalog.commands()));
+    }
+
+    pub(crate) fn lowest_effort(&self) -> Option<String> {
+        let selected = self.state.lock().unwrap().selected.clone();
+        self.catalog.read().unwrap().lowest_effort(&selected)
     }
 
     async fn read_goal(&self) -> Result<Value> {
@@ -312,6 +317,41 @@ impl Live {
         Ok(())
     }
 
+    /// Runs one of Codex's own slash commands on the thread through its app-server method.
+    pub(crate) async fn run_command(&self, command: crate::commands::Command) -> Result<()> {
+        self.app.peer.begin_user_work();
+        let (method, params) = command.request(&self.id);
+        let live = self.app.live(&self.id).map(|live| Arc::downgrade(&live));
+        self.app
+            .call_ordered(method, params, move |reply| {
+                if let (Ok(reply), Some(live)) = (reply, live.and_then(|live| live.upgrade())) {
+                    live.started(&reply["turn"]);
+                }
+            })
+            .await
+            .map(|_| ())
+    }
+
+    /// A turn Codex returned for a request Verre made, before its notifications arrive.
+    fn started(&self, turn: &Value) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(id) = string(turn, "id") {
+            if !state.closed
+                && state.active.is_none()
+                && state.last_completed.as_deref() != Some(&id)
+                && !matches!(
+                    turn["status"].as_str(),
+                    Some("completed" | "failed" | "interrupted")
+                )
+            {
+                state.turn_usage_baseline = state.usage.total.clone();
+                state.turn_usage = None;
+                state.active = Some(id);
+                self.emit(SessionEvent::Status(status(&state, &Value::Null)));
+            }
+        }
+    }
+
     fn emit_local_user(
         &self,
         state: &mut State,
@@ -421,12 +461,16 @@ impl Live {
         match method {
             "turn/started" => {
                 state.revision += 1;
-                let active = string(&params["turn"], "id");
-                if state.active != active {
-                    state.turn_usage_baseline = state.usage.total.clone();
-                    state.turn_usage = None;
+                // A review reports its reviewer's turn on the thread too; the turn that ends
+                // is the one Codex returned when the review started.
+                if state.active.is_none() {
+                    let active = string(&params["turn"], "id");
+                    if active.is_some() {
+                        state.turn_usage_baseline = state.usage.total.clone();
+                        state.turn_usage = None;
+                    }
+                    state.active = active;
                 }
-                state.active = active;
                 self.emit(SessionEvent::Status(status(&state, &Value::Null)));
             }
             "turn/completed" => {
@@ -960,6 +1004,18 @@ impl Session for Live {
             check_open(&state)?;
             state.active.clone()
         };
+        if let Some(command) = crate::commands::parse(&content) {
+            if active.is_some() {
+                return Err(AgentError::new(
+                    ErrorCode::Busy,
+                    format!(
+                        "Wait for the current turn to finish before /{}",
+                        command.name()
+                    ),
+                ));
+            }
+            return self.run_command(command).await;
+        }
         if let Some(turn) = active {
             let local_user_id = {
                 let mut state = self.state.lock().unwrap();

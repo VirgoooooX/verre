@@ -19,6 +19,7 @@ import type { HelloParams } from "./bindings/HelloParams";
 import type { NotifyParams } from "./bindings/NotifyParams";
 import type { OpenExternalParams } from "./bindings/OpenExternalParams";
 import type { OptionsResult } from "./bindings/OptionsResult";
+import type { PairingParams } from "./bindings/PairingParams";
 import type { Pairing } from "./bindings/Pairing";
 import type { Prefs } from "./bindings/Prefs";
 import type { PresenceParams } from "./bindings/PresenceParams";
@@ -26,6 +27,7 @@ import type { PushStatus } from "./bindings/PushStatus";
 import type { PushSubscribeParams } from "./bindings/PushSubscribeParams";
 import type { Project } from "./bindings/Project";
 import type { ProjectAddParams } from "./bindings/ProjectAddParams";
+import type { ProjectArchiveParams } from "./bindings/ProjectArchiveParams";
 import type { ProjectArchiveResult } from "./bindings/ProjectArchiveResult";
 import type { ProjectUpdateParams } from "./bindings/ProjectUpdateParams";
 import type { ProjectsResult } from "./bindings/ProjectsResult";
@@ -42,6 +44,7 @@ import type { StorageSetParams } from "./bindings/StorageSetParams";
 import type { StorageStatus } from "./bindings/StorageStatus";
 import type { ThreadAcknowledgeFailureParams } from "./bindings/ThreadAcknowledgeFailureParams";
 import type { ThreadForkParams } from "./bindings/ThreadForkParams";
+import type { ThreadDeleteParams } from "./bindings/ThreadDeleteParams";
 import type { ThreadDetachParams } from "./bindings/ThreadDetachParams";
 import type { ThreadIdParams } from "./bindings/ThreadIdParams";
 import type { ThreadTurnsResult } from "./bindings/ThreadTurnsResult";
@@ -132,7 +135,7 @@ export interface Methods {
   "projects.list": [Empty, ProjectsResult];
   "projects.add": [ProjectAddParams, Project];
   "projects.remove": [ProjectAddParams, Empty];
-  "projects.archiveThreads": [ProjectAddParams, ProjectArchiveResult];
+  "projects.archiveThreads": [ProjectArchiveParams, ProjectArchiveResult];
   "projects.update": [ProjectUpdateParams, Project];
   "projects.icon": [{path:string;file?:string}, string|null];
   "projects.images": [{path:string;query:string}, string[]];
@@ -152,6 +155,8 @@ export interface Methods {
   "threads.update": [ThreadUpdateParams, ThreadResult];
   "threads.acknowledgeFailure": [ThreadAcknowledgeFailureParams, ThreadResult];
   "threads.detach": [ThreadDetachParams, Empty];
+  "threads.deletePreview": [ThreadIdParams, string[]];
+  "threads.delete": [ThreadDeleteParams, Empty];
   "threads.raw": [ThreadRawParams, ThreadRawResult];
   "threads.rollback": [ThreadRollbackParams, ThreadOpenResult];
   "threads.rewindFiles": [ThreadRewindFilesParams, RewindFilesResult];
@@ -179,10 +184,11 @@ export interface Methods {
   "prefs.set": [Prefs, Empty];
   "remote.status": [Empty, RemoteStatus];
   "remote.set": [RemoteSetParams, RemoteStatus];
-  "remote.createPairing": [Empty, Pairing];
+  "remote.createPairing": [PairingParams, Pairing];
   "remote.revokeDevice": [RemoteRevokeParams, RemoteStatus];
   "storage.status": [Empty, StorageStatus];
   "storage.set": [StorageSetParams, StorageStatus];
+  "storage.clearDiagnostics": [Empty, StorageStatus];
 }
 
 export type Method = keyof Methods;

@@ -1,6 +1,6 @@
 # Verre X fork guide
 
-Verre X extends [EveningStudy/verre](https://github.com/EveningStudy/verre) with cross-agent conversations and integrations for locally installed agents. The last merged upstream commit is [`2e6f075`](https://github.com/EveningStudy/verre/commit/2e6f0754840cdd8cb60f58d578141076869e1ad0) (`v0.6.6`).
+Verre X extends [EveningStudy/verre](https://github.com/EveningStudy/verre) with cross-agent conversations and integrations for locally installed agents. The last merged upstream commit is [`b9c8655`](https://github.com/EveningStudy/verre/commit/b9c8655d1aedeef8e6296284230c42b9be4d6c86) (`v0.7.0` + 1 commit on `main`).
 
 ## Sync policy
 
@@ -28,7 +28,7 @@ Keep fork-specific behavior in the nearest `ext/` directory. Put code that both 
 
 ## Shared code to review during a merge
 
-- **Storage and uninstallation.** Settings → Storage uses upstream’s data size reporting and quick chat locations. The fork stores its own state in the data directory and retains its Handoff-compatible uninstaller. User-selected quick chat locations are working folders.
+- **Storage and uninstallation.** Settings → Storage uses upstream’s data breakdown (`dataParts`), diagnostics cleanup (`storage.clearDiagnostics`), and quick chat locations. The fork stores its own state in the data directory and wires upstream's [hooks.nsh](../apps/desktop/src-tauri/windows/hooks.nsh) (safe data cleanup preserving non-empty `scratch` work files) alongside its Handoff-compatible [installer.nsi](../apps/desktop/src-tauri/src/ext/windows/installer.nsi) in [tauri.windows.conf.json](../apps/desktop/src-tauri/tauri.windows.conf.json). User-selected quick chat locations are working folders.
 
 - **Voice input.** Verre X uses system dictation and input methods in the standard composer. The fork removes the upstream offline engine, custom transcription endpoint, and microphone controls and permissions. When merging upstream, check the composer and settings, the core and generated RPC bindings, and desktop packaging for reintroduced dictation code. Older configuration files remain readable.
 
@@ -38,7 +38,7 @@ Keep fork-specific behavior in the nearest `ext/` directory. Put code that both 
 
 - **Composer toolbar, mentions, and fork i18n.** [Composer](../apps/web/src/components/chat/Composer.tsx) consolidates harness, model, reasoning, and permission controls inside [HarnessModelPicker](../apps/web/src/ext/model-picker/HarnessModelPicker.tsx), so do not reintroduce upstream's multi-`OptionPicker` bar or `composerFit.ts` measurement code during merges. Directory browsing inside the `@` mention menu and cleanup on cancel span `FsFindParams` / `FsFindResult` in [verre-proto](../crates/verre-proto/src/rpc.rs), [files.rs](../crates/verre-core/src/files.rs) and [Composer](../apps/web/src/components/chat/Composer.tsx). Fork-only translation keys live in [ext/i18n](../apps/web/src/ext/i18n/), merged by [i18n/index.ts](../apps/web/src/i18n/index.ts) and verified by [check-i18n.mjs](../apps/web/scripts/check-i18n.mjs); keep base and extension keys split during upstream locale merges.
 
-- **Antigravity recovery and option caching.** Keep upstream's index refresh and partial option cache protection in [sessions.rs](../crates/verre-core/src/sessions.rs) and [service.rs](../crates/verre-core/src/service.rs). Unlisted CLI sessions follow the ACP runtime's resume capability. Preserve the [fork's empty-session filtering](../crates/verre-core/src/registry/antigravity.rs), per-model reasoning defaults, and strict validation when applying an explicit change, launch option, or permission/mode choice.
+- **Antigravity recovery and option caching.** Keep upstream's index refresh, bounded option cache, 10-minute background revalidation (`agents.optionsChanged`), and partial option cache protection in [sessions.rs](../crates/verre-core/src/sessions.rs) and [service.rs](../crates/verre-core/src/service.rs). Unlisted CLI sessions follow the ACP runtime's resume capability. Preserve the [fork's empty-session filtering](../crates/verre-core/src/registry/antigravity.rs), manual refresh (`sync_refreshed_agent_cache` / `refresh_open_thread_models`), per-model reasoning defaults, and strict validation when applying an explicit change, launch option, or permission/mode choice.
 - **Sidebar layout and project icons.** [Sidebar](../apps/web/src/components/sidebar/Sidebar.tsx) keeps Verre X's compact `30px` thread row height, persistent project filter, and [ProjectIcon](../apps/web/src/ext/project/ProjectIcon.tsx) (which falls back to upstream's single-letter [ProjectMonogram](../apps/web/src/components/ProjectMonogram.tsx) when no image is found), while matching upstream's `inProject` indentation for project threads and aligned secondary rows.
 
 - **Desktop drawer and geometry.** [DesktopSidebar](../apps/web/src/ext/ui/DesktopSidebar.tsx) owns pointer-drag sidebar resizing and collapse preview. [The drawer hook](../apps/web/src/ext/ui/useDrawerExpansion.ts) coordinates layout changes with [native resizing](../apps/desktop/src-tauri/src/ext/preview_window.rs) for the desktop right drawer. [Window-size persistence](../apps/desktop/src-tauri/src/ext/window_size.rs) uses the normal window width when the drawer temporarily expands it. Review the hooks in `Shell.tsx`, `RightDrawer.tsx`, `desktopChrome.ts` and Tauri's `lib.rs` together. The shell also restores the tray badge when the window is shown.
@@ -58,6 +58,7 @@ The [native-runtime rule](../AGENTS.md#product-rules-never-break-these) forbids 
    cargo test -p verre-proto
    pnpm --dir apps/web check:i18n
    pnpm --dir apps/web typecheck
+   pnpm --dir apps/web test
    pnpm --dir apps/web test:handoff
    node --test apps/web/scripts/lineDiff.test.mjs apps/web/scripts/liveSpeed.test.mjs apps/web/scripts/rateLimitTone.test.mjs
    node --experimental-transform-types --test apps/web/scripts/androidPairing.test.mjs

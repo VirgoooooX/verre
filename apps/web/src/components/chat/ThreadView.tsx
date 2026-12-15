@@ -36,10 +36,12 @@ import { cn, copyText } from "~/lib/utils";
 import { type OpenThread, actions, useIsLocalDesktop, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
+import { DeleteThreadDialog } from "../DeleteThreadDialog";
 import { useEditedFiles } from "../drawer/ChangesPanel";
 import { RightDrawer } from "../RightDrawer";
 import { MobileSidebarButton } from "../Shell";
 import { isQuickChatFolder } from "../sidebar/Sidebar";
+import { ThreadDeleteMenuItem, ThreadResumeMenuItem, toggleThreadArchive } from "../ThreadMenuActions";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger, Tip } from "../ui/overlay";
 import { Badge, Spinner } from "../ui/primitives";
@@ -174,13 +176,6 @@ export function ThreadView({ threadId }: { threadId: string }) {
   );
 }
 
-
-function editable(target: EventTarget | null) {
-  if (!(target instanceof HTMLElement)) return null;
-  if (target.isContentEditable) return target;
-  return target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement ? target : null;
-}
-
 /** Questions and approvals the agent is waiting on sit above the composer, outside the scroller,
  * so reading back through the thread never hides them. */
 function DockedRequests({ pending, threadId }: { pending: ItemOf<"request">[]; threadId: string }) {
@@ -188,29 +183,12 @@ function DockedRequests({ pending, threadId }: { pending: ItemOf<"request">[]; t
   const question = first?.body.type === "questions";
   const visible = question ? [first] : pending.filter((item) => item.body.type === "permission");
 
-  useEffect(() => {
-    if (first?.body.type !== "permission") return;
-    const options = first.body.options;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || !/^[1-9]$/.test(event.key)) return;
-      const field = editable(event.target);
-      if (field && !(field instanceof HTMLTextAreaElement && field.value === "")) return;
-      if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return;
-      const option = options[Number(event.key) - 1];
-      if (!option) return;
-      event.preventDefault();
-      void actions.respond(threadId, first.requestId, { type: "selected", optionId: option.id });
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [first, threadId]);
-
   if (pending.length === 0) return null;
   return (
     <div className={cn("mx-auto flex w-full max-w-(--chat-content-max-width) flex-col gap-2", !question && "mb-2 max-h-[45vh] overflow-y-auto")}>
-      {visible.map((item, index) => (
+      {visible.map((item) => (
         <div key={item.id} data-item-id={item.id} data-docked-request>
-          <RequestItem item={item} threadId={threadId} shortcuts={index === 0} />
+          <RequestItem item={item} threadId={threadId} />
         </div>
       ))}
     </div>
@@ -397,6 +375,7 @@ function ThreadHeader({ thread, threadId, activeId, timelineToggle }: {
   });
   const local = useIsLocalDesktop();
   const [editing, setEditing] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const drag = useWindowDragProps();
   const chromeClass = useHeaderChromeClass("main");
   const cwd = summary.cwd?.trim() ? summary.cwd : null;
@@ -504,23 +483,7 @@ function ThreadHeader({ thread, threadId, activeId, timelineToggle }: {
               {summary.pinned ? <PinOffIcon /> : <PinIcon />}
               {summary.pinned ? t("thread.unpin") : t("thread.pin")}
             </MenuItem>
-            <MenuItem
-              onClick={() => {
-                const next = !summary.archived;
-                const wasUnread = next && !!useStore.getState().unreadCompleted[threadId];
-                void actions.updateThread(threadId, { archived: next }).then((ok) => {
-                  if (ok && next) {
-                    toast.info(t("thread.archivedToast"), {
-                      label: t("common.undo"),
-                      onClick: () =>
-                        void actions.updateThread(threadId, { archived: false }).then((restored) => {
-                          if (restored && wasUnread) actions.restoreUnread(threadId);
-                        }),
-                    });
-                  }
-                });
-              }}
-            >
+            <MenuItem onClick={() => toggleThreadArchive(summary, t)}>
               {summary.archived ? <ArchiveRestoreIcon /> : <ArchiveIcon />}
               {summary.archived ? t("thread.unarchive") : t("thread.archive")}
             </MenuItem>
@@ -530,6 +493,7 @@ function ThreadHeader({ thread, threadId, activeId, timelineToggle }: {
                 <span className="min-w-0 truncate">{t("sidebar.newThreadIn", { name: projectLabel ?? basename(cwd) })}</span>
               </MenuItem>
             ) : null}
+            <ThreadResumeMenuItem thread={active} cwd={cwd} />
             {agent?.capabilities.fork.whole && active.resumable ? (
               <MenuItem disabled={!idle} onClick={() => void actions.forkThread(activeId)}>
                 <GitForkIcon />
@@ -594,6 +558,7 @@ function ThreadHeader({ thread, threadId, activeId, timelineToggle }: {
               <UnplugIcon />
               {t("thread.detach")}
             </MenuItem>
+            <ThreadDeleteMenuItem thread={summary} onDelete={() => setDeleting(true)} />
             {cwd || source ? (
               <>
                 <MenuSeparator />
@@ -606,6 +571,7 @@ function ThreadHeader({ thread, threadId, activeId, timelineToggle }: {
           </MenuPopup>
         </Menu>
       </div>
+      {deleting ? <DeleteThreadDialog thread={summary} onOpenChange={setDeleting} /> : null}
     </header>
   );
 }

@@ -324,6 +324,10 @@ pub(crate) struct AcpBuiltin {
     pub default_env: &'static [(&'static str, &'static str)],
     /// The agent's own read-only command for account quota, which ACP does not carry.
     pub quota: Option<verre_agent_acp::QuotaCommand>,
+    /// The agent's own command that deletes sessions, when its ACP server offers none.
+    pub delete: Option<verre_agent_acp::DeleteCommand>,
+    /// The agent's own command that resumes a session in a terminal; `{id}` is the session ID.
+    pub resume: Option<&'static [&'static str]>,
 }
 
 #[cfg(feature = "acp")]
@@ -335,6 +339,8 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         default_args: &["acp"],
         default_env: &[],
         quota: Some(verre_agent_acp::QuotaCommand::ANTIGRAVITY),
+        delete: Some(verre_agent_acp::DeleteCommand::ANTIGRAVITY),
+        resume: Some(&["agy", "--conversation", "{id}"]),
     },
     AcpBuiltin {
         id: "devin",
@@ -343,6 +349,8 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         default_args: &["acp", "--process-model", "in-process"],
         default_env: &[],
         quota: None,
+        delete: None,
+        resume: None,
     },
     AcpBuiltin {
         id: "kiro",
@@ -351,6 +359,8 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         default_args: &["acp"],
         default_env: &[],
         quota: None,
+        delete: None,
+        resume: Some(&["kiro-cli", "chat", "--resume-id", "{id}"]),
     },
     AcpBuiltin {
         id: "gemini",
@@ -359,6 +369,8 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         default_args: &["--acp"],
         default_env: &[],
         quota: None,
+        delete: None,
+        resume: None,
     },
     AcpBuiltin {
         id: "opencode",
@@ -367,6 +379,8 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         default_args: &["acp"],
         default_env: &[],
         quota: None,
+        delete: None,
+        resume: None,
     },
     AcpBuiltin {
         id: "cursor",
@@ -375,6 +389,8 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         default_args: &["acp"],
         default_env: &[],
         quota: None,
+        delete: None,
+        resume: None,
     },
     AcpBuiltin {
         id: "copilot",
@@ -383,6 +399,8 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         default_args: &["--acp"],
         default_env: &[],
         quota: None,
+        delete: None,
+        resume: None,
     },
     AcpBuiltin {
         id: "goose",
@@ -391,6 +409,8 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         default_args: &["acp"],
         default_env: &[],
         quota: None,
+        delete: None,
+        resume: None,
     },
     AcpBuiltin {
         id: "cline",
@@ -399,6 +419,8 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         default_args: &["--acp"],
         default_env: &[],
         quota: None,
+        delete: None,
+        resume: None,
     },
     AcpBuiltin {
         id: "kimi",
@@ -407,6 +429,8 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         default_args: &["acp"],
         default_env: &[],
         quota: None,
+        delete: None,
+        resume: None,
     },
     AcpBuiltin {
         id: "qwen-code",
@@ -415,6 +439,8 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         default_args: &["--acp"],
         default_env: &[],
         quota: None,
+        delete: None,
+        resume: None,
     },
     AcpBuiltin {
         id: "droid",
@@ -426,6 +452,8 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
             ("FACTORY_DROID_AUTO_UPDATE_ENABLED", "false"),
         ],
         quota: None,
+        delete: None,
+        resume: None,
     },
     AcpBuiltin {
         id: "amp",
@@ -434,6 +462,8 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         default_args: &[],
         default_env: &[],
         quota: None,
+        delete: None,
+        resume: None,
     },
     AcpBuiltin {
         id: "auggie",
@@ -442,6 +472,8 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         default_args: &["--acp"],
         default_env: &[("AUGMENT_DISABLE_AUTO_UPDATE", "1")],
         quota: None,
+        delete: None,
+        resume: None,
     },
     AcpBuiltin {
         id: "vibe",
@@ -450,6 +482,8 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         default_args: &[],
         default_env: &[],
         quota: None,
+        delete: None,
+        resume: None,
     },
     AcpBuiltin {
         id: "kilo",
@@ -458,6 +492,8 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         default_args: &["acp"],
         default_env: &[],
         quota: None,
+        delete: None,
+        resume: None,
     },
     AcpBuiltin {
         id: "grok",
@@ -466,6 +502,8 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         default_args: &["agent", "stdio"],
         default_env: &[],
         quota: None,
+        delete: None,
+        resume: None,
     },
     AcpBuiltin {
         id: "deepseek",
@@ -474,6 +512,8 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         default_args: &["--profile", "acp"],
         default_env: &[],
         quota: None,
+        delete: None,
+        resume: None,
     },
     AcpBuiltin {
         id: "codebuddy",
@@ -482,6 +522,8 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         default_args: &["--acp"],
         default_env: &[],
         quota: None,
+        delete: None,
+        resume: None,
     },
 ];
 
@@ -563,6 +605,12 @@ fn built_ins(_settings: &Settings) -> Vec<Arc<dyn Agent>> {
             let mut agent = AcpAgent::new(builtin.id, builtin.name, spec);
             if let Some(command) = builtin.quota {
                 agent = agent.with_quota(command);
+            }
+            if let Some(command) = builtin.delete {
+                agent = agent.with_delete_command(command);
+            }
+            if let Some(command) = builtin.resume {
+                agent = agent.with_resume_command(command);
             }
             #[cfg(feature = "antigravity-store")]
             if builtin.id == "antigravity" {

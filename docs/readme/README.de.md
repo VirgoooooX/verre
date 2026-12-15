@@ -34,11 +34,11 @@
 
 ## Warum Verre X
 
-- **Durchsichtig wie Glas.** Eingaben gehen unverändert an das offizielle Binary – keine System-Prompts, keine Wrapper, keine extra MCP-Server. `CLAUDE.md`, `config.toml`, Hooks, Skills, eigene Gateways und Limits verhalten sich exakt wie im Terminal, und jedes Rohprotokoll zeigt jeden Frame live.
-- **Leichtes natives Fundament.** Ein Rust-Prozess (~14 MB Binary) plus System-WebView (~40 MB Ruhe-RAM, kein Electron oder Node), mit schreibgeschützten Git-Diffs, 10 integrierten & eigenen Themes, optionaler Offline-Spracheingabe und 8 UI-Sprachen.
-- **Keine Spuren, sauberes Ende.** Verre X schreibt nur nach `~/.verre` (`VERRE_HOME` überschreibt den Pfad), liest fremde Stores strikt schreibgeschützt, lässt Projekte unberührt und beendet beim Schließen seine komplette Kindprozess-Hierarchie. App und `~/.verre` löschen genügt zum Deinstallieren.
+- **Durchsichtig wie Glas.** Eingaben gehen unverändert an das offizielle Binary – keine System-Prompts, keine Wrapper, keine extra MCP-Server. `CLAUDE.md`, `config.toml`, Hooks, Skills, eigene Gateways und Limits verhalten sich exakt wie im Terminal, und jedes Rohprotokoll zeigt jeden Frame live. Die einzige Anfrage, die Verre X selbst formuliert, ist der optionale automatische Titel, standardmäßig aus.
+- **Leichtes natives Fundament.** Ein Rust-Prozess (~14 MB Binary) plus System-WebView (~40 MB Ruhe-RAM, kein Electron oder Node), mit schreibgeschützten Git-Diffs, 10 integrierten & eigenen Themes und 8 UI-Sprachen.
+- **Keine Spuren, sauberes Ende.** Verre X schreibt nur nach `~/.verre` (`VERRE_HOME` überschreibt den Pfad) und in die Ordner, die Sie unter **Einstellungen → Speicher** wählen, liest fremde Stores strikt schreibgeschützt, lässt Projekte unberührt und beendet beim Schließen seine komplette Kindprozess-Hierarchie. Umbenennen oder Löschen einer Unterhaltung nutzt den eigenen Befehl des Agenten, als hätten Sie es dort getan, und Verre X räumt seine eigenen Daten auf und schlüsselt sie unter **Einstellungen → Speicher** auf. App und diese Ordner löschen genügt zum Deinstallieren; ist **Bei der Anmeldung starten** aktiv, vorher ausschalten.
 - **Eine Seitenleiste für alle Tools.** Durchsuche lokale Sitzungen aus Verre X, offiziellen Desktop-Apps und CLIs in Englisch und CJK und springe direkt in verknüpfte Subsitzungen (etwa wenn Claude Code `codex exec` startet).
-- **Privater Fernzugriff.** Kopple Smartphone oder Browser per Tailscale Serve, eigenem HTTPS-Reverse-Proxy oder im lokalen Netzwerk, gib Befehle unterwegs frei und steuere laufende Züge nach.
+- **Privater Fernzugriff.** Steuere deine Agenten von Smartphone, Tablet oder einem anderen Rechner über lokales WLAN, Tailscale Serve oder deinen eigenen HTTPS-Reverse-Proxy – mit mobiler App-Installation, Push-Benachrichtigungen, Fernfreigaben und Nachsteuern laufender Züge (siehe [Von Smartphone oder anderem Gerät verbinden](#von-smartphone-oder-anderem-gerät-verbinden)).
 
 ## Screenshots
 
@@ -47,7 +47,7 @@
 ![Darstellungseinstellungen mit allen 10 integrierten Themes](../images/de/themes.webp)
 
 <details>
-<summary>Weitere Screenshots — Rohprotokoll, Freigaben, Subsitzungen und Mobilansicht</summary>
+<summary>Weitere Screenshots — Rohprotokoll, Freigaben und Subsitzungen</summary>
 
 #### Rohprotokoll & Startbefehl
 
@@ -60,12 +60,6 @@
 #### Verknüpfte Subsitzung
 
 ![Claude-Code-Thread mit geöffneter Codex-Subsitzung](../images/de/linked-child.webp)
-
-#### Mobile Fernfreigabe
-
-<p align="center">
-  <img src="../images/de/phone.webp" width="300" alt="Mobile Ansicht mit interaktiven Auswahloptionen">
-</p>
 
 </details>
 
@@ -104,6 +98,27 @@ verre serve --open
 ```
 
 Nützliche Befehle: `verre agents`, `verre threads`, `verre show <thread-id>` und `verre probe`. Vorher sicherstellen, dass mindestens ein unterstützter Agent installiert und angemeldet ist.
+
+## Von Smartphone oder anderem Gerät verbinden
+
+Verre und deine Coding-Agenten laufen auf dem Host-Rechner (oder Server) – **eine separate mobile App ist nicht nötig**. Öffne auf dem Host **Einstellungen → Fernzugriff**, wähle eine Verbindungsart und kopple dein anderes Gerät per QR-Code oder Kopplungscode:
+
+| Szenario | Modus in Verre | Was du bekommst |
+|---|---|---|
+| **Gleiches WLAN (am schnellsten, null Einrichtung)** | **Lokales Netzwerk** | QR-Code im Smartphone-Browser in einem vertrauenswürdigen WLAN scannen (ohne Push-Benachrichtigungen) |
+| **Unterwegs / Mobilfunk (empfohlen)** | **Tailscale Serve** | Verschlüsseltes HTTPS über dein privates Tailnet; funktioniert überall und unterstützt **Home-Bildschirm-App, Push-Benachrichtigungen und Spracheingabe** |
+| **Eigene Domain / Linux-Server** | **HTTPS-Reverse-Proxy** | Domain an `127.0.0.1:47600` weiterleiten (Headless-Server: `verre serve --remote-url https://deine-domain`) |
+
+- **Smartphone oder Tablet (iOS / Android):** QR-Code scannen (oder URL öffnen und Code eingeben). Über **Tailscale oder einen HTTPS-Proxy** lässt sich Verre als Vollbild-App mit Push-Benachrichtigungen installieren:
+  - **iPhone / iPad (Safari):** **Teilen → Zum Home-Bildschirm** tippen, über das Symbol öffnen (falls gefragt erneut koppeln) und **Einstellungen → Benachrichtigungen → Benachrichtigungen auf diesem Gerät** aktivieren.
+  - **Android (Chrome):** `⋮` → **App installieren** (oder **Zum Startbildschirm hinzufügen**) wählen und **Benachrichtigungen auf diesem Gerät** aktivieren.
+- **Anderer Rechner (Windows / macOS / Linux):** Host-URL im Browser öffnen oder in der Verre-Desktop-App unter **Einstellungen → Fernzugriff → Mit anderem Verre-Host verbinden** die HTTPS-Adresse eingeben, um den Remote-Host im eigenen Fenster zu öffnen. Über HTTPS kann der Host zudem optional einen **Hostverwaltung**-Code ausstellen, damit ein vertrauenswürdiges Gerät Projekte hinzufügen und Agenten umschalten darf.
+
+<p align="center">
+  <img src="../images/de/phone.webp" width="220" alt="Mobile Ansicht mit interaktiven Auswahloptionen">
+</p>
+
+> Ausführliche Anleitung (Tailscale-Einrichtung, Caddy-Beispiel, SSH-Tunnel für Headless-Server und Berechtigungsgrenzen): **[Fernzugriff-Anleitung](../remote.md)**.
 
 ## Aus dem Quellcode bauen
 
@@ -146,7 +161,6 @@ cargo test --workspace
 
 - [T3 Code](https://github.com/pingdotgg/t3code) — UI/UX-Referenz; unter der MIT-Lizenz übernommene Präsentationskomponenten sind in [THIRD_PARTY_NOTICES.md](../../apps/web/THIRD_PARTY_NOTICES.md) aufgeführt.
 - [Agent Client Protocol](https://agentclientprotocol.com) — einheitliches stdio-Client-Protokoll für Coding-Agenten.
-- [LINUX DO](https://linux.do/)
 
 ## Lizenz
 

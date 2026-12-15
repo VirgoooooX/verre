@@ -91,6 +91,10 @@ pub enum ServerEvent {
     AgentsUpdated { agents: Vec<AgentInfo> },
     #[serde(rename = "agents.changed")]
     AgentChanged { agent: AgentInfo },
+    /// A background read found that the agent now offers other options than those cached and
+    /// already returned by `agents.options`; clients showing that agent's options ask again.
+    #[serde(rename = "agents.optionsChanged")]
+    AgentOptionsChanged { agent_id: String },
     #[serde(rename = "projects.updated")]
     ProjectsUpdated { projects: Vec<Project> },
     /// Background history indexing progress for one agent.
@@ -174,8 +178,17 @@ pub struct AppInfo {
     /// Every folder whose subfolders are Verre quick chats: the one new chats go to first, then
     /// the folders earlier ones still run in.
     pub quick_chat_dirs: Vec<String>,
+    #[serde(default)]
+    pub builtin_agent_ids: Vec<String>,
+    #[serde(default)]
+    pub manage_host: bool,
     /// This connection comes from another device.
     pub remote_client: bool,
+    /// Why the search index on disk could not open. Verre then keeps it in memory, so search
+    /// and the session list are rebuilt on every launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub index_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -295,9 +308,18 @@ pub struct ProjectArchiveResult {
     pub archived_count: u32,
     #[serde(default)]
     pub archived_thread_ids: Vec<String>,
+    #[serde(default)]
+    pub failures: BTreeMap<String, String>,
 }
 
-/// Parameters for `projects.add`, `projects.remove`, and `projects.archiveThreads`.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct ProjectArchiveParams {
+    pub path: String,
+    // A retry is restricted to the failed threads that still qualify.
+    pub thread_ids: Option<std::collections::BTreeSet<String>>,
+}
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -399,6 +421,9 @@ pub struct ThreadItemsParams {
     /// Return items with an ordinal below this one.
     #[ts(type = "number")]
     pub before: u64,
+    /// With this cursor, read forward (exclusive) up to the before boundary.
+    #[ts(optional, type = "number")]
+    pub after: Option<u64>,
     pub limit: Option<u32>,
 }
 
@@ -530,6 +555,9 @@ pub struct ThreadRollbackParams {
     pub thread_id: String,
     pub before_turn_id: String,
     pub last_seen_user_message_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub allow_background_release: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -609,6 +637,15 @@ pub struct ThreadUpdateParams {
     pub title: Option<String>,
     pub archived: Option<bool>,
     pub pinned: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ThreadDeleteParams {
+    pub thread_id: String,
+    #[serde(default)]
+    pub child_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -736,6 +773,9 @@ pub struct WorkspacePathParams {
 pub struct WorkspaceFileParams {
     pub cwd: String,
     pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub workspace_only: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -1042,6 +1082,31 @@ pub struct StorageStatus {
     /// Every other folder in `AppInfo.quick_chat_dirs`, newest first: quick chats from before
     /// the location changed keep running there. A folder may since be empty or gone.
     pub earlier_quick_chats: Vec<StorageFolder>,
+    /// What `data` is made of, largest first.
+    pub data_parts: Vec<StoragePart>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum StoragePartKind {
+    /// The search index of every agent's sessions. Rebuilt from the agents' own records.
+    Index,
+    /// Recent wire logs and Verre's own log, kept for a week within a size limit.
+    Diagnostics,
+    /// The desktop window's web storage and cache.
+    Browser,
+    /// Settings, pairings and the rest.
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct StoragePart {
+    pub kind: StoragePartKind,
+    #[ts(type = "number")]
+    pub bytes: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -1082,6 +1147,20 @@ pub struct Settings {
     /// Show native desktop notifications when background threads need input or finish.
     pub notifications_enabled: bool,
     pub notifications: NotificationSettings,
+    /// After the first turn of a session that has no name, ask agents that can
+    /// (`SessionManagement.autoTitle`) for a short title and save it as the session's own name.
+    /// Each title is one extra model request on the user's account, so it is off by default.
+    pub auto_title: bool,
+}
+
+#[test]
+fn automatic_titles_default_off_and_respect_an_explicit_opt_in() {
+    assert!(!serde_json::from_str::<Settings>("{}").unwrap().auto_title);
+    assert!(
+        serde_json::from_str::<Settings>(r#"{"autoTitle":true}"#)
+            .unwrap()
+            .auto_title
+    );
 }
 
 impl Default for Settings {
@@ -1098,6 +1177,7 @@ impl Default for Settings {
             external_editor: None,
             notifications_enabled: true,
             notifications: NotificationSettings::default(),
+            auto_title: false,
         }
     }
 }
@@ -1130,6 +1210,8 @@ pub struct TailscaleStatus {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct RemoteDevice {
+    #[serde(default)]
+    pub manage_host: bool,
     pub id: String,
     pub name: String,
     #[ts(type = "number")]
@@ -1182,7 +1264,18 @@ pub struct RemoteSetParams {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
+pub struct PairingParams {
+    #[serde(default)]
+    #[ts(optional)]
+    pub manage_host: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
 pub struct Pairing {
+    #[serde(default)]
+    pub manage_host: bool,
     /// Short one-time code the user types on the new device.
     pub code: String,
     /// Link that opens Verre on the new device with the code filled in, when a remote URL is known.

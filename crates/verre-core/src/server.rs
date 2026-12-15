@@ -139,7 +139,6 @@ impl Server {
         let sessions = tokio::spawn(core.clone().session_worker());
         let rate_limits = tokio::spawn(core.clone().rate_limits_worker());
         let push = tokio::spawn(core.clone().push_worker());
-        let passive_options = tokio::spawn(core.clone().refresh_passive_options_on_start());
         let serve_watch = tokio::spawn({
             let state = state.clone();
             async move { state.auth.watch_serve(&state).await }
@@ -167,12 +166,10 @@ impl Server {
         sessions.abort();
         rate_limits.abort();
         push.abort();
-        passive_options.abort();
         let _ = history.await;
         let _ = sessions.await;
         let _ = rate_limits.await;
         let _ = push.await;
-        let _ = passive_options.await;
         if tokio::time::timeout(Duration::from_secs(5), core.shutdown())
             .await
             .is_err()
@@ -532,6 +529,7 @@ async fn workspace_file(
     let params = verre_proto::rpc::WorkspaceFileParams {
         cwd: query.cwd,
         path: query.path,
+        workspace_only: None,
     };
     match state.core.open_workspace_pdf(params, client.remote()).await {
         Ok((file, size, name)) => {

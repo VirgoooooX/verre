@@ -1,4 +1,6 @@
-use std::{env, path::PathBuf};
+#[cfg(any(feature = "claude", feature = "acp"))]
+use std::env;
+use std::path::PathBuf;
 use verre_agent_api::detection::{search_directories, usable};
 
 fn binary_candidates(command: &str) -> Vec<String> {

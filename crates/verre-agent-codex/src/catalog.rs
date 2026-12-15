@@ -1,14 +1,21 @@
 use std::{collections::BTreeMap, path::Path};
 
 use serde_json::{json, Value};
-use verre_agent_api::Result;
-use verre_proto::{ConfigCategory, ConfigChoice, ConfigOption, ContentBlock, SlashCommand};
+use verre_agent_api::{AgentError, Result};
+use verre_proto::{
+    rpc::ErrorCode, ConfigCategory, ConfigChoice, ConfigOption, ContentBlock, SlashCommand,
+};
 
 use crate::{
     bad_request,
     mapping::{array, string},
     unavailable, App,
 };
+
+/// A method an older Codex does not have, so its list is simply not offered.
+fn offered_by_older_codex(error: &AgentError) -> bool {
+    matches!(error.code, ErrorCode::NotResumable | ErrorCode::BadRequest)
+}
 
 #[derive(Default)]
 pub(crate) struct Catalog {
@@ -26,6 +33,8 @@ pub(crate) struct Catalog {
     default_service_tier: Option<String>,
     /// Codex's own `fast_mode` feature switch; off hides the speed choice as Codex does.
     speed_disabled: bool,
+    /// Why a list Codex offers could not be read, so the options shown would miss choices.
+    pub(crate) unread: Option<String>,
 }
 
 /// The tier Codex documents as standard speed.
@@ -37,15 +46,27 @@ impl Catalog {
             models: pages(app, "model/list", json!({})).await?,
             ..Self::default()
         };
-        if let Ok(response) = app.call("collaborationMode/list", json!({})).await {
-            catalog.modes = array(&response["data"]).to_vec();
+        let mut unread = None;
+        let mut note = |error: AgentError| {
+            if !offered_by_older_codex(&error) {
+                unread.get_or_insert(error.message);
+            }
+        };
+        match app.call("collaborationMode/list", json!({})).await {
+            Ok(response) => catalog.modes = array(&response["data"]).to_vec(),
+            Err(error) => note(error),
         }
         let params = cwd.map_or_else(|| json!({}), |cwd| json!({"cwd": cwd}));
-        catalog.permissions = pages(app, "permissionProfile/list", params)
-            .await
-            .unwrap_or_default();
+        match pages(app, "permissionProfile/list", params).await {
+            Ok(permissions) => catalog.permissions = permissions,
+            Err(error) => note(error),
+        }
         let params = cwd.map_or_else(|| json!({}), |cwd| json!({"cwd": cwd}));
-        if let Ok(response) = app.call("config/read", params).await {
+        let config = app.call("config/read", params).await;
+        if let Err(error) = &config {
+            note(error.clone());
+        }
+        if let Ok(response) = config {
             let config = &response["config"];
             catalog.default_model = string(config, "model");
             catalog.default_effort = string(config, "model_reasoning_effort");
@@ -74,9 +95,16 @@ impl Catalog {
                 .cloned()
                 .collect();
         }
-        let requirements = app.requirements().await;
+        let requirements = match app.call("configRequirements/read", json!({})).await {
+            Ok(mut response) => response["requirements"].take(),
+            Err(error) => {
+                note(error);
+                Value::Null
+            }
+        };
         catalog.approvals = requirements["allowedApprovalPolicies"].as_array().cloned();
         catalog.sandboxes = requirements["allowedSandboxModes"].as_array().cloned();
+        catalog.unread = unread;
         Ok(catalog)
     }
 
@@ -101,16 +129,21 @@ impl Catalog {
     }
 
     pub(crate) fn commands(&self) -> Vec<SlashCommand> {
-        self.named_skills()
-            .into_iter()
-            .map(|(name, skill)| SlashCommand {
+        let mut commands = crate::commands::list();
+        for (name, skill) in self.named_skills() {
+            if commands.iter().any(|existing| existing.name == name) {
+                continue;
+            }
+            commands.push(SlashCommand {
+                native: None,
                 name,
                 description: string(&skill["interface"], "shortDescription")
                     .or_else(|| string(skill, "shortDescription"))
                     .or_else(|| string(skill, "description")),
                 input_hint: Some("Native Codex skill".into()),
-            })
-            .collect()
+            });
+        }
+        commands
     }
 
     pub(crate) fn input(&self, content: Vec<ContentBlock>) -> Result<Value> {
@@ -163,6 +196,21 @@ impl Catalog {
                 .find(|entry| model_id(entry) == Some(model)),
             None => self.models.iter().find(|entry| entry["isDefault"] == true),
         }
+    }
+
+    pub(crate) fn lowest_effort(&self, selected: &BTreeMap<String, String>) -> Option<String> {
+        let supported: Vec<&str> = self
+            .model(selected)
+            .into_iter()
+            .flat_map(|entry| array(&entry["supportedReasoningEfforts"]))
+            .filter_map(|entry| entry["reasoningEffort"].as_str())
+            .collect();
+        for preferred in ["none", "minimal", "low", "medium"] {
+            if supported.contains(&preferred) {
+                return Some(preferred.to_owned());
+            }
+        }
+        supported.first().map(|effort| (*effort).to_owned())
     }
 
     pub(crate) fn options(&self, selected: &BTreeMap<String, String>) -> Vec<ConfigOption> {
@@ -572,7 +620,13 @@ mod skill_tests {
             ],
             ..Default::default()
         };
-        assert_eq!(catalog.commands()[0].name, "pdf:pdf");
+        let commands = catalog.commands();
+        assert!(commands
+            .iter()
+            .any(|command| command.name == "compact" && command.native == Some(true)));
+        assert!(commands
+            .iter()
+            .any(|command| command.name == "pdf:pdf" && command.native.is_none()));
         let input = catalog
             .input(vec![ContentBlock::Text {
                 text: "/skill:pdf:pdf inspect the document".into(),

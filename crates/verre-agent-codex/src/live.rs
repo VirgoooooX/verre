@@ -251,6 +251,136 @@ async fn installed_app_server() {
     agent.shutdown().await;
 }
 
+#[tokio::test]
+#[ignore = "uses two short provider requests on the installed Codex"]
+async fn installed_session_management_round_trip() {
+    let agent = CodexAgent::default();
+    let cwd = scratch();
+    let catalog = agent.options(Some(&cwd), &BTreeMap::new()).await.unwrap();
+    let mut options = BTreeMap::from([("model".into(), cheap_model(&catalog.options))]);
+    let dependent = agent.options(Some(&cwd), &options).await.unwrap();
+    if let Some(effort) = lowest_effort(&dependent.options) {
+        options.insert("effort".into(), effort);
+    }
+    let (sink, mut events) = mpsc::unbounded_channel();
+    let session = agent
+        .start(
+            StartRequest {
+                cwd: cwd.clone(),
+                content: text("Reply OK."),
+                options,
+            },
+            sink,
+        )
+        .await
+        .unwrap();
+    let id = session.native_id().to_owned();
+    tokio::time::timeout(Duration::from_secs(120), async {
+        while let Some(event) = events.recv().await {
+            if matches!(event, SessionEvent::TurnConfirmed { .. }) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("turn finished");
+    session.send(text("/compact")).await.unwrap();
+    let notices = notices_until_confirmed(&mut events).await;
+    assert!(
+        notices.iter().any(|text| text.contains("compacted")),
+        "{notices:?}"
+    );
+    session
+        .send(text(
+            "/review Reply with one word: OK. Do not run any tools.",
+        ))
+        .await
+        .unwrap();
+    let notices = notices_until_confirmed(&mut events).await;
+    assert!(
+        notices.iter().any(|text| text.contains("review")),
+        "{notices:?}"
+    );
+    let title = agent.suggest_title(&id).await.unwrap();
+    assert!(!title.is_empty() && title.chars().count() <= 80, "{title}");
+    agent.rename(&id, None, &title).await.unwrap();
+    let renamed = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(event) = events.recv().await {
+            if let SessionEvent::Title(name) = event {
+                return name;
+            }
+        }
+        String::new()
+    })
+    .await
+    .unwrap_or_default();
+    assert_eq!(renamed, title);
+    let transcript = agent.read(&id, None).await.unwrap();
+    assert!(!transcript.items.iter().any(|item| matches!(
+        &item.kind,
+        ItemKind::UserMessage { content } if content.iter().any(|block| matches!(
+            block, ContentBlock::Text { text } if text.contains("short title")
+        ))
+    )));
+    session.detach().await;
+    agent.set_archived(&id, None, true).await.unwrap();
+    agent.set_archived(&id, None, true).await.unwrap();
+    let (sink, _events) = mpsc::unbounded_channel();
+    let resumed = agent.attach(&id, Some(&cwd), sink).await.unwrap();
+    resumed.detach().await;
+    agent.delete(&id, None).await.unwrap();
+    assert!(agent.read(&id, None).await.is_err());
+    // Codex's listing names no parent for a review sub-agent, so it is found by its scratch folder.
+    let folder = cwd.file_name().unwrap().to_owned();
+    let reviewers: Vec<_> = agent
+        .list(None)
+        .await
+        .unwrap()
+        .sessions
+        .into_iter()
+        .filter(|session| {
+            session.native_id != id
+                && session.internal
+                && session
+                    .cwd
+                    .as_deref()
+                    .and_then(|path| path.file_name())
+                    .is_some_and(|name| name == folder)
+        })
+        .collect();
+    assert!(
+        !reviewers.is_empty(),
+        "the review ran in a sub-agent session"
+    );
+    for reviewer in reviewers {
+        agent.delete(&reviewer.native_id, None).await.unwrap();
+    }
+    agent.shutdown().await;
+    std::fs::remove_dir_all(cwd).unwrap();
+}
+
+async fn notices_until_confirmed(
+    events: &mut mpsc::UnboundedReceiver<SessionEvent>,
+) -> Vec<String> {
+    let mut notices = Vec::new();
+    tokio::time::timeout(Duration::from_secs(180), async {
+        while let Some(event) = events.recv().await {
+            match event {
+                SessionEvent::Item(item) => {
+                    if let ItemKind::Notice { text, .. } = item.kind {
+                        notices.push(text);
+                    }
+                }
+                SessionEvent::TurnConfirmed { .. } => break,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("command turn finished");
+    notices
+}
+
 fn text(text: &str) -> Vec<ContentBlock> {
     vec![ContentBlock::Text { text: text.into() }]
 }

@@ -90,9 +90,13 @@ function textOf(item: Item): string {
   }
 }
 
-const remoteClient = new URLSearchParams(location.search).has("remote");
+const remoteParam = new URLSearchParams(location.search).get("remote");
+const remoteClient = remoteParam !== null;
+const remoteManageHost = remoteParam === "manage";
 /** `?setup` starts with remote access off, on a tailnet without HTTPS certificates. */
 const tailscaleSetup = new URLSearchParams(location.search).has("setup");
+/** `?optionsFail=<agent>` makes that agent's option read fail, to show the retry state. */
+const failingOptions = new URLSearchParams(location.search).get("optionsFail");
 /** Agents that report options only from a live session, like ACP agents without a cache. */
 const SESSION_OPTIONS = new Set(["devin"]);
 
@@ -137,6 +141,7 @@ export class MockTransport implements Transport {
   private compacting = new Set<string>();
   private counter = 0;
   private storage = { quickChats: null as string | null, earlier: [] as string[] };
+  private diagnosticsCleared = false;
   private prepared = new Set<string>();
   private prefs: unknown = null;
 
@@ -409,8 +414,15 @@ export class MockTransport implements Transport {
     const fallback = `${HOME}\\.verre\\scratch`;
     const folder = (path: string, custom: boolean, bytes: number) => ({ path, custom, bytes });
     const quickBytes = (path: string) => (path === fallback ? 1_754_000_000 : 0);
+    const parts = [
+      { kind: "index" as const, bytes: 201_000_000 },
+      { kind: "browser" as const, bytes: 126_000_000 },
+      { kind: "diagnostics" as const, bytes: this.diagnosticsCleared ? 270_000 : 31_400_000 },
+      { kind: "other" as const, bytes: 1_100_000 },
+    ];
     return {
-      data: folder(`${HOME}\\.verre`, false, 628_000_000),
+      data: folder(`${HOME}\\.verre`, false, parts.reduce((total, part) => total + part.bytes, 0)),
+      dataParts: parts,
       quickChats: folder(current!, current !== fallback, quickBytes(current!)),
       earlierQuickChats: earlier.map((path) => folder(path, path !== fallback, quickBytes(path))),
     };
@@ -648,6 +660,8 @@ export class MockTransport implements Transport {
       hostname: "CHRIS-DESK",
       homeDir: HOME,
       dataDir: `${HOME}\\.verre`,
+      manageHost: !remoteClient || remoteManageHost,
+      builtinAgentIds: this.agents.map((agent) => agent.id),
       quickChatDirs: this.quickChatDirs(),
       remoteClient,
     }),
@@ -734,6 +748,9 @@ export class MockTransport implements Transport {
     "agents.options": (params) => {
       const options = agentOptions[params.agentId];
       if (!options) throw new RpcFailure("agent_unavailable", "This agent is not available");
+      if (failingOptions === params.agentId) {
+        throw new RpcFailure("agent_unavailable", "Codex did not report all of its settings: config/read timed out");
+      }
       const defaults = this.threadDefaults(params.agentId, params.cwd ?? "", params.selected ?? {});
       if (SESSION_OPTIONS.has(params.agentId) && !this.prepared.has(params.agentId)) {
         if (!params.prepare) return { options: [], commands: [], defaults, needsSession: true };
@@ -825,6 +842,11 @@ export class MockTransport implements Transport {
     },
     "threads.items": (params) => {
       const older = this.thread(params.threadId).items.filter((item) => item.ordinal < params.before);
+      if (params.after !== undefined) {
+        const newer = older.filter((item) => item.ordinal > params.after!);
+        const items = newer.slice(0, params.limit ?? 200);
+        return { items, hasMore: newer.length > items.length };
+      }
       const items = older.slice(-(params.limit ?? 200));
       return { items, hasMore: older.length > items.length };
     },
@@ -916,15 +938,27 @@ export class MockTransport implements Transport {
     },
     "projects.archiveThreads": (params) => {
       const threads = [...this.threads.values()].filter(({ summary }) =>
-        summary.cwd === params.path && !summary.live &&
+        (!params.threadIds || params.threadIds.includes(summary.id)) && summary.cwd === params.path && !summary.live &&
         (summary.status === "idle" || summary.status === "error") &&
         !summary.archived && !summary.pinned && !summary.parent && !summary.internal,
       );
       for (const thread of threads) this.updateSummary(thread, { archived: true });
-      return { archivedCount: threads.length, archivedThreadIds: threads.map(({ summary }) => summary.id) };
+      return { failures: {}, archivedCount: threads.length, archivedThreadIds: threads.map(({ summary }) => summary.id) };
     },
     "threads.detach": (params) => {
       this.updateSummary(this.thread(params.threadId), { live: false });
+      return {};
+    },
+    "threads.deletePreview": ({ threadId }) => [...this.threads.values()]
+      .filter(({ summary }) => summary.parent?.threadId === threadId && summary.parent.confidence === "exact" &&
+        summary.internal && summary.agentId === this.thread(threadId).summary.agentId)
+      .map(({ summary }) => summary.id).sort(),
+    "threads.delete": (params) => {
+      this.thread(params.threadId);
+      if (this.runs.has(params.threadId)) throw new RpcFailure("busy", "Wait for the current turn to finish");
+      const threadIds = [...params.childIds, params.threadId];
+      for (const id of threadIds) this.threads.delete(id);
+      this.emit({ event: "threads.removed", data: { threadIds } });
       return {};
     },
     "threads.raw": (params) => ({ entries: this.thread(params.threadId).raw.slice(-(params.limit ?? 2000)) }),
@@ -1068,13 +1102,13 @@ export class MockTransport implements Transport {
       this.emit({ event: "remote.updated", data: { status: this.remote } });
       return this.remote;
     },
-    "remote.createPairing": () => {
+    "remote.createPairing": (params) => {
       this.desktopOnly();
-      const code = "503bb401";
+      const code = params.manageHost ? "503bb4019a2c7e18" : "503bb401";
       const address = this.remote.externalUrl ?? this.remote.tailscale.serveUrl ?? this.remote.lanUrl;
       this.remote.pairingExpiresAt = Date.now() + 10 * 60_000;
       this.emit({ event: "remote.updated", data: { status: this.remote } });
-      return { code, url: address ? `${address}/#pair=${code}` : null, expiresAt: this.remote.pairingExpiresAt };
+      return { code, manageHost: !!params.manageHost, url: address ? `${address}/#pair=${code}` : null, expiresAt: this.remote.pairingExpiresAt };
     },
     "remote.revokeDevice": (params) => {
       this.remote.devices = this.remote.devices.filter((d) => d.id !== params.deviceId);
@@ -1083,6 +1117,11 @@ export class MockTransport implements Transport {
     },
     "storage.status": () => this.storageStatus(),
     "storage.set": (params) => this.setStorage(params),
+    "storage.clearDiagnostics": () => {
+      this.desktopOnly();
+      this.diagnosticsCleared = true;
+      return this.storageStatus();
+    },
   };
 }
 

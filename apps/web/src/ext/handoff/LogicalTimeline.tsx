@@ -41,10 +41,11 @@ function historySource(group: HandoffGroup) {
     if (results.includes("loaded")) return "loaded";
     return results.includes("failed") ? "failed" : "skipped";
   };
-  const loadThrough: TimelineSource["loadThrough"] = async (match) => {
+  const loadThrough: TimelineSource["loadThrough"] = async (match, wanted) => {
     if (!match.threadId || !group.members.includes(match.threadId)) return;
     if (!useStore.getState().open[match.threadId]) await actions.openThread(match.threadId);
-    await actions.loadThrough(match.threadId, match.ordinal);
+    if (!wanted()) return;
+    await actions.loadThrough(match.threadId, match.ordinal, wanted);
   };
   return {
     project: read,

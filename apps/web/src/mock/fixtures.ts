@@ -31,7 +31,7 @@ export const agents: AgentInfo[] = [
     path: `${HOME}\\.local\\bin\\claude.exe`,
     version: "2.1.31",
     auth: { state: "ok", methods: [], account: "Claude Pro" },
-    capabilities: { imageInput: true, midTurnInput: false, resume: true, listSessions: true, fork: { whole: true, atTurn: false }, historyEdit: { rollbackConversation: true, rewindFiles: true, previewRewindFiles: true }, sideQuestion: true, manualCompaction: false, mentionTargets: false },
+    capabilities: { imageInput: true, midTurnInput: false, resume: true, listSessions: true, fork: { whole: true, atTurn: false }, historyEdit: { rollbackConversation: true, rewindFiles: true, previewRewindFiles: true }, sideQuestion: true, manualCompaction: false, mentionTargets: false, sessionManagement: { rename: true, delete: false, archive: false, autoTitle: false, resumeCommand: ["claude", "--resume", "{id}"] } },
     error: null,
     rateLimits: [
       { label: "5h", usedPercent: 28, resetsAt: now + 50 * MIN },
@@ -47,7 +47,7 @@ export const agents: AgentInfo[] = [
     path: `${HOME}\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\vendor\\x86_64-pc-windows-msvc\\codex\\codex.exe`,
     version: "0.98.0",
     auth: { state: "ok", methods: [], account: "ChatGPT Plus", provider: "litellm", endpoint: "http://127.0.0.1:4000" },
-    capabilities: { imageInput: true, midTurnInput: true, resume: true, listSessions: true, fork: { whole: true, atTurn: true }, historyEdit: { rollbackConversation: true, rewindFiles: false, previewRewindFiles: false }, sideQuestion: false, manualCompaction: true, mentionTargets: true },
+    capabilities: { imageInput: true, midTurnInput: true, resume: true, listSessions: true, fork: { whole: true, atTurn: true }, historyEdit: { rollbackConversation: true, rewindFiles: false, previewRewindFiles: false }, sideQuestion: false, manualCompaction: true, mentionTargets: true, sessionManagement: { rename: true, delete: true, archive: true, autoTitle: true, resumeCommand: ["codex", "resume", "{id}"] } },
     error: null,
     rateLimits: [
       { label: "5h", usedPercent: 84, resetsAt: now + 50 * MIN, detail: "Plus 1: 12% · Plus 2: 20% left" },
@@ -73,7 +73,7 @@ export const agents: AgentInfo[] = [
       ],
       account: null,
     },
-    capabilities: { imageInput: true, midTurnInput: false, resume: true, listSessions: true, fork: { whole: false, atTurn: false }, historyEdit: { rollbackConversation: false, rewindFiles: false, previewRewindFiles: false }, sideQuestion: false, manualCompaction: false, mentionTargets: false },
+    capabilities: { imageInput: true, midTurnInput: false, resume: true, listSessions: true, fork: { whole: false, atTurn: false }, historyEdit: { rollbackConversation: false, rewindFiles: false, previewRewindFiles: false }, sideQuestion: false, manualCompaction: false, mentionTargets: false, sessionManagement: { rename: false, delete: true, archive: false, autoTitle: false, resumeCommand: ["agy", "--conversation", "{id}"] } },
     error: null,
     rateLimits: [
       { label: "Gemini Models (7d)", usedPercent: 27, resetsAt: now + 5 * DAY },
@@ -91,7 +91,7 @@ export const agents: AgentInfo[] = [
     path: "D:\\Software\\Devin\\resources\\app\\extensions\\windsurf\\devin\\bin\\devin.exe",
     version: "2026.11.4",
     auth: { state: "ok", methods: [{ id: "devin-browser", name: "Sign in with browser", description: null }], account: "Devin Max" },
-    capabilities: { imageInput: true, midTurnInput: false, resume: true, listSessions: true, fork: { whole: false, atTurn: false }, historyEdit: { rollbackConversation: false, rewindFiles: false, previewRewindFiles: false }, sideQuestion: false, manualCompaction: false, mentionTargets: false },
+    capabilities: { imageInput: true, midTurnInput: false, resume: true, listSessions: true, fork: { whole: false, atTurn: false }, historyEdit: { rollbackConversation: false, rewindFiles: false, previewRewindFiles: false }, sideQuestion: false, manualCompaction: false, mentionTargets: false, sessionManagement: { rename: false, delete: true, archive: false, autoTitle: false } },
     error: null,
   },
   {
@@ -102,7 +102,7 @@ export const agents: AgentInfo[] = [
     path: null,
     version: null,
     auth: { state: "unknown", methods: [], account: null },
-    capabilities: { imageInput: false, midTurnInput: false, resume: false, listSessions: false, fork: { whole: false, atTurn: false }, historyEdit: { rollbackConversation: false, rewindFiles: false, previewRewindFiles: false }, sideQuestion: false, manualCompaction: false, mentionTargets: false },
+    capabilities: { imageInput: false, midTurnInput: false, resume: false, listSessions: false, fork: { whole: false, atTurn: false }, historyEdit: { rollbackConversation: false, rewindFiles: false, previewRewindFiles: false }, sideQuestion: false, manualCompaction: false, mentionTargets: false, sessionManagement: { rename: false, delete: false, archive: false, autoTitle: false } },
     error: "Command not found: goose",
   },
 ];
@@ -167,10 +167,8 @@ export const agentOptions: Record<string, { options: ConfigOption[]; commands: S
       },
     ],
     commands: [
-      { name: "review", description: "Review my current changes", inputHint: null },
-      { name: "compact", description: "Summarize the conversation to free context", inputHint: null },
-      { name: "init", description: "Create an AGENTS.md file", inputHint: null },
-      { name: "status", description: "Show session configuration and usage", inputHint: null },
+      { native: true, name: "compact", description: "Summarize the conversation to free up context", inputHint: null },
+      { native: true, name: "review", description: "Review the uncommitted changes, or what the instructions describe", inputHint: "[instructions]" },
     ],
   },
   claude: {
@@ -1277,6 +1275,7 @@ export const settings: Settings = {
   remoteResume: false,
   port: 47600,
   externalEditor: null,
+  autoTitle: false,
   notificationsEnabled: true,
   notifications: {
     mode: "notifications",
@@ -1299,8 +1298,8 @@ export const remote: RemoteStatus = {
   pairingExpiresAt: null,
   tailscale: { installed: true, running: true, dnsName: "verre.example.ts.net", httpsReady: true, serveUrl: "https://verre.example.ts.net:8443" },
   devices: [
-    { id: "dev-iphone", name: "Alex's iPhone", createdAt: now - 12 * DAY, lastSeenAt: now - 40 * MIN, current: false },
-    { id: "dev-ipad", name: "iPad Air", createdAt: now - 30 * DAY, lastSeenAt: now - 4 * DAY, current: false },
+    { manageHost: false, id: "dev-iphone", name: "Alex's iPhone", createdAt: now - 12 * DAY, lastSeenAt: now - 40 * MIN, current: false },
+    { manageHost: false, id: "dev-ipad", name: "iPad Air", createdAt: now - 30 * DAY, lastSeenAt: now - 4 * DAY, current: false },
   ],
 };
 

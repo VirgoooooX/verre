@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{atomic::Ordering, Arc},
     time::{Duration, UNIX_EPOCH},
 };
@@ -64,7 +64,34 @@ struct Synced {
     protocol_error: Option<verre_agent_api::AgentError>,
     failures: Vec<(String, String)>,
     deferred_children: HashMap<String, ThreadSummary>,
+    deferred_parents: HashMap<String, ThreadSummary>,
     offline: Option<bool>,
+}
+
+impl Synced {
+    fn release_ready_parents(&mut self, upserted: &mut Vec<ThreadSummary>) {
+        if self.deferred_parents.is_empty() {
+            return;
+        }
+        let waiting_parents: HashSet<&str> = self
+            .deferred_children
+            .values()
+            .filter_map(|child| child.parent.as_ref().map(|link| link.thread_id.as_str()))
+            .collect();
+        let ready: Vec<String> = self
+            .deferred_parents
+            .keys()
+            .filter(|parent_id| !waiting_parents.contains(parent_id.as_str()))
+            .cloned()
+            .collect();
+        for parent_id in ready {
+            if let Some(parent) = self.deferred_parents.remove(&parent_id) {
+                if !upserted.iter().any(|summary| summary.id == parent.id) {
+                    upserted.push(parent);
+                }
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -73,6 +100,7 @@ struct WatchState {
     queue: Vec<(ThreadSummary, String)>,
     queue_protocol: bool,
     deferred_children: HashMap<String, ThreadSummary>,
+    deferred_parents: HashMap<String, ThreadSummary>,
     scanned: usize,
     total: usize,
     /// Transcripts that failed to index at this content mark; retried after it changes.
@@ -187,6 +215,98 @@ impl WatchState {
     }
 }
 
+#[cfg(unix)]
+struct DirectoryId {
+    dev: u64,
+    ino: u64,
+    // Keeping the descriptor open on Unix prevents the filesystem from recycling the inode between
+    // polls if the directory is deleted and recreated without blocking unlink.
+    _pin: fs::File,
+}
+
+#[cfg(unix)]
+impl PartialEq for DirectoryId {
+    fn eq(&self, other: &Self) -> bool {
+        self.dev == other.dev && self.ino == other.ino
+    }
+}
+
+#[cfg(unix)]
+impl Eq for DirectoryId {}
+
+#[cfg(unix)]
+fn directory_id(path: &Path) -> Option<DirectoryId> {
+    use std::os::unix::fs::MetadataExt;
+
+    let file = fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    meta.is_dir().then_some(DirectoryId {
+        dev: meta.dev(),
+        ino: meta.ino(),
+        _pin: file,
+    })
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DirectoryId {
+    volume: u32,
+    index: u64,
+    created: u64,
+}
+
+#[cfg(windows)]
+fn directory_id(path: &Path) -> Option<DirectoryId> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
+        FILE_FLAG_BACKUP_SEMANTICS,
+    };
+
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .ok()?;
+    let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) } == 0 {
+        return None;
+    }
+    let info = unsafe { info.assume_init() };
+    (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0).then_some(DirectoryId {
+        volume: info.dwVolumeSerialNumber,
+        index: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+        created: (u64::from(info.ftCreationTime.dwHighDateTime) << 32)
+            | u64::from(info.ftCreationTime.dwLowDateTime),
+    })
+}
+
+fn refresh_watches(
+    watcher: &mut impl Watcher,
+    watched: &mut HashMap<PathBuf, DirectoryId>,
+    paths: &[PathBuf],
+    enabled: bool,
+) -> bool {
+    let mut changed = false;
+    for path in paths {
+        let current = if enabled { directory_id(path) } else { None };
+        if watched.get(path) == current.as_ref() {
+            continue;
+        }
+        if watched.remove(path).is_some() {
+            let _ = watcher.unwatch(path);
+            changed = true;
+        }
+        if let Some(id) = current {
+            if watcher.watch(path, RecursiveMode::Recursive).is_ok() {
+                watched.insert(path.clone(), id);
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 impl Core {
     pub(crate) async fn history_worker(self: Arc<Self>) {
         let mut workers = JoinSet::new();
@@ -232,6 +352,8 @@ impl Core {
                 .iter()
                 .flat_map(|watch| watch.paths.iter().cloned()),
         );
+        watch_paths.sort_unstable();
+        watch_paths.dedup();
         let (wake, mut changed) = mpsc::channel(1);
         let agent_id = id.to_owned();
         let session_file = sessions.as_ref().map(|watch| watch.relevant);
@@ -254,27 +376,19 @@ impl Core {
                 }
             })
             .ok();
-        let mut watched = HashSet::new();
+        let mut watched = HashMap::new();
         let mut state = WatchState::default();
         let mut installed = agent.snapshot().is_none_or(|info| info.installed);
         let mut requested = true;
         loop {
             let enabled = self.check_agent_enabled(id).is_ok();
-            if let Some(watcher) = &mut watcher {
-                // A watch ends when its folder is deleted; register it again once the folder is back.
-                watched.retain(|path: &std::path::PathBuf| {
-                    let keep = enabled && path.exists();
-                    if !keep {
-                        let _ = watcher.unwatch(path);
-                    }
-                    keep
-                });
-                for path in watch_paths.iter().filter(|_| enabled) {
-                    if !watched.contains(path)
-                        && watcher.watch(path, RecursiveMode::Recursive).is_ok()
-                    {
-                        watched.insert(path.clone());
-                    }
+            if watcher.as_mut().is_some_and(|watcher| {
+                refresh_watches(watcher, &mut watched, &watch_paths, enabled)
+            }) && enabled
+            {
+                requested = true;
+                if !disk_store {
+                    state.session_change = Some(Instant::now());
                 }
             }
             let epoch = self.history_epoch.load(Ordering::Acquire);
@@ -349,9 +463,9 @@ impl Core {
                     .drain(registry, agent, &mut synced, Some(Duration::from_secs(3)))
                     .await;
                 state.queue = std::mem::take(&mut synced.queue);
-                state.deferred_children = std::mem::take(&mut synced.deferred_children);
                 state.queue_protocol = protocol;
                 state.deferred_children = std::mem::take(&mut synced.deferred_children);
+                state.deferred_parents = std::mem::take(&mut synced.deferred_parents);
                 state.scanned = synced.scanned;
                 state.total = synced.total;
                 state.offline = synced.offline.or(state.offline);
@@ -392,6 +506,7 @@ impl Core {
             scanned: state.scanned,
             queue: std::mem::take(&mut state.queue),
             deferred_children: std::mem::take(&mut state.deferred_children),
+            deferred_parents: std::mem::take(&mut state.deferred_parents),
             protocol,
             ..Synced::default()
         };
@@ -400,6 +515,8 @@ impl Core {
             .drain(registry, agent, &mut synced, Some(Duration::from_secs(3)))
             .await;
         state.queue = std::mem::take(&mut synced.queue);
+        state.deferred_children = std::mem::take(&mut synced.deferred_children);
+        state.deferred_parents = std::mem::take(&mut synced.deferred_parents);
         state.scanned = synced.scanned;
         state.failed.extend(synced.failures.drain(..));
         if state.queue.is_empty() && (synced.indexed > 0 || synced.failed > 0) {
@@ -474,6 +591,7 @@ impl Core {
         failed_before: &HashMap<String, String>,
     ) -> Result<Synced> {
         let id = agent.id();
+        let change_gen = self.session_change_gen.load(Ordering::Acquire);
         let store = self.store.clone();
         let agent_id = id.to_owned();
         let stored = blocking(move || store.marks(&agent_id)).await?;
@@ -648,7 +766,7 @@ impl Core {
                 let content = file.mark;
                 match indexed {
                     Some(indexed) if indexed == content => synced.scanned += 1,
-                    Some(indexed) if indexed.contains(content.as_str()) => {
+                    Some(indexed) if legacy_index_matches(&indexed, &content) => {
                         retag.push((thread_id, content));
                         synced.scanned += 1;
                     }
@@ -719,8 +837,14 @@ impl Core {
                 let mark = entry.mark.clone();
                 let hint = entry.hint;
                 let thread = entry.thread.clone();
+                let _edit_guard = self.history_edits.read().await;
+                if self.session_change_gen.load(Ordering::Acquire) != change_gen {
+                    self.request_history_refresh();
+                    return Ok(Synced::default());
+                }
                 let updated =
                     blocking(move || store.mark(&thread, hint.as_deref(), &mark, &title)).await?;
+                drop(_edit_guard);
                 changes.upserted.extend(updated.upserted);
                 if changes.upserted.len() >= 32 && id != "deepseek" {
                     self.publish_history(std::mem::take(&mut changes));
@@ -732,7 +856,7 @@ impl Core {
             }
             match previous.1 {
                 Some(indexed) if indexed == content => synced.scanned += 1,
-                Some(indexed) if indexed.contains(content.as_str()) => {
+                Some(indexed) if legacy_index_matches(&indexed, &content) => {
                     retag.push((entry.thread.id.clone(), content));
                     synced.scanned += 1;
                 }
@@ -759,7 +883,13 @@ impl Core {
                 .filter(|id| self.sessions.get(id).is_none())
                 .collect();
             if !removed.is_empty() {
+                let _edit_guard = self.history_edits.read().await;
+                if self.session_change_gen.load(Ordering::Acquire) != change_gen {
+                    self.request_history_refresh();
+                    return Ok(Synced::default());
+                }
                 let removed = blocking(move || store.remove(removed)).await?;
+                drop(_edit_guard);
                 changes.upserted.extend(removed.upserted);
                 changes.removed.extend(removed.removed);
             }
@@ -767,6 +897,11 @@ impl Core {
         #[cfg(feature = "acp")]
         if let Some(root) = paths.first().filter(|_| id == "deepseek").cloned() {
             let store = self.store.clone();
+            let _edit_guard = self.history_edits.read().await;
+            if self.session_change_gen.load(Ordering::Acquire) != change_gen {
+                self.request_history_refresh();
+                return Ok(Synced::default());
+            }
             let archive_changes = blocking(move || {
                 native::deepseek::archives(&root).map_or_else(
                     || Ok(Vec::new()),
@@ -774,6 +909,7 @@ impl Core {
                 )
             })
             .await?;
+            drop(_edit_guard);
             let changed_ids: HashSet<_> = archive_changes
                 .iter()
                 .map(|summary| summary.id.as_str())
@@ -789,10 +925,20 @@ impl Core {
             .map(|(thread, _)| thread.id.clone())
             .collect();
         if !pending_ids.is_empty() {
+            let mut deferred_parent_ids = HashSet::new();
+            for summary in &changes.upserted {
+                if let Some(parent) = &summary.parent {
+                    if pending_ids.contains(&summary.id) {
+                        deferred_parent_ids.insert(parent.thread_id.clone());
+                    }
+                }
+            }
             let mut immediate = Vec::with_capacity(changes.upserted.len());
             for summary in changes.upserted {
                 if summary.parent.is_some() && pending_ids.contains(&summary.id) {
                     synced.deferred_children.insert(summary.id.clone(), summary);
+                } else if deferred_parent_ids.contains(&summary.id) {
+                    synced.deferred_parents.insert(summary.id.clone(), summary);
                 } else {
                     immediate.push(summary);
                 }
@@ -801,10 +947,19 @@ impl Core {
         }
         self.publish_history(changes);
         synced.queue.sort_unstable_by_key(|(thread, _)| {
-            (
-                self.sessions.get(&thread.id).is_none(),
-                std::cmp::Reverse(thread.updated_at),
-            )
+            let priority = if synced.deferred_children.contains_key(&thread.id)
+                && thread
+                    .parent
+                    .as_ref()
+                    .is_some_and(|parent| self.sessions.get(&parent.thread_id).is_some())
+            {
+                0u8
+            } else if self.sessions.get(&thread.id).is_some() {
+                1u8
+            } else {
+                2u8
+            };
+            (priority, std::cmp::Reverse(thread.updated_at))
         });
         Ok(synced)
     }
@@ -827,6 +982,16 @@ impl Core {
         let queue = std::mem::take(&mut synced.queue);
         let mut queue = queue.into_iter();
         let mut first = true;
+        let release_deferred = |synced: &mut Synced, child_id: &str, keep_child: bool| {
+            if let Some(child) = synced.deferred_children.remove(child_id) {
+                let mut upserted = if keep_child { vec![child] } else { Vec::new() };
+                synced.release_ready_parents(&mut upserted);
+                self.publish_history(Changes {
+                    upserted,
+                    removed: Vec::new(),
+                });
+            }
+        };
         while let Some((thread, mark)) = queue.next() {
             if !first && budget.is_some_and(|budget| started.elapsed() >= budget) {
                 synced.queue.push((thread, mark));
@@ -835,6 +1000,7 @@ impl Core {
                 return Ok(());
             }
             first = false;
+            let change_gen = self.session_change_gen.load(Ordering::Acquire);
             let _history_guard = if agent.history_edit_capabilities().rollback_conversation {
                 Some(self.history_edits.read().await)
             } else {
@@ -845,6 +1011,7 @@ impl Core {
                 .get(&thread.id)
                 .is_some_and(|thread| thread.is_live() || thread.history_reload_needed())
             {
+                release_deferred(synced, &thread.id, true);
                 synced.scanned += 1;
                 continue;
             }
@@ -862,9 +1029,24 @@ impl Core {
             };
             match read {
                 Ok(Ok(Some(transcript))) => {
-                    let title = self.overlay(thread.clone()).title;
+                    let _index_guard = if _history_guard.is_none() {
+                        Some(self.history_edits.read().await)
+                    } else {
+                        None
+                    };
+                    if self.session_change_gen.load(Ordering::Acquire) != change_gen {
+                        self.request_history_refresh();
+                        release_deferred(synced, &thread.id, true);
+                        synced.scanned += 1;
+                        continue;
+                    }
+                    let Some(saved) = self.store.get(&thread.id)? else {
+                        release_deferred(synced, &thread.id, false);
+                        synced.scanned += 1;
+                        continue;
+                    };
+                    let title = self.overlay(saved.clone()).title;
                     let store = self.store.clone();
-                    let saved = thread.clone();
                     let (mut changes, transcript) = blocking(move || {
                         let projection = Projection::from_history(&saved, &transcript.items);
                         let changes = store.index(&saved, Some(&mark), &projection, &title)?;
@@ -883,22 +1065,38 @@ impl Core {
                     {
                         changes.upserted.push(latest.clone());
                     }
+                    if was_deferred {
+                        synced.release_ready_parents(&mut changes.upserted);
+                    }
+                    if !synced.deferred_children.values().any(|child| {
+                        child
+                            .parent
+                            .as_ref()
+                            .is_some_and(|parent| parent.thread_id == latest.id)
+                    }) {
+                        synced.deferred_parents.remove(&latest.id);
+                    }
+                    drop(_index_guard);
+                    self.publish_history(changes);
                     if let Some(actor) = self.sessions.get(&latest.id) {
                         actor.refresh_history(
                             self.overlay_observed_child_status(latest),
                             transcript,
                         );
                     }
-                    self.publish_history(changes);
                     synced.indexed += 1;
                 }
-                Ok(Ok(None)) => {}
+                Ok(Ok(None)) => {
+                    release_deferred(synced, &thread.id, true);
+                }
                 Ok(Err(error)) if id == "devin" && error.code == ErrorCode::AuthRequired => {
+                    release_deferred(synced, &thread.id, true);
                     self.set_agent_auth(id, verre_proto::AuthState::Required)
                         .await;
                     break;
                 }
                 Ok(Err(error)) => {
+                    release_deferred(synced, &thread.id, true);
                     synced.failed += 1;
                     if synced.failed <= 3 {
                         self.home.log(&format!(
@@ -909,6 +1107,7 @@ impl Core {
                     synced.failures.push((thread.id.clone(), mark));
                 }
                 Err(_) => {
+                    release_deferred(synced, &thread.id, true);
                     synced.failed += 1;
                     synced.failures.push((thread.id.clone(), mark));
                 }
@@ -919,13 +1118,15 @@ impl Core {
             }
             tokio::task::yield_now().await;
         }
-        if !synced.deferred_children.is_empty() {
+        if !synced.deferred_children.is_empty() || !synced.deferred_parents.is_empty() {
+            let mut upserted: Vec<ThreadSummary> = synced
+                .deferred_children
+                .drain()
+                .map(|(_, summary)| summary)
+                .collect();
+            upserted.extend(synced.deferred_parents.drain().map(|(_, summary)| summary));
             self.publish_history(Changes {
-                upserted: synced
-                    .deferred_children
-                    .drain()
-                    .map(|(_, summary)| summary)
-                    .collect(),
+                upserted,
                 removed: Vec::new(),
             });
         }
@@ -1160,15 +1361,16 @@ impl Core {
         });
     }
 
-    fn publish_history(&self, changes: Changes) {
+    pub(crate) fn publish_history(&self, changes: Changes) {
         if changes.upserted.is_empty() && changes.removed.is_empty() {
             return;
         }
         let mut upserted = Vec::new();
+        let mut open_actors = Vec::new();
         let mut projects = !changes.removed.is_empty();
         for summary in changes.upserted {
             if let Some(actor) = self.sessions.get(&summary.id) {
-                actor.refresh_listing();
+                open_actors.push(actor);
             }
             projects |= summary.cwd.is_some();
             upserted.push(self.overlay_with_live(summary));
@@ -1181,7 +1383,14 @@ impl Core {
             }
             self.publish(ServerEvent::ThreadsUpserted { threads });
         }
+        for actor in open_actors {
+            actor.refresh_listing();
+        }
         if !changes.removed.is_empty() {
+            if let Err(error) = self.home.forget_threads(&changes.removed) {
+                self.home
+                    .log(&format!("Could not forget removed sessions: {error}"));
+            }
             self.publish(ServerEvent::ThreadsRemoved {
                 thread_ids: changes.removed,
             });
@@ -1272,6 +1481,19 @@ fn history_unavailable(agent: &str, resumable: bool) -> Transcript {
     });
     transcript
 }
+fn legacy_index_matches(indexed: &str, content: &str) -> bool {
+    if content.is_empty() {
+        return false;
+    }
+    let mark = indexed.strip_suffix("|verre").unwrap_or(indexed);
+    let Some(metadata) = mark.strip_suffix(content) else {
+        return false;
+    };
+    metadata.is_empty()
+        || (metadata.starts_with('[')
+            && serde_json::from_str::<Vec<serde_json::Value>>(metadata).is_ok())
+}
+
 fn record_mark(record: &SessionRecord) -> String {
     let value = serde_json::json!([
         record.updated_at,
@@ -1353,6 +1575,43 @@ mod tests {
 
     use super::*;
     use crate::home::Home;
+
+    #[test]
+    fn renews_a_watch_when_the_directory_is_replaced_between_polls() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("sessions");
+        let mut watcher = notify::NullWatcher;
+        let mut watched = HashMap::new();
+        let mut refresh = |enabled| {
+            refresh_watches(
+                &mut watcher,
+                &mut watched,
+                std::slice::from_ref(&path),
+                enabled,
+            )
+        };
+        assert!(!refresh(true));
+        fs::create_dir(&path).unwrap();
+        assert!(refresh(true));
+        fs::write(path.join("old"), "first").unwrap();
+        assert!(!refresh(true));
+        fs::rename(&path, root.path().join("previous")).unwrap();
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("new"), "second").unwrap();
+        assert!(refresh(true));
+        assert!(!refresh(true));
+        assert!(refresh(false));
+        assert!(!refresh(false));
+        assert!(refresh(true));
+        fs::remove_file(path.join("new")).unwrap();
+        fs::remove_dir(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(refresh(true));
+        assert!(!refresh(true));
+        fs::remove_dir(&path).unwrap();
+        assert!(refresh(true));
+        assert!(!refresh(true));
+    }
 
     struct InventoryAgent {
         id: &'static str,
@@ -1862,10 +2121,27 @@ mod tests {
             assert_eq!(live.id, in_memory);
             assert!(live.live);
 
+            core.home
+                .change_state(|state| {
+                    state.threads.entry(deleted.clone()).or_default().pinned = Some(true);
+                })
+                .unwrap();
+            let wire = verre_proto::RawEntry {
+                ts: 0,
+                direction: verre_proto::RawDirection::Sent,
+                text: "{}".into(),
+            };
+            core.home.write_raw(&deleted, &[wire]).unwrap();
+            let kept = |core: &Core| {
+                core.home
+                    .read_state(|state| state.threads.contains_key(&deleted))
+                    && !core.home.read_raw(&deleted).unwrap().is_empty()
+            };
             *agent.listing.lock().unwrap() =
                 Err(AgentError::new(ErrorCode::AgentUnavailable, "list failed"));
             core.refresh_history().await;
             assert!(core.store.get(&deleted).unwrap().is_some());
+            assert!(kept(&core));
 
             *agent.listing.lock().unwrap() = Ok(SessionPage {
                 incomplete: true,
@@ -1873,6 +2149,7 @@ mod tests {
             });
             core.refresh_history().await;
             assert!(core.store.get(&deleted).unwrap().is_some());
+            assert!(kept(&core));
 
             *agent.listing.lock().unwrap() = Ok(SessionPage {
                 sessions: vec![record("remaining")],
@@ -1881,6 +2158,10 @@ mod tests {
             let mut events = core.events.subscribe();
             core.refresh_history().await;
             assert!(core.store.get(&deleted).unwrap().is_none());
+            assert!(core
+                .home
+                .read_state(|state| !state.threads.contains_key(&deleted)));
+            assert!(core.home.read_raw(&deleted).unwrap().is_empty());
             assert!(core.store.get(&in_memory).unwrap().is_some());
             assert!(core
                 .store
@@ -2131,6 +2412,81 @@ mod tests {
         assert!(agent.info().await.rate_limits.is_empty());
         assert_eq!(core.agents(true).await, [before_refresh]);
         assert_eq!(std::fs::read(state_path).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn cached_options_of_passive_agents_are_checked_again_in_the_background() {
+        check_background_refresh(false).await;
+        check_background_refresh(true).await;
+    }
+
+    async fn check_background_refresh(commands_only: bool) {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::open(root.path().join(".verre"), root.path().into()).unwrap();
+        let agent = Arc::new(InventoryAgent {
+            id: "qwen",
+            auth: Mutex::new(None),
+            initial_usage: None,
+            listing: Mutex::new(Ok(SessionPage::default())),
+        });
+        let core = Core::new(home, Registry::new([agent as Arc<dyn Agent>]).unwrap());
+        let key = json!(["qwen", null, core.home.scratch_root().unwrap(), {}]).to_string();
+        let mut stale: verre_proto::rpc::AgentOptionsResult = serde_json::from_value(json!({
+            "options": [{
+                "id": "model", "name": "Model", "category": "model", "currentValue": "retired",
+                "choices": [{"name": "Retired", "value": "retired"}]
+            }],
+            "commands": [],
+            "needsSession": false
+        }))
+        .unwrap();
+        if commands_only {
+            let fresh = core
+                .registry()
+                .get("qwen")
+                .unwrap()
+                .options(None, &BTreeMap::new())
+                .await
+                .unwrap();
+            stale.options = fresh.options;
+            stale.commands.push(verre_proto::SlashCommand {
+                native: None,
+                name: "retired".into(),
+                description: None,
+                input_hint: None,
+            });
+        }
+        core.home
+            .change_state(|state| state.options.insert(key, stale))
+            .unwrap();
+        let params = || AgentOptionsParams {
+            agent_id: "qwen".into(),
+            cwd: None,
+            selected: None,
+            prepare: None,
+        };
+        let mut events = core.events.subscribe();
+        let shown = core.agent_options(params()).await.unwrap();
+        assert_eq!(
+            shown.options[0].current_value,
+            if commands_only { "auto" } else { "retired" }
+        );
+        assert_eq!(shown.commands.len(), usize::from(commands_only));
+        let changed = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let verre_proto::rpc::ServerEvent::AgentOptionsChanged { agent_id } =
+                    &*events.recv().await.unwrap()
+                {
+                    break agent_id.clone();
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(changed, "qwen");
+        let fresh = core.agent_options(params()).await.unwrap();
+        assert_eq!(fresh.options[0].current_value, "auto");
+        assert!(fresh.commands.is_empty());
     }
 
     #[tokio::test]
@@ -2839,6 +3195,24 @@ mod tests {
             .find(|(id, _, _)| id == "antigravity:conversation")
             .unwrap();
         assert!(indexed.starts_with("false:"), "{indexed}");
+
+        let wal = conversation.with_extension("db-wal");
+        fs::write(&wal, b"uncheckpointed data").unwrap();
+        core.refresh_history().await;
+        assert_eq!(agent.reads(), 3);
+        core.store.execute_for_test(
+            "UPDATE threads SET indexed = mark || '|verre' WHERE id = 'antigravity:conversation';
+             UPDATE message_items SET mark = (SELECT indexed FROM threads WHERE id = thread);",
+        );
+        fs::remove_file(wal).unwrap();
+        core.refresh_history().await;
+        assert_eq!(
+            agent.reads(),
+            4,
+            "a missing WAL invalidates the legacy index"
+        );
+        core.refresh_history().await;
+        assert_eq!(agent.reads(), 4, "the replacement index stays current");
     }
 
     #[cfg(feature = "antigravity-store")]

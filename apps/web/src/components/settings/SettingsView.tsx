@@ -20,6 +20,7 @@ import {
   SlidersHorizontalIcon,
   SmartphoneIcon,
   SunIcon,
+  XIcon,
 } from "lucide-react";
 import { Fragment, type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import { client } from "~/api/client";
@@ -34,6 +35,7 @@ import type {
   Pairing,
   Settings,
   StorageKind,
+  StoragePartKind,
   StorageStatus,
 } from "~/api/types";
 import { RpcFailure } from "~/api/protocol";
@@ -41,7 +43,7 @@ import type { PushStatus } from "~/api/bindings/PushStatus";
 import type { RemoteSetParams } from "~/api/bindings/RemoteSetParams";
 import type { TailscaleStatus } from "~/api/bindings/TailscaleStatus";
 import { htmlLangTag, LOCALE_LABELS, LOCALES, useLang, useT } from "~/i18n";
-import { canPickSystemFolder, getLaunchAtLogin, pickSystemFolder, setLaunchAtLogin, useDesktopChrome } from "~/lib/desktopChrome";
+import { canOpenRemoteHost, canPickSystemFolder, getLaunchAtLogin, pickSystemFolder, setLaunchAtLogin, useDesktopChrome } from "~/lib/desktopChrome";
 import { formatBytes, relativeTime, shortVersion } from "~/lib/format";
 import { disablePush, enablePush, pushBlocker } from "~/lib/push";
 import {
@@ -75,6 +77,8 @@ import {
   fontScaleForSize,
   MAX_CHAT_FONT_SIZE,
   MIN_CHAT_FONT_SIZE,
+  addRecentHost,
+  removeRecentHost,
   setChatFontSize,
   setChatWidth,
   setCodeWrap,
@@ -97,11 +101,11 @@ import {
   setUsageDisplay,
   usePrefs,
 } from "~/state/prefs";
-import { type SettingsSection, actions, useIsLocalDesktop, useStore } from "~/state/store";
+import { type SettingsSection, actions, useCanManageHost, useIsLocalDesktop, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
 import { FolderBrowser } from "../FolderBrowser";
-import { BUILTIN_AGENT_IDS, CustomAgents } from "./CustomAgents";
+import { CustomAgents } from "./CustomAgents";
 import { SignInMethods } from "../SignIn";
 import { Markdown } from "../chat/Markdown";
 import { limitBarTone, limitTone, rateLimitSource, resetLabel, shortLimitLabel, shownPercent, snapshotAge } from "../chat/RateLimits";
@@ -254,7 +258,9 @@ function AgentsSection() {
   const [refreshing, setRefreshing] = useState(false);
   const [showMoreAgents, setShowMoreAgents] = useState(false);
   const remoteClient = useStore((s) => s.app?.remoteClient ?? false);
-  const isCustom = (id: string) => !BUILTIN_AGENT_IDS.includes(id) && (settings?.customAcpAgents.some((c) => c.id === id) ?? false);
+  const canManage = useCanManageHost();
+  const builtinIds = useStore((s) => s.app?.builtinAgentIds) ?? [];
+  const isCustom = (id: string) => !builtinIds.includes(id) && (settings?.customAcpAgents.some((c) => c.id === id) ?? false);
   const listed = agents.filter((agent, index) => agents.findIndex((other) => other.id === agent.id) === index);
   const isPrimaryAgent = (agent: AgentInfo) =>
     agent.installed || isCustom(agent.id) || Boolean(settings?.agents[agent.id]?.binaryPath);
@@ -294,7 +300,7 @@ function AgentsSection() {
           </Button>
         }
       />
-      {remoteClient ? <p className="mb-3 text-xs text-muted-foreground">{t("settings.remoteReadOnly")}</p> : null}
+      {!canManage ? <p className="mb-3 text-xs text-muted-foreground">{t("settings.remoteReadOnly")}</p> : null}
       <AgentDefaultsSection agents={installedAgents.filter((agent) => agent.installed && settings?.agents[agent.id]?.enabled !== false)} settings={settings} update={update} readOnly={remoteClient} />
       <div className="flex flex-col gap-3">
         {installedAgents.map((agent) => (
@@ -334,7 +340,7 @@ function AgentsSection() {
       <CustomAgents
         settings={settings}
         readOnly={remoteClient}
-        reservedIds={[...new Set([...BUILTIN_AGENT_IDS, ...listed.filter((agent) => !isCustom(agent.id)).map((agent) => agent.id)])]}
+        reservedIds={[...new Set([...builtinIds, ...listed.filter((agent) => !isCustom(agent.id)).map((agent) => agent.id)])]}
         onSave={async (patch) => {
           const next = await update(patch);
           if (next) {
@@ -497,6 +503,7 @@ function AgentCard({
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
+  const canManage = useCanManageHost();
   const current: AgentSettings = settings ?? { enabled: true, binaryPath: null, extraArgs: [], env: {} };
   const [binary, setBinary] = useState(current.binaryPath ?? "");
   const [args, setArgs] = useState(current.extraArgs.join("\n"));
@@ -641,7 +648,7 @@ function AgentCard({
                 : t("settings.agentUpdateAction", { version: updateInfo.latestVersion })}
             </Button>
           ) : null}
-          <Switch checked={current.enabled} disabled={readOnly} aria-label={t("settings.enabled")} onCheckedChange={(enabled) => void onSave({ agents: { [agent.id]: { ...current, enabled } } })} />
+          <Switch checked={current.enabled} disabled={!canManage} aria-label={t("settings.enabled")} onCheckedChange={(enabled) => void onSave({ agents: { [agent.id]: { enabled } } })} />
         </div>
       </div>
       {agent.installed && agent.rateLimits && agent.rateLimits.length > 0 ? <AgentRateLimits agent={agent} /> : null}
@@ -729,6 +736,34 @@ function AgentRateLimits({ agent }: { agent: AgentInfo }) {
   );
 }
 
+/** Off by default: each title is a model request on the user's account that the user did not type. */
+function AutoTitleSetting() {
+  const t = useT();
+  const { settings, update } = useSettings();
+  const local = useIsLocalDesktop();
+  const agents = useStore((s) => s.agents);
+  const [saving, setSaving] = useState(false);
+  const capable = agents
+    .filter((agent) => agent.installed && agent.capabilities.sessionManagement.autoTitle)
+    .map((agent) => agent.name);
+  const label = capable.length ? t("settings.autoTitleFor", { agents: capable.join(", ") }) : t("settings.autoTitle");
+  return (
+    <Row
+      label={label}
+      hint={capable.length ? t("settings.autoTitleHint", { agents: capable.join(", ") }) : t("settings.autoTitleNone")}
+    >
+      <Switch
+        aria-label={label}
+        checked={settings?.autoTitle ?? false}
+        disabled={!settings || saving || !local || (!capable.length && !settings.autoTitle)}
+        onCheckedChange={(autoTitle) => {
+          setSaving(true);
+          void update({ autoTitle }).finally(() => setSaving(false));
+        }}
+      />
+    </Row>
+  );
+}
 function CloseToTraySetting() {
   const t = useT();
   const { settings, update } = useSettings();
@@ -803,11 +838,113 @@ function LaunchAtLoginSetting() {
   );
 }
 
+const LEGACY_HOST_KEY = "verre:host-origins";
+
+function HostConnection() {
+  const t = useT();
+  const recentHosts = usePrefs((s) => s.recentHosts);
+  const [draft, setDraft] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(LEGACY_HOST_KEY);
+      if (!raw) return;
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        for (const entry of parsed.reverse()) {
+          if (typeof entry === "string") addRecentHost(entry);
+        }
+      }
+      localStorage.removeItem(LEGACY_HOST_KEY);
+    } catch {
+      // Ignore unavailable or malformed legacy storage.
+    }
+  }, []);
+
+  const connect = async (rawAddress = draft) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const trimmed = rawAddress.trim();
+      let url: URL;
+      try {
+        url = new URL(trimmed);
+      } catch {
+        throw new Error(t("settings.hostInvalid"));
+      }
+      if (url.protocol !== "https:" || !url.hostname || url.username || url.password || url.href !== `${url.origin}/`) {
+        throw new Error(t("settings.hostInvalid"));
+      }
+      await window.__TAURI_INTERNALS__!.invoke!("open_host", { address: url.origin });
+      addRecentHost(url.origin);
+      setDraft(url.origin);
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div>
+      <SectionTitle title={t("settings.otherHost")} />
+      <Group>
+        <form
+          className="grid gap-3 px-4 py-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void connect();
+          }}
+        >
+          <p className="text-xs text-muted-foreground">{t("settings.hostHint")}</p>
+          <div className="flex items-center gap-2">
+            <Input
+              className="min-w-0 flex-1"
+              aria-label={t("settings.remoteProxyUrl")}
+              type="url"
+              autoCapitalize="none"
+              spellCheck={false}
+              disabled={busy}
+              placeholder="https://host.example"
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+            />
+            <Button type="submit" size="sm" variant="outline" disabled={!draft.trim() || busy}>
+              {t("settings.connectHost")}
+            </Button>
+          </div>
+        </form>
+        {recentHosts.map((host) => (
+          <Row
+            key={host}
+            label={<span className="break-all font-mono text-xs">{host}</span>}
+          >
+            <Button size="xs" variant="outline" disabled={busy} onClick={() => void connect(host)}>
+              {t("settings.connectHost")}
+            </Button>
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label={t("composer.removeAttachment")}
+              disabled={busy}
+              onClick={() => removeRecentHost(host)}
+            >
+              <XIcon className="size-3.5" />
+            </Button>
+          </Row>
+        ))}
+      </Group>
+    </div>
+  );
+}
+
 function RemoteSection() {
   const t = useT();
   const remote = useStore((s) => s.remote);
   const remoteClient = useStore((s) => s.app?.remoteClient ?? false);
   const [pairing, setPairing] = useState<Pairing | null>(null);
+  const [showManagePairing, setShowManagePairing] = useState(false);
   const [externalUrl, setExternalUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -838,11 +975,11 @@ function RemoteSection() {
       .finally(() => setBusy(false));
   };
 
-  const createPairing = () => {
+  const createPairing = (manageHost = false) => {
     setError(null);
     setBusy(true);
     client()
-      .request("remote.createPairing", {})
+      .request("remote.createPairing", { manageHost })
       .then((result) => {
         useStore.setState((state) => ({
           remote: state.remote && { ...state.remote, pairingExpiresAt: result.expiresAt },
@@ -955,7 +1092,7 @@ function RemoteSection() {
         <SectionTitle
           title={t("settings.pairDevice")}
           action={
-            <Button size="sm" variant="outline" disabled={busy} onClick={createPairing}>
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => createPairing()}>
               <SmartphoneIcon />
               {visiblePairing ? t("settings.newCode") : t("settings.pairDevice")}
             </Button>
@@ -967,7 +1104,10 @@ function RemoteSection() {
               {visiblePairing.expiresAt > now ? <>
                 {visiblePairing.url ? <QrCodeSvg value={visiblePairing.url} size={148} margin={4} /> : null}
                 <div className="flex min-w-0 flex-col items-center gap-2 sm:items-start">
-                  <div className="font-mono text-3xl font-semibold tracking-[0.2em] tabular-nums">{visiblePairing.code}</div>
+                  {visiblePairing.manageHost ? <Badge variant="warning">{t("settings.manageHost")}</Badge> : null}
+                  <div className={cn("break-all font-mono font-semibold tabular-nums", visiblePairing.manageHost ? "text-xl tracking-wider" : "text-3xl tracking-[0.2em]")}>
+                    {visiblePairing.code}
+                  </div>
                   <p className="text-center text-xs text-muted-foreground sm:text-left">
                     {t("settings.pairHint", { time: countdown(visiblePairing.expiresAt - now) })}
                   </p>
@@ -977,7 +1117,35 @@ function RemoteSection() {
                 </div>
               </> : <p className="text-sm text-muted-foreground">{t("settings.pairExpired")}</p>}
             </div>
+            {address.startsWith("https://") ? (
+              <div className="px-4 py-2.5 text-xs text-muted-foreground">{t("settings.mobileHint")}</div>
+            ) : null}
           </Group>
+        ) : address.startsWith("https://") ? (
+          <p className="text-xs text-muted-foreground">{t("settings.mobileHint")}</p>
+        ) : null}
+        {address.startsWith("https://") ? (
+          <div className="mt-3">
+            <button
+              type="button"
+              aria-expanded={showManagePairing}
+              onClick={() => setShowManagePairing((open) => !open)}
+              className="flex cursor-pointer items-center gap-2 rounded-md py-1 text-xs font-medium text-muted-foreground hover:text-foreground"
+            >
+              <ChevronDownIcon className={cn("size-3.5 transition-transform", !showManagePairing && "-rotate-90")} />
+              {t("settings.manageHost")}
+            </button>
+            {showManagePairing ? (
+              <Group className="mt-2 border-warning/35">
+                <div className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                  <p className="text-xs text-warning-foreground">{t("settings.manageWarning")}</p>
+                  <Button size="sm" variant="outline" className="shrink-0 self-start sm:self-center" disabled={busy} onClick={() => createPairing(true)}>
+                    {t("settings.manageCode")}
+                  </Button>
+                </div>
+              </Group>
+            ) : null}
+          </div>
         ) : null}
       </div> : null}
 
@@ -992,6 +1160,7 @@ function RemoteSection() {
                 <span className="flex items-center gap-2">
                   <SmartphoneIcon className="size-4 text-muted-foreground" />
                   {device.name}
+                  {device.manageHost ? <Badge variant="warning">{t("settings.manageHost")}</Badge> : null}
                   {device.current ? <Badge variant="info">{t("settings.thisDevice")}</Badge> : null}
                 </span>
               }
@@ -1013,6 +1182,7 @@ function RemoteSection() {
           ))}
         </Group>
       </div>
+      {!remoteClient && canOpenRemoteHost() ? <HostConnection /> : null}
     </section>
   );
 }
@@ -1184,6 +1354,7 @@ function GeneralSection() {
   const { settings, update } = useSettings();
   const remoteClient = useStore((s) => s.app?.remoteClient ?? false);
   const { embeddedCore } = useDesktopChrome();
+  const canManage = useCanManageHost();
   const [idle, setIdle] = useState<string>("");
   useEffect(() => {
     if (settings) setIdle(String(settings.idleReleaseMinutes));
@@ -1196,8 +1367,8 @@ function GeneralSection() {
           <LanguageSelect value={language} labelledBy={languageLabelId} onChange={setLanguage} />
         </Row>
       </Group>
-      {remoteClient ? <p className="mt-4 mb-2 text-xs text-muted-foreground">{t("settings.hostOnly")}</p> : null}
-      <Group className={remoteClient ? undefined : "mt-4"}>
+      {!canManage ? <p className="mt-4 mb-2 text-xs text-muted-foreground">{t("settings.hostOnly")}</p> : null}
+      <Group className={canManage ? "mt-4" : undefined}>
         <Row label={t("settings.externalEditor")} hint={t("settings.externalEditorHint")}>
           <EditorSelect value={settings?.externalEditor ?? null} disabled={remoteClient || !settings} onChange={(externalEditor) => void update({ externalEditor })} />
         </Row>
@@ -1205,7 +1376,7 @@ function GeneralSection() {
           <Input
             type="number"
             min={0}
-            disabled={remoteClient || !settings}
+            disabled={!canManage || !settings}
             value={idle}
             aria-label={t("settings.idleRelease")}
             onChange={(event) => setIdle(event.target.value)}
@@ -1289,6 +1460,10 @@ function ThreadsSection() {
         <Row label={t("settings.hideDisabledHistory")} hint={t("settings.hideDisabledHistoryHint")}>
           <Switch checked={hideDisabled} aria-label={t("settings.hideDisabledHistory")} onCheckedChange={setHideDisabledAgentHistory} />
         </Row>
+      </Group>
+      <SubTitle>{t("settings.titles")}</SubTitle>
+      <Group>
+        <AutoTitleSetting />
       </Group>
     </section>
   );
@@ -1676,7 +1851,8 @@ function NotificationsSection() {
   const { settings, update } = useSettings();
   const remoteClient = useStore((s) => s.app?.remoteClient ?? false);
   const notif = resolvedNotificationSettings(settings);
-  const disabled = remoteClient || !settings;
+  const canManage = useCanManageHost();
+  const disabled = !canManage || !settings;
   const alertsOff = notif.mode === "off";
   const modes: NotificationMode[] = ["off", "notifications", "sound", "notifications_and_sound"];
   const modeLabel = (mode: NotificationMode) => t(`settings.notificationsMode.${mode}`);
@@ -1717,10 +1893,10 @@ function NotificationsSection() {
       {remoteClient ? (
         <>
           <DevicePush />
-          <p className="mt-4 mb-2 text-xs text-muted-foreground">{t("settings.hostOnly")}</p>
+          {!canManage ? <p className="mt-4 mb-2 text-xs text-muted-foreground">{t("settings.hostOnly")}</p> : null}
         </>
       ) : null}
-      <Group>
+      <Group className={remoteClient && canManage ? "mt-4" : undefined}>
         <Row label={t("settings.notificationsMode")} hint={t("settings.notificationsHint")}>
           <Menu>
             <MenuTrigger disabled={disabled} render={<Button size="sm" variant="outline" className="min-w-40 justify-between" />}>
@@ -1836,10 +2012,23 @@ function StorageSection() {
   const [error, setError] = useState<string | null>(null);
   const [changing, setChanging] = useState<StorageKind | null>(null);
   const [browsing, setBrowsing] = useState<StorageKind | null>(null);
+  const [clearing, setClearing] = useState(false);
+  const indexError = useStore((s) => s.app?.indexError);
 
   const refresh = () => {
     setError(null);
     actions.refreshStorage().catch((failure) => setError(errorMessage(failure)));
+  };
+
+  const clearDiagnostics = async () => {
+    setClearing(true);
+    try {
+      actions.setStorage(await client().request("storage.clearDiagnostics", {}));
+    } catch (failure) {
+      toast.error(errorMessage(failure));
+    } finally {
+      setClearing(false);
+    }
   };
   const connection = useStore((s) => s.connection);
   useEffect(() => {
@@ -1891,8 +2080,46 @@ function StorageSection() {
           .map((folder) => (
             <StorageRow key={folder.path} label={t("storage.earlierQuickChats")} folder={folder} open={local} />
           ))}
-        <StorageRow label={t("storage.data")} note={t("storage.dataHint")} folder={status.data} open={local} />
+        <StorageRow
+          label={t("storage.data")}
+          note={
+            <span className="mt-1 flex flex-col gap-0.5">
+              {status.dataParts.map((part) => (
+                <span key={part.kind} className="flex flex-wrap items-baseline gap-x-1.5">
+                  <span>
+                    {t(STORAGE_PARTS[part.kind])}
+                    <span className="tabular-nums"> · {formatBytes(part.bytes)}</span>
+                  </span>
+                  {part.kind === "diagnostics" ? (
+                    <>
+                      <span>{t("storage.diagnosticsHint")}</span>
+                      {!remoteClient ? (
+                        <button
+                          type="button"
+                          className="text-foreground underline-offset-2 hover:underline disabled:opacity-50"
+                          disabled={clearing}
+                          onClick={() => void clearDiagnostics()}
+                        >
+                          {t("storage.clear")}
+                        </button>
+                      ) : null}
+                    </>
+                  ) : part.kind === "index" ? (
+                    <span>{t("storage.indexHint")}</span>
+                  ) : null}
+                </span>
+              ))}
+            </span>
+          }
+          folder={status.data}
+          open={local}
+        />
       </Group>
+      {indexError ? (
+        <p role="alert" className="mt-3 text-xs text-destructive-foreground [overflow-wrap:anywhere]">
+          {t("storage.indexUnavailable")} {indexError}
+        </p>
+      ) : null}
       <FolderBrowser
         open={browsing !== null}
         onOpenChange={(open) => !open && setBrowsing(null)}
@@ -1905,6 +2132,13 @@ function StorageSection() {
   );
 }
 
+const STORAGE_PARTS = {
+  index: "storage.index",
+  diagnostics: "storage.diagnostics",
+  browser: "storage.browser",
+  other: "storage.other",
+} as const satisfies Record<StoragePartKind, string>;
+
 function StorageRow({
   label,
   note,
@@ -1916,7 +2150,7 @@ function StorageRow({
   onReset,
 }: {
   label: string;
-  note?: string;
+  note?: ReactNode;
   folder: StorageStatus["data"];
   open: boolean;
   busy?: boolean;

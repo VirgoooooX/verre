@@ -83,9 +83,47 @@ fn main() {
     let browser = std::env::args().nth(1).as_deref() == Some("--browser-fixture");
     // The browser smoke scrolls a history longer than one page back to its first item.
     let transcript = if browser {
-        (1..=450)
+        let mut transcript: String = (1..=450)
             .map(|line| format!("History line {line}\n"))
-            .collect()
+            .collect();
+        fs::write(
+            cwd.join("figure.html"),
+            r#"<img src="/must-not-load" onerror="window.untrusted=true">
+            <script type="application/json" data-viz-chart>{"charts":[
+              {"title":"Score by level","columns":["level","score","prior"],"rows":[["Low",0.4,0.5],["High",0.62,null]],"spec":{"type":"line","x":"level","y":["score","prior"],"valueFormat":{"style":"percent"}}},
+              {"title":"Samples","rows":[{"mode":"A","count":2},{"mode":"B","count":4}],"spec":{"type":"bar","x":"mode","y":"count"}}
+            ]}</script><script>window.untrusted=true</script>"#,
+        )
+        .unwrap();
+        fs::write(
+            cwd.join("other.html"),
+            "<script>window.untrusted=true</script>",
+        )
+        .unwrap();
+        fs::write(
+            cwd.join("broken.html"),
+            r#"<script type="application/json" data-viz-chart>{broken</script>"#,
+        )
+        .unwrap();
+        fs::write(
+            cwd.join("relative.html"),
+            r#"<script type="application/json" data-viz-chart>{"title":"Relative count","rows":[{"k":"X","n":3}],"spec":{"type":"bar","x":"k","y":"n"}}</script>"#,
+        )
+        .unwrap();
+        let marker = |file: &Path| {
+            let args = json!({"path": file.to_string_lossy().replace('\\', "/"), "mode": "wide"});
+            format!("\u{e200}visualize\u{e202}{args}\u{e201}")
+        };
+        let figure = marker(&cwd.join("figure.html"));
+        let outside = marker(&path.join("outside.html"));
+        let missing = marker(&cwd.join("missing.html"));
+        let other = marker(&cwd.join("other.html"));
+        let broken = marker(&cwd.join("broken.html"));
+        let relative = "\u{e200}visualize\u{e202}{\"path\":\"relative.html\"}\u{e201}";
+        transcript.push_str(&format!(
+            "Source \u{e200}cite\u{e202}turn1view0\u{e201} again \u{e200}cite\u{e202}turn1view0\u{e202}turn2search1\u{e201}\n`{figure}`\n{outside}\n{missing}\n{other}\n{broken}\n{figure}\n{relative}\n"
+        ));
+        transcript
     } else {
         "\n\n".to_owned()
     };
@@ -384,6 +422,23 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
     let mut second = Client::connect(addr, &session, &origin).await;
     assert_eq!(first.call("app.hello", hello()).await["protocolVersion"], 1);
     second.call("app.hello", hello()).await;
+    let preview = first
+        .call(
+            "workspace.readFile",
+            json!({"cwd": cwd, "path": "file.rs", "workspaceOnly": true}),
+        )
+        .await;
+    assert_eq!(preview["resolvedPath"], "file.rs");
+    for invalid in [
+        json!({"cwd": "", "path": cwd.join("file.rs"), "workspaceOnly": true}),
+        json!({"cwd": cwd, "path": cwd.join("file.rs"), "workspaceOnly": true}),
+        json!({"cwd": cwd, "path": "../workspace/file.rs", "workspaceOnly": true}),
+    ] {
+        assert_eq!(
+            first.request("workspace.readFile", invalid).await["error"]["code"],
+            "bad_request"
+        );
+    }
     first.call("app.presence", json!({"visible": true})).await;
     assert_eq!(first.call("app.ping", json!({})).await, json!({}));
     let agents = first.call("agents.list", json!({})).await;
@@ -955,6 +1010,21 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
     );
     let snapshot = second.call("threads.open", json!({"threadId": id})).await;
     assert_eq!(snapshot["queue"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        first
+            .request(
+                "threads.rollback",
+                json!({
+                    "threadId": id,
+                    "beforeTurnId": "turn-1",
+                    "lastSeenUserMessageId": opened["items"][0]["id"],
+                    "allowBackgroundRelease": true,
+                }),
+            )
+            .await["error"]["code"],
+        "busy"
+    );
+    assert_eq!(fake.detaches.load(Ordering::Relaxed), 0);
     assert_eq!(fake.prompts.lock().unwrap().len(), 1);
     second.call("threads.respond", json!({"threadId": id, "requestId": "permission", "resolution": {"type": "selected", "optionId": "allow"}})).await;
     let mut resolved = false;
@@ -997,6 +1067,35 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
     let reopened = second.call("threads.open", json!({"threadId": id})).await;
     assert_eq!(original, reopened);
     assert_eq!(reopened["thread"]["model"], "updated");
+    let last_user = reopened["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rfind(|item| item["type"] == "user_message")
+        .unwrap();
+    let mut edit = json!({
+        "threadId": id,
+        "beforeTurnId": last_user["turnId"],
+        "lastSeenUserMessageId": last_user["id"],
+    });
+    assert_eq!(
+        first.request("threads.rollback", edit.clone()).await["error"]["code"],
+        "background_work"
+    );
+    edit["allowBackgroundRelease"] = json!(true);
+    let mut stale = edit.clone();
+    stale["lastSeenUserMessageId"] = opened["items"][0]["id"].clone();
+    assert_eq!(
+        first.request("threads.rollback", stale).await["error"]["code"],
+        "bad_request"
+    );
+    edit["beforeTurnId"] = json!("missing");
+    assert_eq!(
+        first.request("threads.rollback", edit).await["error"]["code"],
+        "bad_request"
+    );
+    assert_eq!(fake.detaches.load(Ordering::Relaxed), 0);
+    assert!(!fake.rolled_back.load(Ordering::Relaxed));
     first.call("threads.close", json!({"threadId": id})).await;
     first.events.clear();
     assert_eq!(
@@ -1331,16 +1430,39 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
     first.call("threads.open", json!({"threadId": id})).await;
     let child_store = fake.history_path.with_file_name("fake-child");
     fs::write(&child_store, "Child started\n").unwrap();
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        first.until_event(id, |event| {
-            event["type"] == "item_updated"
-                && event["item"]["id"] == "child-tool"
-                && event["item"]["childThreadIds"] == json!(["fake:external-child"])
-        }),
-    )
+    let saw_child_upsert = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut saw_child_upsert = false;
+        loop {
+            let frame = match first.events.pop_front() {
+                Some(frame) => frame,
+                None => first.recv().await,
+            };
+            if frame["event"] == "threads.upserted"
+                && frame["data"]["threads"].as_array().is_some_and(|threads| {
+                    threads
+                        .iter()
+                        .any(|thread| thread["id"] == "fake:external-child")
+                })
+            {
+                saw_child_upsert = true;
+            }
+            if frame["event"] == "thread.event"
+                && frame["data"]["threadId"] == id
+                && frame["data"]["event"]["type"] == "item_updated"
+                && frame["data"]["event"]["item"]["id"] == "child-tool"
+                && frame["data"]["event"]["item"]["childThreadIds"]
+                    == json!(["fake:external-child"])
+            {
+                return saw_child_upsert;
+            }
+        }
+    })
     .await
     .unwrap();
+    assert!(
+        saw_child_upsert,
+        "child summary upsert must arrive before the parent tool call exposes childThreadIds"
+    );
     let children = first.call("threads.list", json!({"parentId": id})).await;
     assert_eq!(children["threads"][0]["id"], "fake:external-child");
     assert_eq!(children["threads"][0]["parent"]["confidence"], "exact");

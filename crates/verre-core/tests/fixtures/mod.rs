@@ -72,6 +72,10 @@ impl Agent for Fake {
                 history_edit: self.history_edit_capabilities(),
                 side_question: true,
                 mention_targets: true,
+                session_management: SessionManagement {
+                    delete: true,
+                    ..Default::default()
+                },
                 ..Default::default()
             },
             error: None,
@@ -150,6 +154,7 @@ impl Agent for Fake {
                 selected.get("model").map_or("native", String::as_str),
             )],
             commands: vec![SlashCommand {
+                native: None,
                 name: "help".into(),
                 description: None,
                 input_hint: None,
@@ -348,6 +353,10 @@ impl Agent for Fake {
         Ok(())
     }
 
+    async fn delete(&self, _: &str, _: Option<&Path>) -> Result<()> {
+        Ok(())
+    }
+
     async fn shutdown(&self) {
         self.shutdowns.fetch_add(1, Ordering::Relaxed);
     }
@@ -404,11 +413,18 @@ impl FakeSession {
                 title: "Confirm?".into(),
                 detail: None,
                 body: RequestBody::Permission {
-                    options: vec![PermissionOption {
-                        id: "allow".into(),
-                        label: "Allow once".into(),
-                        kind: PermissionOptionKind::AllowOnce,
-                    }],
+                    options: vec![
+                        PermissionOption {
+                            id: "always".into(),
+                            label: "Always allow".into(),
+                            kind: PermissionOptionKind::AllowAlways,
+                        },
+                        PermissionOption {
+                            id: "allow".into(),
+                            label: "Allow once".into(),
+                            kind: PermissionOptionKind::AllowOnce,
+                        },
+                    ],
                 },
                 resolution: None,
             }),

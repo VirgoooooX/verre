@@ -1,5 +1,6 @@
 mod binary;
 mod catalog;
+mod commands;
 mod interaction;
 #[cfg(test)]
 mod live;
@@ -30,6 +31,7 @@ use verre_proto::{
 };
 
 pub use binary::resolve_binary;
+pub use mapping::thread_item as map_thread_item;
 pub use mapping::{usage_since, user_content};
 
 const SOURCE_KINDS: &[&str] = &[
@@ -45,6 +47,9 @@ const SOURCE_KINDS: &[&str] = &[
     "unknown",
 ];
 const TIMEOUT: Duration = Duration::from_secs(60);
+/// Sent with `thread/sample`, which answers from the conversation without adding to it.
+const TITLE_PROMPT: &str = "Write a short title for this conversation: at most six words, in the \
+language the user writes in. Reply with the title only, without quotes or a full stop.";
 
 pub struct CodexAgent {
     spec: Option<SpawnSpec>,
@@ -138,6 +143,13 @@ impl Agent for CodexAgent {
                 side_question: false,
                 manual_compaction: true,
                 mention_targets: true,
+                session_management: verre_proto::SessionManagement {
+                    rename: true,
+                    delete: true,
+                    archive: true,
+                    auto_title: true,
+                    resume_command: Some(vec!["codex".into(), "resume".into(), "{id}".into()]),
+                },
             },
             error: (!installed).then(|| "Codex executable not found".into()),
             rate_limits: Vec::new(),
@@ -220,6 +232,10 @@ impl Agent for CodexAgent {
         })
     }
 
+    fn native_commands(&self) -> Option<Vec<verre_proto::SlashCommand>> {
+        Some(commands::list())
+    }
+
     async fn options(
         &self,
         cwd: Option<&Path>,
@@ -227,6 +243,11 @@ impl Agent for CodexAgent {
     ) -> Result<AgentOptions> {
         let app = self.app().await?;
         let catalog = catalog::Catalog::load(&app, cwd).await?;
+        if let Some(reason) = &catalog.unread {
+            return Err(unavailable(format!(
+                "Codex did not report all of its settings: {reason}"
+            )));
+        }
         Ok(AgentOptions {
             options: catalog.options(selected),
             commands: catalog.commands(),
@@ -239,12 +260,22 @@ impl Agent for CodexAgent {
     }
 
     async fn mentions(&self, cwd: &Path) -> Result<Vec<MentionTarget>> {
-        let result = self
-            .app()
-            .await?
-            .call("skills/list", json!({ "cwds": [cwd] }))
-            .await?;
-        Ok(mapping::skill_mentions(&result))
+        let app = self.app().await?;
+        let optional =
+            |method, params| tokio::time::timeout(Duration::from_secs(2), app.call(method, params));
+        let (skills, plugins, apps) = tokio::join!(
+            app.call("skills/list", json!({"cwds":[cwd]})),
+            optional(
+                "plugin/list",
+                json!({"cwds":[cwd],"marketplaceKinds":["local"],"forceRefetch":false})
+            ),
+            optional("app/installed", json!({"forceRefresh":false})),
+        );
+        let mut targets = mapping::skill_mentions(&skills?);
+        let plugins = plugins.ok().and_then(Result::ok).unwrap_or_default();
+        let apps = apps.ok().and_then(Result::ok).unwrap_or_default();
+        targets.extend(mapping::integration_mentions(&plugins, &apps));
+        Ok(targets)
     }
 
     async fn list(&self, cursor: Option<String>) -> Result<SessionPage> {
@@ -313,6 +344,8 @@ impl Agent for CodexAgent {
             )
             .await
             .map(|_| ())
+        } else if let Some(command) = commands::parse(&content) {
+            live.run_command(command).await
         } else {
             live.start_turn(
                 content,
@@ -344,7 +377,19 @@ impl Agent for CodexAgent {
             sink,
             catalog,
         )?;
-        match app.resume(native_id).await {
+        let mut resumed = app.resume(native_id).await;
+        if resumed.as_ref().is_err_and(is_archived) {
+            // Codex resumes an archived session only after it is restored. Continuing a
+            // conversation brings it back, as an archived thread in Verre does.
+            resumed = match app
+                .call("thread/unarchive", json!({"threadId": native_id}))
+                .await
+            {
+                Ok(_) => app.resume(native_id).await,
+                Err(error) => Err(error),
+            };
+        }
+        match resumed {
             Ok(response) => {
                 live.hydrate(&response, 0, &BTreeMap::new());
                 Ok(live)
@@ -446,12 +491,124 @@ impl Agent for CodexAgent {
         })
     }
 
+    async fn rename(&self, native_id: &str, _cwd: Option<&Path>, title: &str) -> Result<()> {
+        self.app()
+            .await?
+            .call(
+                "thread/name/set",
+                json!({"threadId": native_id, "name": title}),
+            )
+            .await
+            .map(|_| ())
+    }
+
+    async fn set_archived(
+        &self,
+        native_id: &str,
+        _cwd: Option<&Path>,
+        archived: bool,
+    ) -> Result<()> {
+        let method = if archived {
+            "thread/archive"
+        } else {
+            "thread/unarchive"
+        };
+        let result = self
+            .app()
+            .await?
+            .call(method, json!({"threadId": native_id}))
+            .await;
+        match result {
+            Err(error) if already_there(&error, archived) => Ok(()),
+            result => result.map(|_| ()),
+        }
+    }
+
+    fn manages_attached_sessions(&self) -> bool {
+        true
+    }
+
+    async fn delete(&self, native_id: &str, _cwd: Option<&Path>) -> Result<()> {
+        let app = self.app().await?;
+        if app.live(native_id).is_some() {
+            return Err(AgentError::new(
+                ErrorCode::Busy,
+                "Detach the Codex thread before deleting it",
+            ));
+        }
+        app.call("thread/delete", json!({"threadId": native_id}))
+            .await
+            .map(|_| ())
+    }
+
+    async fn has_native_name(&self, native_id: &str) -> Result<bool> {
+        let response = self
+            .app()
+            .await?
+            .call(
+                "thread/read",
+                json!({"threadId":native_id,"includeTurns":false}),
+            )
+            .await?;
+        match &response["thread"]["name"] {
+            Value::Null if response["thread"].is_object() => Ok(false),
+            Value::String(name) => Ok(!name.trim().is_empty()),
+            _ => Err(unavailable("Could not check the Codex thread name")),
+        }
+    }
+
+    async fn suggest_title(&self, native_id: &str) -> Result<String> {
+        let app = self.app().await?;
+        let turns = app
+            .call(
+                "thread/turns/list",
+                json!({
+                    "threadId": native_id,
+                    "itemsView": "notLoaded",
+                    "sortDirection": "desc",
+                    "limit": 1,
+                }),
+            )
+            .await?;
+        let turn = turns["data"][0]["id"]
+            .as_str()
+            .ok_or_else(|| bad_request("The Codex thread has no finished turn yet"))?
+            .to_owned();
+        let mut params = json!({
+            "threadId": native_id,
+            "expectedTurnId": turn,
+            "prompt": TITLE_PROMPT,
+        });
+        if let Some(effort) = app.live(native_id).and_then(|live| live.lowest_effort()) {
+            params["effort"] = Value::String(effort);
+        }
+        let sample = app.call("thread/sample", params).await?;
+        sample["text"]
+            .as_str()
+            .and_then(verre_agent_api::clean_title)
+            .ok_or_else(|| unavailable("Codex returned an empty title"))
+    }
+
     async fn shutdown(&self) {
         let mut slot = self.app.lock().await;
         if let Some(app) = slot.take() {
             app.close(None);
             let _ = app.peer.stop().await;
         }
+    }
+}
+
+/// Codex refuses `thread/resume` for an archived session and names the command that restores it.
+fn is_archived(error: &AgentError) -> bool {
+    error.message.contains("is archived")
+}
+
+/// Archiving an archived session, or restoring one that is not archived, already has the result.
+fn already_there(error: &AgentError, archived: bool) -> bool {
+    if archived {
+        error.message.contains("no rollout found") && !error.message.contains("no archived rollout")
+    } else {
+        error.message.contains("no archived rollout found")
     }
 }
 

@@ -3614,6 +3614,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pulldown-cmark"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b"
+dependencies = [
+ "bitflags 2.13.2",
+ "memchr",
+ "unicase",
+]
+
+[[package]]
 name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5635,7 +5646,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "verre-agent-acp"
-version = "0.6.6"
+version = "0.7.0"
 dependencies = [
  "humantime",
  "percent-encoding",
@@ -5651,7 +5662,7 @@ dependencies = [
 
 [[package]]
 name = "verre-agent-api"
-version = "0.6.6"
+version = "0.7.0"
 dependencies = [
  "async-trait",
  "libc",
@@ -5667,7 +5678,7 @@ dependencies = [
 
 [[package]]
 name = "verre-agent-claude"
-version = "0.6.6"
+version = "0.7.0"
 dependencies = [
  "getrandom 0.3.4",
  "memchr",
@@ -5681,7 +5692,7 @@ dependencies = [
 
 [[package]]
 name = "verre-agent-codex"
-version = "0.6.6"
+version = "0.7.0"
 dependencies = [
  "getrandom 0.3.4",
  "serde_json",
@@ -5693,7 +5704,7 @@ dependencies = [
 
 [[package]]
 name = "verre-cli"
-version = "0.6.6"
+version = "0.7.0"
 dependencies = [
  "clap",
  "open",
@@ -5707,7 +5718,7 @@ dependencies = [
 
 [[package]]
 name = "verre-core"
-version = "0.6.6"
+version = "0.7.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -5721,6 +5732,7 @@ dependencies = [
  "notify",
  "open",
  "openssl",
+ "pulldown-cmark",
  "reqwest",
  "ring",
  "rusqlite",
@@ -5744,7 +5756,7 @@ dependencies = [
 
 [[package]]
 name = "verre-desktop"
-version = "0.6.6"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "auto-launch",
@@ -5775,7 +5787,7 @@ dependencies = [
 
 [[package]]
 name = "verre-proto"
-version = "0.6.6"
+version = "0.7.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -5784,7 +5796,7 @@ dependencies = [
 
 [[package]]
 name = "verre-store-antigravity"
-version = "0.6.6"
+version = "0.7.0"
 dependencies = [
  "rusqlite",
  "serde_json",
@@ -5795,7 +5807,7 @@ dependencies = [
 
 [[package]]
 name = "verre-store-sqlite"
-version = "0.6.6"
+version = "0.7.0"
 dependencies = [
  "rusqlite",
 ]

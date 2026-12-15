@@ -1,4 +1,4 @@
-import { ChevronDownIcon, FolderGit2Icon, GitForkIcon, SlidersHorizontalIcon, XIcon } from "lucide-react";
+import { ChevronDownIcon, FolderGit2Icon, GitForkIcon, RefreshCwIcon, SlidersHorizontalIcon, XIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { client } from "~/api/client";
 import type { AgentInfo, ConfigOption, SlashCommand, WorktreeInfo, WorktreesResult } from "~/api/types";
@@ -6,7 +6,7 @@ import { useT } from "~/i18n";
 import { basename, samePath, tildePath } from "~/lib/format";
 import { cn } from "~/lib/utils";
 import { getPrefs, savePrefs, usePrefs } from "~/state/prefs";
-import { actions, useStore } from "~/state/store";
+import { actions, newDraftKey, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
 import { ProjectIcon } from "~/ext/project/ProjectIcon";
@@ -44,6 +44,8 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
   const [overrides, setOverrides] = useState<Record<string, string>>({});
   const [defaults, setDefaults] = useState<Record<string, string>>({});
   const [needsSession, setNeedsSession] = useState(false);
+  const [optionsError, setOptionsError] = useState<string | null>(null);
+  const [optionsAttempt, setOptionsAttempt] = useState(0);
   const [loadingOptions, setLoadingOptions] = useState(false);
   const [refreshingOptions, setRefreshingOptions] = useState(false);
   const [optionsReadyFor, setOptionsReadyFor] = useState<string | null>(null);
@@ -53,6 +55,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
   const reqSeqRef = useRef(0);
 
   const selectCwd = (next: string | null) => {
+    actions.retargetNewDraft(projectPath, next);
     actions.navigate({ view: "new", projectPath: next, agentId: routeAgent }, true);
   };
   useEffect(() => {
@@ -66,6 +69,8 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
     agents.find((a) => a.id === agentId && usable(a)) ??
     agents.find((a) => usable(a) && a.auth.state !== "required") ??
     agents.find(usable);
+  const canPrepare = agent && (agent.kind !== "acp" || agent.capabilities.sessionManagement.delete);
+  const optionsRevision = useStore((s) => (agent ? (s.optionsRevision[agent.id] ?? 0) : 0));
   const visibleProjects = useMemo(() => {
     return projects
       .filter((p) => p.exists && !p.hidden && !isScratchOrTempPath(p.path) && !isQuickChatFolder(p.path, projects, app))
@@ -82,6 +87,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
     [projectPath, projects],
   );
   const effectiveCwd = selectedProject?.path ?? projectPath;
+  const draftKey = newDraftKey(effectiveCwd);
   const missingFolder = !!selectedProject && !selectedProject.exists;
   const selectedName = effectiveCwd ? (selectedProject?.name ?? (basename(effectiveCwd) || tildePath(effectiveCwd, home))) : null;
   const duplicateProjectName = useMemo(
@@ -103,6 +109,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
   }, [worktreeCwd]);
 
   const loadOptions = async (prepare = false, choices: Record<string, string> = {}, refresh = false) => {
+    setOptionsError(null);
     if (!agent || agent.auth.state === "required" || missingFolder) {
       setBaseOptions([]);
       setDefaults({});
@@ -144,7 +151,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
       setOverrides(nextOverrides);
     } catch (error) {
       if (reqSeqRef.current === seq) {
-        if (!refresh) setNeedsSession(true);
+        if (!refresh && !prepare) setOptionsError(errorMessage(error));
         if (prepare) toast.error(errorMessage(error));
       }
     } finally {
@@ -166,7 +173,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
     setRefreshingOptions(false);
     void loadOptions();
     return () => { reqSeqRef.current++; };
-  }, [optionContext, agent?.auth.state, missingFolder, settings?.agentDefaults, settings?.projectPermissions]);
+  }, [optionContext, agent?.auth.state, missingFolder, settings?.agentDefaults, settings?.projectPermissions, optionsAttempt, optionsRevision]);
 
   const options = useMemo(() => baseOptions.map((option) => {
     const value = overrides[option.id] ?? configured[option.id];
@@ -184,7 +191,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
     for (const option of baseOptions) {
       if (option.category === "thought_level") delete choices[option.id];
     }
-    void loadOptions(true, choices);
+    void loadOptions(Boolean(canPrepare), choices);
   };
 
   const chooseProject = async (path: string) => {
@@ -271,7 +278,8 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
           </div>
         ) : null}
         <Composer
-          draftKey="new"
+          key={draftKey}
+          draftKey={draftKey}
           agentName={agentName}
           pickerAgents={pickerAgents.length ? pickerAgents : agents}
           onAgentChange={setAgentId}
@@ -303,7 +311,21 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
           autoFocus
           leading={
             <>
-              {needsSession && !loadingOptions && agent ? (
+              {optionsError && !loadingOptions && agent ? (
+                <button
+                  type="button"
+                  title={optionsError}
+                  onClick={() => setOptionsAttempt((attempt) => attempt + 1)}
+                  className={cn(composerControlClass, "text-destructive-foreground")}
+                >
+                  <RefreshCwIcon />
+                  <span>{t("composer.optionsFailed")}</span>
+                </button>
+              ) : null}
+              {needsSession && !loadingOptions && agent && !canPrepare ? (
+                <span className="text-xs text-muted-foreground">{t("composer.optionsAfterSend")}</span>
+              ) : null}
+              {needsSession && !loadingOptions && canPrepare ? (
                 <button
                   type="button"
                   onClick={() => void loadOptions(true, overrides)}
