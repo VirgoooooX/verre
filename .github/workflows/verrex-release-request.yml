@@ -1,0 +1,110 @@
+name: Verre X release request
+on:
+  issue_comment:
+    types: [created]
+permissions: {}
+concurrency:
+  group: verre-release-request
+  cancel-in-progress: false
+jobs:
+  dispatch:
+    if: >-
+      github.repository == 'VirgoooooX/verre'
+      && github.ref == 'refs/heads/main'
+      && github.event.issue.pull_request
+      && github.event.sender.id == 152242900
+      && startsWith(github.event.comment.body, '/verre-release ')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      actions: write
+      issues: read
+      pull-requests: read
+      contents: read
+    steps:
+      - name: Validate the request and dispatch the existing Release workflow
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node <<'NODE'
+          async function dispatch(event, api) {
+            const repo = 'VirgoooooX/verre';
+            const repoId = 1478565233;
+            const ownerId = 152242900;
+            const appId = 1144995;
+            const version = /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-x\.[1-9][0-9]*)?$/;
+            const candidateSha = /^[a-f0-9]{40}$/;
+            const check = (ok, message) => { if (!ok) throw Error(message); };
+            check(event.action === 'created' && event.repository?.id === repoId &&
+              event.repository?.full_name === repo && event.sender?.id === ownerId &&
+              event.issue?.pull_request && Number.isSafeInteger(event.issue.number) &&
+              Number.isSafeInteger(event.comment?.id), 'Not an authorized PR conversation event');
+            const path = '/repos/'+repo;
+            const prNumber = event.issue.number;
+            const comment = await api(path+'/issues/comments/'+event.comment.id);
+            check(comment.user?.id === ownerId && comment.performed_via_github_app?.id === appId &&
+              comment.issue_url === 'https://api.github.com'+path+'/issues/'+prNumber &&
+              comment.body === event.comment.body && comment.created_at === comment.updated_at,
+              'The command must come from the owner via the authorized ChatGPT connector, and must not be edited');
+            const body = comment.body.replace(/\r\n/g,'\n');
+            const idx = body.indexOf('\n');
+            const command = idx < 0 ? body : body.slice(0,idx);
+            const [prefix, mode, tag, revision, extra] = command.split(' ');
+            check(prefix === '/verre-release' && (mode === 'prepare' || mode === 'publish') &&
+              version.test(tag || '') && candidateSha.test(revision || '') && extra === undefined,
+              'Use /verre-release prepare|publish vX.Y.Z FULL_SHA');
+            const publish = mode === 'publish';
+            const forkPatch = tag.includes('-x.');
+            const highlights = idx < 0 ? '' : body.slice(idx+1).trim();
+            check(highlights.length <= 2500 && (!publish || !!highlights), 'Missing or too-long highlights');
+            check(!publish || !forkPatch, 'Publishing fork-only patches through this entry point is disabled');
+            const pr = await api(path+'/pulls/'+prNumber);
+            check(pr.state === 'open' && pr.user?.id === ownerId && pr.base?.repo?.id === repoId &&
+              pr.base.ref === 'main' && pr.head?.repo?.id === repoId && pr.head.sha === revision,
+              'Require open owner-created same-repository PR to main with the exact requested head SHA');
+            const syncBranch = 'sync/upstream-'+tag;
+            const dryBranch = 'automation/verrex-release-rehearsal-'+tag;
+            check(pr.head.ref === syncBranch || (!publish && pr.head.ref === dryBranch),
+              'Not an allowed candidate branch');
+            if (publish) {
+              check(!pr.draft, 'Do not publish a draft PR');
+              const tagRef = await api(path+'/git/ref/tags/'+tag,{allow404:true});
+              const existing = await api(path+'/releases/tags/'+tag,{allow404:true});
+              check(!tagRef && !existing, 'Requested version already has a tag or release');
+              const upstream = await api('/repos/EveningStudy/verre/releases/tags/'+tag);
+              check(upstream.tag_name === tag && !upstream.draft && !upstream.prerelease, 'No matching formal upstream release');
+            }
+            const active = await api(path+'/actions/workflows/release.yml/runs?event=workflow_dispatch&per_page=100');
+            check(Array.isArray(active.workflow_runs), 'Unable to check existing runs');
+            check(!active.workflow_runs.some(run=>run.status !== 'completed' &&
+              (run.display_title === 'Release '+tag+' (prepare)' || run.display_title === 'Release '+tag+' (publish)')),
+              'A release run for this version is already active');
+            const result = await api(path+'/actions/workflows/release.yml/dispatches',{
+              method:'POST', body:{ref:'main',inputs:{tag,revision,publish:String(publish),fork_patch:String(forkPatch),highlights}}
+            });
+            return {mode,tag,revision,url:result?.html_url ?? null,runId:result?.workflow_run_id ?? null};
+          }
+          const fs = require('node:fs');
+          const event = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH,'utf8'));
+          const token = process.env.GH_TOKEN;
+          async function api(path, options = {}) {
+            if (!path.startsWith('/repos/')) throw Error('Unexpected API path');
+            const response = await fetch('https://api.github.com'+path,{
+              method:options.method ?? 'GET',redirect:'error',signal:AbortSignal.timeout(20000),
+              headers:{Accept:'application/vnd.github+json',Authorization:'Bearer '+token,
+                'Content-Type':'application/json','X-GitHub-Api-Version':'2026-03-10'},
+              body:options.body ? JSON.stringify(options.body) : undefined
+            });
+            if (response.status === 404 && options.allow404) return null;
+            if (!response.ok) throw Error('GitHub returned HTTP '+response.status+' for '+path);
+            if (response.status === 204) return null;
+            return await response.json();
+          }
+          dispatch(event,api).then(result=>{
+            const line = 'Release dispatch accepted: '+result.mode+' '+result.tag+' at `'+result.revision+'`'+
+              (result.url && /^https:\/\/github\.com\/VirgoooooX\/verre\/actions\/runs\/\d+$/.test(result.url) ? ' · '+result.url : '');
+            console.log(line);
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,line+'\n');
+          }).catch(err=>{console.error(err.message);process.exitCode=1});
+          NODE
