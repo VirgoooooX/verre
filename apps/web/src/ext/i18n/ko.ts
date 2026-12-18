@@ -3,6 +3,10 @@ import type { ExtMessageKey } from "./en";
 export const ko: Record<ExtMessageKey, string> = {
   "questions.submit": "답변 제출",
   "questions.next": "다음 질문",
+  "handoff.transfer": "맥락 전달 · {agent}",
+  "handoff.scope": "다음 전송 시 연결된 모든 세션의 관련 기록을 공유합니다.",
+  "handoff.details": "세션 {sessions}개 · 기록 {entries}건 · 활동 {activities}건 · 발췌 {excerpts}건 · 생략 {omitted}건",
+  "handoff.omitted": "공간 제한으로 {n}건 생략",
   "handoff.viewNative": "네이티브 세션 보기",
   "handoff.viewCombined": "통합 대화 보기",
   "sidebar.resize": "사이드바 너비 조절 (더블 클릭으로 초기화)",

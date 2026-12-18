@@ -10,7 +10,7 @@ import { actions, useStore, type OpenThread } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { BranchHandoffDialog, executeImmediateBranchPlan, type ConfirmHandoffPlan, type NativeBranchPlan } from "./BranchHandoffDialog";
 import { planEditFromMessage, planForkFromItem, type BranchPlan } from "./branchDecision";
-import { projectHistory } from "./logicalRows";
+import { itemMarkers, projectHistory } from "./logicalRows";
 
 export function LogicalTimeline({ threadId, group, nativeView, isPrimary }: {
   threadId: string;
@@ -135,6 +135,10 @@ function HandoffHistory({ group, isPrimary }: { group: HandoffGroup; isPrimary?:
     if (!row) return null;
     const previousRow = previous && origins.get(previous.id);
     const { thread, folded } = row;
+    const order = group.markerOrder;
+    const marker = folded && order && itemMarkers(row.item, order)[0];
+    const stats = marker ? order?.[marker]?.stats : undefined;
+    const label = folded && t("handoff.transfer", { agent: name(thread.id) ?? thread.agentId });
     return (
       <>
         {previousRow?.thread.id !== thread.id ? (
@@ -146,7 +150,14 @@ function HandoffHistory({ group, isPrimary }: { group: HandoffGroup; isPrimary?:
         ) : null}
         {folded ? (
           <div className="mb-3 flex items-center gap-2 text-xs text-muted-foreground">
-            <span className="h-px flex-1 bg-border" />Context handoff · {name(thread.id)}<span className="h-px flex-1 bg-border" />
+            <span className="h-px flex-1 bg-border" />
+            {stats ? (
+              <details className="min-w-0 max-w-full text-center break-words">
+                <summary className="cursor-pointer">{label} · ~{stats.tokens} tokens</summary>
+                <p className="mt-1">{t("handoff.details", stats)}</p>
+              </details>
+            ) : label}
+            <span className="h-px flex-1 bg-border" />
           </div>
         ) : null}
       </>

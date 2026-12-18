@@ -79,7 +79,9 @@ import type { WorkspacePathParams } from "./bindings/WorkspacePathParams";
 import type { WorktreesResult } from "./bindings/WorktreesResult";
 
 export const PROTOCOL_VERSION = 1;
-export type HandoffMarkerOrder = { deliveredAt?: number; after?: [string, string][] };
+export type HandoffMarkerOrder = {
+  stats?: { entries: number; sessions: number; activities: number; tokens: number; omitted: number; excerpts: number };
+  deliveredAt?: number; after?: [string, string][] };
 export type HandoffGroup = {
   anchor: string;
   members: string[];

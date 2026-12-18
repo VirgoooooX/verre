@@ -795,7 +795,7 @@ function ThreadComposer({ root, activeThread, group, onGroup, choice, setChoice 
             const validated=Object.fromEntries(Object.entries(overrides).filter(([id,v])=>options.some(o=>o.id===id&&o.choices.some(c=>c.value===v))));
             const result=await actions.handoffTurn(group.anchor,agentId,content,validated);
             delete savedPending.current[agentId];onGroup(result.group);setChoice(null);
-            if(result.omitted)toast.info(result.omitted+" historical entries omitted by context budget");
+            if(result.omitted)toast.info(t("handoff.omitted", { n: result.omitted }));
           } else {
             for(const [id,value] of Object.entries(overrides)) {
               if(!options.some(o=>o.id===id&&o.choices.some(c=>c.value===value)))continue;
@@ -816,7 +816,7 @@ function ThreadComposer({ root, activeThread, group, onGroup, choice, setChoice 
       leading={<>
         {!loading && (!commands.length || optionError)?<Button size="xs" variant="ghost-muted" title={optionError||"Discover native commands and skills"} onClick={()=>setOptionAttempt(n=>n+1)}>Load /</Button>:null}
       </>}
-      switchHint={switching?(replacingReadonly?"Continue here with a new native session; original history is read-only.":(agents.find(a=>a.id===active?.agentId)?.name??active?.agentId??summary.agentId)+" → "+(agent?.name??agentId)+" · Next message transfers context in this conversation."):undefined}
+      switchHint={switching?(replacingReadonly?"Continue here with a new native session; original history is read-only.":(agents.find(a=>a.id===active?.agentId)?.name??active?.agentId??summary.agentId)+" → "+(agent?.name??agentId)+" · "+t("handoff.scope")):undefined}
       pickerError={optionError||undefined}
       autoFocus
     />

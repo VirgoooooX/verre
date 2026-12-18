@@ -3,6 +3,10 @@ import type { ExtMessageKey } from "./en";
 export const ja: Record<ExtMessageKey, string> = {
   "questions.submit": "回答を送信",
   "questions.next": "次の質問",
+  "handoff.transfer": "引き継ぎ · {agent}",
+  "handoff.scope": "次回送信時にリンク済みの全セッションから関連履歴を共有します。",
+  "handoff.details": "{sessions} セッションから {entries} 件 · 操作 {activities} 件 · 抜粋 {excerpts} 件 · 省略 {omitted} 件",
+  "handoff.omitted": "容量制限により {n} 件を省略しました",
   "handoff.viewNative": "ネイティブセッションを表示",
   "handoff.viewCombined": "統合された会話を表示",
   "sidebar.resize": "サイドバーの幅を調整（ダブルクリックでリセット）",

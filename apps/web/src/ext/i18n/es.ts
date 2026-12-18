@@ -3,6 +3,10 @@ import type { ExtMessageKey } from "./en";
 export const es: Record<ExtMessageKey, string> = {
   "questions.submit": "Enviar respuesta",
   "questions.next": "Siguiente pregunta",
+  "handoff.transfer": "Traspaso · {agent}",
+  "handoff.scope": "El próximo envío incluirá el contexto relevante de todas las sesiones vinculadas.",
+  "handoff.details": "{entries} entradas de {sessions} sesiones · {activities} actividades · {excerpts} extractos · {omitted} omisiones",
+  "handoff.omitted": "Se omitieron {n} entradas por falta de espacio",
   "handoff.viewNative": "Ver sesión nativa",
   "handoff.viewCombined": "Ver conversación combinada",
   "sidebar.resize": "Cambiar ancho de la barra lateral (doble clic para restablecer)",

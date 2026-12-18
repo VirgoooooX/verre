@@ -12,7 +12,7 @@ export function logicalItemId(threadId: string, itemId: string) {
   return JSON.stringify([threadId, itemId]);
 }
 
-function itemMarkers(item: Item, markerOrder: Record<string, HandoffMarkerOrder>): string[] {
+export function itemMarkers(item: Item, markerOrder: Record<string, HandoffMarkerOrder>): string[] {
   if (item.type !== "user_message") return [];
   const found: string[] = [];
   for (const block of item.content) {

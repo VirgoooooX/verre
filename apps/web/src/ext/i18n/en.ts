@@ -1,6 +1,10 @@
 export const en = {
   "questions.submit": "Submit answer",
   "questions.next": "Next question",
+  "handoff.transfer": "Context handoff · {agent}",
+  "handoff.scope": "The next send shares relevant history from all linked sessions.",
+  "handoff.details": "{entries} entries from {sessions} sessions · {activities} activities · {excerpts} excerpts · {omitted} omitted",
+  "handoff.omitted": "{n} entries omitted for space",
   "handoff.viewNative": "View native session",
   "handoff.viewCombined": "View combined conversation",
   "sidebar.resize": "Resize sidebar (double-click to reset)",

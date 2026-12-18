@@ -3,6 +3,10 @@ import type { ExtMessageKey } from "./en";
 export const zhHant: Record<ExtMessageKey, string> = {
   "questions.submit": "送出回答",
   "questions.next": "下一題",
+  "handoff.transfer": "上下文交接 · {agent}",
+  "handoff.scope": "下次傳送將包含所有關聯工作階段的相關歷史。",
+  "handoff.details": "來自 {sessions} 個工作階段，共 {entries} 則 · 活動 {activities} 則 · 摘錄 {excerpts} 則 · 省略 {omitted} 則",
+  "handoff.omitted": "因空間限制省略了 {n} 則歷史記錄",
   "handoff.viewNative": "檢視原生工作階段",
   "handoff.viewCombined": "檢視合併對話",
   "sidebar.resize": "拖曳調整側邊欄寬度，按兩下恢復預設",

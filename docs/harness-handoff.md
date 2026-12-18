@@ -1,4 +1,4 @@
-# Harness Handoff — V3
+# Harness Handoff — V4
 
 The application keeps a stable conversation route and draft key (the group's anchor), while the server chooses the active native session. The user chooses a harness/model in the composer and sends a normal request. No preview/paste/new-window handoff is needed.
 
@@ -19,9 +19,10 @@ The application keeps a stable conversation route and draft key (the group's anc
 - `handoff.group` / `handoff.groups`: persistent anchor, members, active native session and transfer markers.
 - `handoff.find` searches linked native histories, including unloaded messages. `handoff.branchContext` builds context through the selected item, including it for a fork and excluding it for an edit.
 - Durable pending and accepted delivery receipts in Verre's state; retries with the same request ID do not automatically send again. Ambiguous errors are reported, not retried automatically.
-- The full/delta selection uses stable native item IDs and content digests; previously delivered entries are excluded when the delivery marker still exists in the target transcript. The latest and earliest unsent user requests, recent replies and recent activity receive priority.
-- Visible user/assistant text and concise activity can transfer. Activity includes changed paths, command outcomes and interrupted turns. Raw tool payloads, hidden reasoning and historical attachments are not transferred. Heuristic filtering removes lines likely to contain credentials; it is not a complete secret scanner.
-- The budget uses reported context usage when available and a conservative fallback otherwise. It reserves space for the current message and attachments. Omitted entries are not marked delivered.
+- Switches read all linked sources except the destination. Strip prior wrappers, filter verified destination receipts by native item ID and content digest, and render in merged timeline order. Excerpts remain eligible for full delivery. Expand the separator for entry and session counts, estimated tokens, activities, excerpts and omissions.
+- Keep visible text and compact activity (changed paths, command status, exit codes, recognized Rust test counts and failing identifiers, interrupted turns). Collapse repeated activity in a turn. Exclude raw tool payloads, hidden reasoning and historical attachments. Credential-line filtering is heuristic.
+- Use the target window minus usage and response reserve when reported for the selected model, otherwise start with 12,000 tokens. Subtract request and attachment reserves, cap at 32,000 and leave space for the wrapper. Estimate three ASCII characters or one non-ASCII character per token. If no history fits, report the problem before sending. Branch context uses its own cutoff and an 8,000-token estimate.
+- Favor the latest and first unsent requests, explicit corrections and constraints (English/Chinese heuristics), recent exchanges and activity. Match query words and adjacent non-ASCII character pairs against earlier text and include neighboring rows when possible. Long excerpts preserve the start, end and a matching passage when available. No extra model requests or persistent search index.
 - No automatic background agent delegation, system prompt rewriting, injected MCP server or edits to native databases.
 - The [direct Pi RPC adapter](../crates/verre-core/src/ext/pi.rs) and its [history reader](../crates/verre-core/src/ext/pi/history.rs) live under `ext/`. Pi reads its own settings, models, authentication, extensions, MCP and session files.
 - Antigravity slash catalog: ACP `available_commands_update`; the option preparation path gives the asynchronous update a bounded opportunity to arrive.
