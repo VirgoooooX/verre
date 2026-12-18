@@ -70,7 +70,10 @@ fn main() {
     std::env::set_var("USERPROFILE", path);
     std::env::remove_var("VERRE_HOME");
     std::env::remove_var("VERRE_WEB_DIR");
-    std::env::set_var("VERRE_TEST_LAN_ADDRESS", "127.0.0.1");
+    std::env::set_var(
+        "VERRE_TEST_LAN_ADDRESS",
+        "Wi-Fi=127.0.0.1,Tailscale=100.122.170.93",
+    );
     let cwd = path.join("workspace");
     fs::create_dir_all(&cwd).unwrap();
     fs::write(cwd.join(".gitignore"), "ignored.rs\n").unwrap();

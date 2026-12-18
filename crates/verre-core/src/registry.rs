@@ -322,6 +322,9 @@ pub(crate) struct AcpBuiltin {
     pub commands: &'static [&'static str],
     pub default_args: &'static [&'static str],
     pub default_env: &'static [(&'static str, &'static str)],
+    /// Process sharing policy: `Shared` reuses one daemon process, while `PerWorkspace` spawns
+    /// one process per project directory with that directory as its OS cwd.
+    pub runtime_scope: verre_agent_acp::RuntimeScope,
     /// The agent's own read-only command for account quota, which ACP does not carry.
     pub quota: Option<verre_agent_acp::QuotaCommand>,
     /// The agent's own command that deletes sessions, when its ACP server offers none.
@@ -338,6 +341,7 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         commands: &["agy"],
         default_args: &["acp"],
         default_env: &[],
+        runtime_scope: verre_agent_acp::RuntimeScope::Shared,
         quota: Some(verre_agent_acp::QuotaCommand::ANTIGRAVITY),
         delete: Some(verre_agent_acp::DeleteCommand::ANTIGRAVITY),
         resume: Some(&["agy", "--conversation", "{id}"]),
@@ -348,6 +352,7 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         commands: &["devin"],
         default_args: &["acp", "--process-model", "in-process"],
         default_env: &[],
+        runtime_scope: verre_agent_acp::RuntimeScope::Shared,
         quota: None,
         delete: None,
         resume: None,
@@ -358,6 +363,7 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         commands: &["kiro-cli"],
         default_args: &["acp"],
         default_env: &[],
+        runtime_scope: verre_agent_acp::RuntimeScope::Shared,
         quota: None,
         delete: None,
         resume: Some(&["kiro-cli", "chat", "--resume-id", "{id}"]),
@@ -368,6 +374,7 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         commands: &["gemini"],
         default_args: &["--acp"],
         default_env: &[],
+        runtime_scope: verre_agent_acp::RuntimeScope::Shared,
         quota: None,
         delete: None,
         resume: None,
@@ -378,6 +385,7 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         commands: &["opencode"],
         default_args: &["acp"],
         default_env: &[],
+        runtime_scope: verre_agent_acp::RuntimeScope::Shared,
         quota: None,
         delete: None,
         resume: None,
@@ -388,6 +396,7 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         commands: &["cursor-agent"],
         default_args: &["acp"],
         default_env: &[],
+        runtime_scope: verre_agent_acp::RuntimeScope::Shared,
         quota: None,
         delete: None,
         resume: None,
@@ -398,6 +407,7 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         commands: &["copilot"],
         default_args: &["--acp"],
         default_env: &[],
+        runtime_scope: verre_agent_acp::RuntimeScope::Shared,
         quota: None,
         delete: None,
         resume: None,
@@ -408,6 +418,7 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         commands: &["goose"],
         default_args: &["acp"],
         default_env: &[],
+        runtime_scope: verre_agent_acp::RuntimeScope::Shared,
         quota: None,
         delete: None,
         resume: None,
@@ -418,6 +429,7 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         commands: &["cline"],
         default_args: &["--acp"],
         default_env: &[],
+        runtime_scope: verre_agent_acp::RuntimeScope::Shared,
         quota: None,
         delete: None,
         resume: None,
@@ -428,6 +440,7 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         commands: &["kimi-code", "kimi"],
         default_args: &["acp"],
         default_env: &[],
+        runtime_scope: verre_agent_acp::RuntimeScope::Shared,
         quota: None,
         delete: None,
         resume: None,
@@ -438,6 +451,7 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         commands: &["qwen", "qwen-code"],
         default_args: &["--acp"],
         default_env: &[],
+        runtime_scope: verre_agent_acp::RuntimeScope::Shared,
         quota: None,
         delete: None,
         resume: None,
@@ -451,6 +465,7 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
             ("DROID_DISABLE_AUTO_UPDATE", "true"),
             ("FACTORY_DROID_AUTO_UPDATE_ENABLED", "false"),
         ],
+        runtime_scope: verre_agent_acp::RuntimeScope::Shared,
         quota: None,
         delete: None,
         resume: None,
@@ -461,6 +476,7 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         commands: &["amp-acp"],
         default_args: &[],
         default_env: &[],
+        runtime_scope: verre_agent_acp::RuntimeScope::Shared,
         quota: None,
         delete: None,
         resume: None,
@@ -471,6 +487,7 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         commands: &["auggie"],
         default_args: &["--acp"],
         default_env: &[("AUGMENT_DISABLE_AUTO_UPDATE", "1")],
+        runtime_scope: verre_agent_acp::RuntimeScope::Shared,
         quota: None,
         delete: None,
         resume: None,
@@ -481,6 +498,7 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         commands: &["vibe-acp"],
         default_args: &[],
         default_env: &[],
+        runtime_scope: verre_agent_acp::RuntimeScope::Shared,
         quota: None,
         delete: None,
         resume: None,
@@ -491,6 +509,7 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         commands: &["kilo"],
         default_args: &["acp"],
         default_env: &[],
+        runtime_scope: verre_agent_acp::RuntimeScope::Shared,
         quota: None,
         delete: None,
         resume: None,
@@ -501,6 +520,7 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         commands: &["grok"],
         default_args: &["agent", "stdio"],
         default_env: &[],
+        runtime_scope: verre_agent_acp::RuntimeScope::Shared,
         quota: None,
         delete: None,
         resume: None,
@@ -511,6 +531,7 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         commands: &["dsh"],
         default_args: &["--profile", "acp"],
         default_env: &[],
+        runtime_scope: verre_agent_acp::RuntimeScope::Shared,
         quota: None,
         delete: None,
         resume: None,
@@ -521,6 +542,7 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         commands: &["codebuddy"],
         default_args: &["--acp"],
         default_env: &[],
+        runtime_scope: verre_agent_acp::RuntimeScope::PerWorkspace,
         quota: None,
         delete: None,
         resume: None,
@@ -602,7 +624,8 @@ fn built_ins(_settings: &Settings) -> Vec<Arc<dyn Agent>> {
                 acp_defaults(builtin, &mut builtin_spec);
                 builtin_spec
             };
-            let mut agent = AcpAgent::new(builtin.id, builtin.name, spec);
+            let mut agent = AcpAgent::new(builtin.id, builtin.name, spec)
+                .with_runtime_scope(builtin.runtime_scope);
             if let Some(command) = builtin.quota {
                 agent = agent.with_quota(command);
             }
@@ -809,7 +832,12 @@ fn builtin_acp_presets_construct_idempotent_args_and_unique_ids() {
     assert_eq!(deepseek_dangling.args, ["--profile", "acp", "--profile"]);
 
     let mut codebuddy = SpawnSpec::new("codebuddy");
-    acp_defaults(find_builtin("codebuddy"), &mut codebuddy);
+    let codebuddy_builtin = find_builtin("codebuddy");
+    assert_eq!(
+        codebuddy_builtin.runtime_scope,
+        verre_agent_acp::RuntimeScope::PerWorkspace
+    );
+    acp_defaults(codebuddy_builtin, &mut codebuddy);
     assert_eq!(codebuddy.args, ["--acp"]);
 
     let mut codebuddy_after_sep = SpawnSpec::new("codebuddy");

@@ -1,6 +1,6 @@
 # Verre X active fork features and optimizations
 
-This document is the current-state inventory of Verre X `0.7.0` features, optimizations, and regression invariants relative to upstream [EveningStudy/verre](https://github.com/EveningStudy/verre) `0.7.0` / `b9c8655`.
+This document is the current-state inventory of Verre X `0.7.4` features, optimizations, and regression invariants relative to upstream [EveningStudy/verre](https://github.com/EveningStudy/verre) `0.7.4` / `9b284ca`.
 
 - **Sync decision policy:**
   - Preserve every active fork optimization and regression invariant below.
@@ -15,6 +15,7 @@ This document is the current-state inventory of Verre X `0.7.0` features, optimi
 ## 1. Cross-agent conversation handoff
 
 - **Core handoff state & RPCs:** [handoff.rs](../crates/verre-core/src/ext/handoff.rs), [rpc.rs](../crates/verre-core/src/ext/rpc.rs), [home.rs](../crates/verre-core/src/home.rs). Maintains stable conversation anchors (`handoff_groups`, `handoff_active`, `handoff_deliveries`), native session reuse, bounded visible-conversation context transfer, delivery timestamps and causal `markerOrder` metadata (`deliveredAt` + latest covered source item per member), and delivery receipts via `handoff.groups`, `handoff.group`, `handoff.find`, `handoff.branchContext`, `handoff.turn`, and `handoff.link`. Live items without native timestamps are stamped on arrival in [sessions.rs](../crates/verre-core/src/sessions.rs) so returning to an earlier session preserves multi-hop chronological order both live and across history reloads. See [harness-handoff.md](harness-handoff.md).
+- **Automatic titles stay out of Handoff:** Regular Codex and Claude Code sessions may use upstream's optional isolated title request (off by default). A native member opened by Handoff does not request an automatic title, so transferred context is not sent to the title process.
 - **Combined timeline & branching UX:** [ext/handoff/](../apps/web/src/ext/handoff/) (`LogicalTimeline.tsx`, `BranchHandoffDialog.tsx`, `branchDecision.ts`, `handoff.ts`, `logicalRows.ts`). Preserves the distinction between a native fork and a new draft with bounded context, prompts for confirmation before cross-harness branching, and keeps the native-session view switch inside the thread menu.
 - **Notification & badge deduplication:** [notifications.ts](../apps/web/src/lib/notifications.ts) resolves group members to their canonical anchor (`canonicalBadgeThreadId`) and excludes internal/parent threads so handoff members never double-count badges or unread alerts.
 
@@ -64,7 +65,7 @@ This document is the current-state inventory of Verre X `0.7.0` features, optimi
 ## 9. Android wrapper
 
 - **Native WebView client:** [apps/android/](../apps/android/README.md) with signed release builds in [release.yml](../.github/workflows/release.yml).
-- **Origin-scoped LAN pairing:** [PairedSessionStore.java](../apps/android/app/src/main/java/io/github/virgooooox/verre/PairedSessionStore.java) + [pairingStorage.ts](../apps/web/src/ext/android/pairingStorage.ts) with unit tests in [androidPairing.test.mjs](../apps/web/scripts/androidPairing.test.mjs). Preserves host transport checks and forces re-pairing for pre-scope records lacking the LAN marker.
+- **Origin-scoped LAN pairing:** [PairedSessionStore.java](../apps/android/app/src/main/java/io/github/virgooooox/verre/PairedSessionStore.java) + [pairingStorage.ts](../apps/web/src/ext/android/pairingStorage.ts) with unit tests in [androidPairing.test.mjs](../apps/web/scripts/androidPairing.test.mjs). Preserves host transport checks and forces re-pairing for pre-scope records lacking the LAN marker. The existing APK accepts cleartext HTTP only for RFC 1918 private IPv4 addresses. Use a browser or Tailscale Serve over HTTPS for a direct Tailscale overlay address.
 - **Mobile navigation & HyperOS file picker:** [MainActivity.java](../apps/android/app/src/main/java/io/github/virgooooox/verre/MainActivity.java) connects left-edge rightward swipe and Android predictive-back to the web drawer, and reads `ClipData` (falling back to single data URI) with read grants for multi-attachment picking on Xiaomi HyperOS.
 
 ## Adopted by upstream
@@ -84,3 +85,6 @@ Capabilities originally built in Verre X that now use upstream implementations. 
 | Windows uninstaller data cleanup hook | `0.6.9` (`8393418`) | Re-enabled upstream `windows/hooks.nsh` alongside fork's `installer.nsi` in `tauri.windows.conf.json` so uninstall cleans `~/.verre` safely while preserving non-empty `scratch` work files |
 | Background option revalidation & bounded option cache | `0.7.0` (`4d85e53`, `951af2c`) | Replaced fork's startup-only passive option refresh (`refresh_passive_options_on_start`) with upstream `revalidate_options` (`agents.optionsChanged`) and 8-entry cache cap; fork retains the manual refresh button (`prepare: true`), `sync_refreshed_agent_cache`, and `refresh_open_thread_models` |
 | Native Codex `/compact` & `/review` commands | `0.7.0` (`951af2c`) | Adopted upstream `verre-agent-codex::commands` and composer `unlistedCommand` warning; fork retains Codex skills in `/` commands, `threads.codexCommand` (`goal`/`feedback`), and cross-agent `threads.compact` |
+| Remote WebSocket backpressure, history pages, and reconnect | `0.7.3` (`25e35ae`, `d0a25b8`) | Keeps fork Android session restore, combined-session recovery, and per-member history across reconnect. |
+| ACP partial option updates and workspace-scoped CodeBuddy runtime | `0.7.3`/`0.7.4` (`3245f8f`, `7779d34`) | Keeps explicit fork option verification, Antigravity context sourcing, and agent-update version refresh. Pi remains on native RPC. |
+| Private and VPN network interface selection | `0.7.4` (`7779d34`) | Uses upstream host-side interface validation and binding; fork retains Android's native pairing and upgrade checks. |

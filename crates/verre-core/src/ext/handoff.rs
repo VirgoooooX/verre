@@ -966,7 +966,7 @@ pub(crate) async fn turn(core: &Arc<Core>, params: TurnParams, key: String) -> R
         (t.snapshot(Some(1)).thread, sent)
     } else {
         let (summary, _) = core
-            .start(ThreadStartParams {
+            .start_handoff_member(ThreadStartParams {
                 agent_id: params.agent_id,
                 cwd,
                 content: wire,

@@ -1,6 +1,6 @@
 # Verre X fork guide
 
-Verre X extends [EveningStudy/verre](https://github.com/EveningStudy/verre) with cross-agent conversations and integrations for locally installed agents. The last merged upstream commit is [`b9c8655`](https://github.com/EveningStudy/verre/commit/b9c8655d1aedeef8e6296284230c42b9be4d6c86) (`v0.7.0` + 1 commit on `main`).
+Verre X extends [EveningStudy/verre](https://github.com/EveningStudy/verre) with cross-agent conversations and integrations for locally installed agents. The last merged upstream commit is [`9b284ca`](https://github.com/EveningStudy/verre/commit/9b284cacd294883bf4adae0e001d236278016fd1) (upstream `v0.7.4`), recorded as the upstream parent of the Verre X sync merge.
 
 ## Sync policy
 
@@ -72,11 +72,11 @@ The [native-runtime rule](../AGENTS.md#product-rules-never-break-these) forbids 
 
 ## Automated upstream releases
 
-The scheduled Dot watches stable GitHub Releases from `EveningStudy/verre` and delegates each new version to the Verre X Codex Cloud environment. The task starts with the current fork `main`, the latest public fork release, and the exact upstream tag and commit. Check upstream ancestry even if the matching fork version is already published. If the upstream commit is already in `main` and the version is unpublished, continue with release verification. If the upstream commit is missing, follow the sync checklist on a candidate branch even when Git reports no conflicts. Keep previously published tags during automated releases.
+The scheduled Dot watches stable GitHub Releases from `EveningStudy/verre` and reports upstream changes only. Do not delegate integration, merge, push, or publish without explicit maintainer authorization. An authorized sync starts with the current fork `main`, the latest public fork release, and the exact upstream tag and commit. Check upstream ancestry even if the matching fork version is already published. If the upstream commit is already in `main` and the version is unpublished, continue with release verification. If the upstream commit is missing, follow the sync checklist on a candidate branch even when Git reports no conflicts. Keep previously published tags during automated releases.
 
 Use the upstream release number in Cargo, the Tauri config, and the web package. Push the candidate to the fork with its Git merge ancestry. Dispatch the [Release workflow](../.github/workflows/release.yml) from `main` with `tag`, the full candidate commit SHA as `revision`, `publish: true`, and user-visible `highlights`. Set `publish: false` with an explicit candidate SHA to rehearse and keep the build artifacts for inspection, including when an old published tag already has the same name. Both [CI](../.github/workflows/ci.yml) and [Release](../.github/workflows/release.yml) intentionally target **Windows x64** (desktop NSIS installer, signed `windows-x86_64` updater feed `latest.json`, Windows CLI, and signed in-app update + LAN-resume smoke) and **Android APK** only, omitting macOS and Linux desktop/CLI jobs; preserve this scoped platform matrix when merging upstream workflow changes. The workflow promotes the tested candidate and tags it only after the checks pass, then publishes the signed update feed with the release.
 
-The Dot follows the workflow through public availability of the update feed. It reports the version, user-visible changes, and release link after success. If the candidate fails, follow up in the cloud coding task and rerun with the corrected SHA. Ask for a decision when an upstream change cannot preserve an existing fork behavior or an action is waiting for account approval. Keep the desktop update signing key in GitHub Actions secrets and reuse the existing Android release certificate.
+The Dot follows the workflow through public availability of the update feed. It reports the version, user-visible changes, and release link after success. If the candidate fails, fix and retest the candidate before rerunning with its corrected SHA. Ask for a decision when an upstream change cannot preserve an existing fork behavior or an action is waiting for account approval. Keep the desktop update signing key in GitHub Actions secrets and reuse the existing Android release certificate.
 
 ### Android release cadence
 

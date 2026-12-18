@@ -159,9 +159,11 @@ impl Live {
         self.emit(SessionEvent::Commands(catalog.commands()));
     }
 
-    pub(crate) fn lowest_effort(&self) -> Option<String> {
+    pub(crate) fn title_context(&self) -> (Option<String>, Option<String>, Vec<String>) {
         let selected = self.state.lock().unwrap().selected.clone();
-        self.catalog.read().unwrap().lowest_effort(&selected)
+        let catalog = self.catalog.read().unwrap();
+        let (model, effort) = catalog.title_target(&selected);
+        (model, effort, catalog.mcp_servers().to_vec())
     }
 
     async fn read_goal(&self) -> Result<Value> {

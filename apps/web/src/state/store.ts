@@ -851,13 +851,23 @@ function fetchAgents(refresh: boolean): Promise<AgentInfo[]> {
 async function loadLists() {
   const api = client();
   void fetchAgents(false).catch((error) => toast.error(errorMessage(error)));
-  const [projects, settings] = await Promise.all([
+  const meta = Promise.all([
     api.request("projects.list", {}),
     api.request("settings.get", {}).catch(() => null),
-  ]);
-  set({ projects: projects.projects, ...(settings ? { settings } : {}) });
-  await loadThreads();
+  ]).then(([projects, settings]) => {
+    set({ projects: projects.projects, ...(settings ? { settings } : {}) });
+  });
+  meta.catch(() => undefined);
+  if (prefsLoaded) {
+    flushPrefs();
+  } else {
+    prefsLoading ??= loadPrefs().finally(() => { prefsLoading = undefined; });
+    await prefsLoading;
+  }
+  if (get().connection !== "open") return false;
+  await Promise.all([meta, loadThreads()]);
   await loadHandoffGroups();
+  return true;
 }
 
 export function isCatalogStub(thread: Pick<ThreadSummary, "origin">) {
@@ -996,14 +1006,27 @@ async function loadPrefs() {
   prefsLoaded = true;
 }
 
-async function syncLists() {
-  if (prefsLoaded) {
-    flushPrefs();
-  } else {
-    prefsLoading ??= loadPrefs().finally(() => { prefsLoading = undefined; });
-    await prefsLoading;
-  }
-  if (get().connection === "open") await loadLists();
+let initialListsDone = false;
+let initialListsWaiters: (() => void)[] = [];
+
+function markInitialListsSettled() {
+  if (initialListsDone) return;
+  initialListsDone = true;
+  const waiters = initialListsWaiters;
+  initialListsWaiters = [];
+  for (const resolve of waiters) resolve();
+}
+
+function waitForInitialLists(): Promise<void> {
+  if (initialListsDone || get().threadsLoaded) return Promise.resolve();
+  return new Promise((resolve) => {
+    initialListsWaiters.push(resolve);
+  });
+}
+
+async function syncLists(): Promise<boolean> {
+  if (get().connection !== "open") return false;
+  return loadLists();
 }
 
 let started = false;
@@ -1065,7 +1088,16 @@ export function startSync() {
     if (info?.remoteClient) void syncPush(resolvedLanguage(usePrefs.getState().language)).catch(() => undefined);
     lastBadgeCount = null;
     syncBadge();
-    void syncLists().catch((error) => toast.error(errorMessage(error)));
+    void syncLists()
+      .then((completed) => {
+        if (completed) markInitialListsSettled();
+      })
+      .catch((error) => {
+        if (!(error instanceof RpcFailure && error.code === "disconnected")) {
+          markInitialListsSettled();
+        }
+        toast.error(errorMessage(error));
+      });
     if (info?.indexError && !indexErrorShown) {
       indexErrorShown = true;
       toast.error(translate(resolvedLanguage(usePrefs.getState().language), "storage.indexUnavailable"));
@@ -1613,51 +1645,81 @@ export const actions = {
     set({ rightDrawer: get().rightDrawer?.kind === "raw" ? null : { kind: "raw" } });
   },
 
+  clearResumedThread(threadId: string) {
+    if (resumedThreadId === threadId) resumedThreadId = null;
+    if (recovery) {
+      if (recovery.threadId === threadId) {
+        recovery.threadId = null;
+        saveRecovery(true);
+      }
+      return;
+    }
+    try {
+      if (localStorage.getItem(LAST_THREAD_KEY) === threadId) {
+        localStorage.removeItem(LAST_THREAD_KEY);
+      }
+    } catch {
+      // Ignore storage errors.
+    }
+  },
+
   openThread(threadId: string, force = false): Promise<void> {
     if (!force && get().open[threadId]) return Promise.resolve();
     const inflight = opening.get(threadId);
     if (inflight && !force) return inflight;
     const generation = (generations.get(threadId) ?? 0) + 1;
     generations.set(threadId, generation);
-    const promise = client()
-      .request("threads.open", { threadId, limit: 200 })
-      .then((result) => {
+    const promise = (async () => {
+      if (!force && !initialListsDone && !get().threadsLoaded) {
+        await waitForInitialLists();
         if (generations.get(threadId) !== generation) return;
-        if (resumedThreadId === threadId) resumedThreadId = null;
         if (closeAfterOpen.has(threadId)) {
           closeAfterOpen.delete(threadId);
-          void client().request("threads.close", { threadId }).catch(() => undefined);
           return;
         }
-        set({
-          open: {
-            ...get().open,
-            [threadId]: {
-              summary: result.thread,
-              items: sortItems(result.items),
-              hasMore: result.hasMore,
-              seq: result.seq,
-              options: result.options,
-              commands: result.commands,
-              usage: result.usage,
-              queue: result.queue ?? [],
-              compacting: result.compacting ?? false,
-              scrollSignal: get().open[threadId]?.scrollSignal ?? 0,
-              holdScrollForSend: get().open[threadId]?.holdScrollForSend,
-              loadingOlder: false,
-            },
+      }
+      const result = await client().request("threads.open", { threadId, limit: 200 });
+      if (generations.get(threadId) !== generation) return;
+      if (resumedThreadId === threadId) resumedThreadId = null;
+      if (closeAfterOpen.has(threadId)) {
+        closeAfterOpen.delete(threadId);
+        void client().request("threads.close", { threadId }).catch(() => undefined);
+        return;
+      }
+      set({
+        open: {
+          ...get().open,
+          [threadId]: {
+            summary: result.thread,
+            items: sortItems(result.items),
+            hasMore: result.hasMore,
+            seq: result.seq,
+            options: result.options,
+            commands: result.commands,
+            usage: result.usage,
+            queue: result.queue ?? [],
+            compacting: result.compacting ?? false,
+            holdScrollForSend: get().open[threadId]?.holdScrollForSend,
+            scrollSignal: get().open[threadId]?.scrollSignal ?? 0,
+            loadingOlder: false,
           },
-          threads: { ...get().threads, [threadId]: result.thread },
-        });
-        missingChildrenFetched.delete(threadId);
-        if (result.thread.childCount > 0) {
-          void loadChildren(threadId).catch(() => undefined);
-        } else {
-          syncMissingChildren(threadId, result.items);
-        }
-      })
+        },
+        threads: { ...get().threads, [threadId]: result.thread },
+      });
+      const route = get().route;
+      if (route.view === "thread" && route.threadId === threadId) rememberRoute(route);
+      missingChildrenFetched.delete(threadId);
+      if (result.thread.childCount > 0) {
+        void loadChildren(threadId).catch(() => undefined);
+      } else {
+        syncMissingChildren(threadId, result.items);
+      }
+    })()
       .catch((error) => {
-        if (generations.get(threadId) !== generation || !abandonResume(threadId, error)) toast.error(errorMessage(error));
+        const disconnected = error instanceof RpcFailure && error.code === "disconnected";
+        if (!disconnected && (generations.get(threadId) !== generation || !abandonResume(threadId, error))) {
+          toast.error(errorMessage(error));
+        }
         throw error;
       })
       .finally(() => {
