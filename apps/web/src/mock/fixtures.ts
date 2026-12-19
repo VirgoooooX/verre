@@ -47,7 +47,7 @@ export const agents: AgentInfo[] = [
     path: `${HOME}\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\vendor\\x86_64-pc-windows-msvc\\codex\\codex.exe`,
     version: "0.98.0",
     auth: { state: "ok", methods: [], account: "ChatGPT Plus", provider: "litellm", endpoint: "http://127.0.0.1:4000" },
-    capabilities: { imageInput: true, midTurnInput: true, resume: true, listSessions: true, fork: { whole: true, atTurn: true }, historyEdit: { rollbackConversation: true, rewindFiles: false, previewRewindFiles: false }, sideQuestion: false, manualCompaction: true, mentionTargets: true, sessionManagement: { rename: true, delete: true, archive: true, autoTitle: true, resumeCommand: ["codex", "resume", "{id}"] } },
+    capabilities: { imageInput: true, midTurnInput: true, resume: true, listSessions: true, fork: { whole: true, atTurn: true }, historyEdit: { rollbackConversation: true, rewindFiles: false, previewRewindFiles: false }, sideQuestion: true, manualCompaction: true, mentionTargets: true, sessionManagement: { rename: true, delete: true, archive: true, autoTitle: true, resumeCommand: ["codex", "resume", "{id}"] } },
     error: null,
     rateLimits: [
       { label: "5h", usedPercent: 84, resetsAt: now + 50 * MIN, detail: "Plus 1: 12% · Plus 2: 20% left" },

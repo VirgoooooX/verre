@@ -287,6 +287,18 @@ impl Agent for Antigravity {
         self.acp.attach(native_id, cwd, sink).await
     }
 
+    async fn attach_with_options(
+        &self,
+        native_id: &str,
+        cwd: Option<&Path>,
+        options: BTreeMap<String, String>,
+        sink: EventSink,
+    ) -> Result<Arc<dyn Session>> {
+        self.acp
+            .attach_with_options(native_id, cwd, options, sink)
+            .await
+    }
+
     async fn fork(
         &self,
         native_id: &str,

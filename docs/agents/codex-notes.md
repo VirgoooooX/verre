@@ -73,6 +73,16 @@ Trimmed handshake and history probe from the installed server:
 - A catalog list that fails for another reason than an older Codex lacking the
   method makes `agents.options` fail instead of returning, and caching, a
   partial set of choices.
+- `thread/sample` answers side questions (`/btw`) against the thread's latest
+  turn without injecting instructions or modifying thread history; Verre sends
+  `allowInProgressTurn: true` only while a turn is active so idle side questions
+  remain compatible with older Codex builds. When the latest turn ID was not
+  hydrated on resume (such as right after `thread/fork`), Verre reads the newest
+  turn via `thread/turns/list` (`sortDirection: "desc"`, `limit: 1`).
+- `accountSession/add` (multi-account ChatGPT sign-in) is left to Codex's own
+  account flow; `thread/images/read` (on-demand history image readback) is
+  recorded in `scripts/native-surface.json` and unused while transcripts stay
+  self-contained.
 - `account/read` reported a ChatGPT account alongside the custom model catalog.
   `account/rateLimits/read` returned a snapshot. Rolling notifications can omit
   previously observed fields, so the adapter merges snapshots by limit ID.
@@ -105,6 +115,12 @@ live run.
 What a Codex user can choose, and where it is in Verre. Verre passes a choice to Codex only
 after the user changes it.
 
+The new-thread preview reads `model` and `model_reasoning_effort` from the working
+directory's `config/read` response. An explicit choice takes precedence. If the
+configured model is unavailable or the chosen model lacks the configured effort,
+the preview falls back to the corresponding default from `model/list`. Previewing
+these defaults does not add overrides to `thread/start` or `turn/start`.
+
 | Setting | Codex field | In Verre |
 |---|---|---|
 | Model | `model` | Composer model picker |
@@ -134,13 +150,10 @@ when something changed.
   verification URL and one-time code. API key and externally managed token modes
   require credentials supplied by the client, so those stay in Codex's own
   sign-in flow.
-- `Question` has no secret or required-field marker and no structured JSON
+- `Question` has no secret-field marker and no structured JSON
   schema field. The adapter supports ordinary user-input questions and primitive
   MCP form fields, and rejects requests for secret input. URL elicitations surface
   the URL in the request detail. `RequestBody` has no dedicated browser action.
-- `Agent::options` has no provisional model argument. The initial effort list
-  follows the default model. An attached session refreshes the effort choices
-  when the model changes.
 - The shared transport logs complete wire envelopes in memory and has no
   per-method redaction. The adapter starts the native browser flow and does not
   submit credentials. The wire excerpts here omit account details, local paths,

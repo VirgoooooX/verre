@@ -1,6 +1,11 @@
 import { ChevronLeftIcon } from "lucide-react";
-import { useId, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import type { ItemOf, RequestResolution } from "~/api/types";
+import {
+  buildQuestionAnswers, EMPTY_QUESTION_DRAFT, isQuestionRequired, isQuestionSatisfied, selectQuestionChoice,
+  setQuestionFreeText, type QuestionDraft,
+} from "~/components/chat/questionForm";
+import { questionShortcutIndex } from "~/components/chat/questionShortcuts";
 import { Markdown } from "~/components/chat/Markdown";
 import { Button } from "~/components/ui/button";
 import { OverlayScrollArea } from "~/ext/ui/OverlayScrollArea";
@@ -11,20 +16,35 @@ import { actions } from "~/state/store";
 export function QuestionPanel({ item, threadId }: { item: ItemOf<"request">; threadId: string }) {
   const t = useT();
   const name = useId();
-  const [answers, setAnswers] = useState<Record<string, string[]>>({});
-  const [free, setFree] = useState<Record<string, string>>({});
+  const [drafts, setDrafts] = useState<Record<string, QuestionDraft>>({});
+  const panel = useRef<HTMLFormElement>(null);
+  const restoreFocus = useRef(false);
   const [index, setIndex] = useState(0);
   const [sending, setSending] = useState(false);
   const inFlight = useRef(false);
   const questions = item.body.type === "questions" ? item.body.questions : [];
   const question = questions[index];
-  const selected = question ? answers[question.id] ?? [] : [];
-  const text = question ? free[question.id] ?? "" : "";
-  const answered = (id: string) => (answers[id]?.length ?? 0) > 0 || !!free[id]?.trim();
+  const draft = (question && drafts[question.id]) ?? EMPTY_QUESTION_DRAFT;
+  const { selected, freeText: text } = draft;
   const last = index >= questions.length - 1;
-  const ready = last
-    ? questions.every((entry) => !entry.required || answered(entry.id))
-    : !question?.required || answered(question.id);
+  const values = buildQuestionAnswers(questions, drafts);
+  const ready = last ? values !== null : !!question && isQuestionSatisfied(question, draft);
+
+  function select(label: string) {
+    if (!question || inFlight.current) return;
+    setDrafts((all) => ({ ...all, [question.id]: selectQuestionChoice(question, all[question.id], label) }));
+  }
+
+  function step(next: number) {
+    restoreFocus.current = panel.current?.contains(document.activeElement) ?? false;
+    setIndex(next);
+  }
+
+  useLayoutEffect(() => {
+    if (!restoreFocus.current) return;
+    restoreFocus.current = false;
+    if (!panel.current?.contains(document.activeElement)) panel.current?.focus({ preventScroll: true });
+  }, [index]);
 
   async function respond(resolution: RequestResolution) {
     if (inFlight.current) return;
@@ -38,21 +58,30 @@ export function QuestionPanel({ item, threadId }: { item: ItemOf<"request">; thr
 
   return (
     <form
+      ref={panel}
+      tabIndex={-1}
+      onKeyDown={(event) => {
+        if (!question || sending || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey
+          || event.nativeEvent.isComposing || event.keyCode === 229) return;
+        const target = event.target;
+        if (!(target instanceof HTMLElement) || target.isContentEditable ||
+          target.closest('textarea, select, input:not([type="radio"]):not([type="checkbox"]), [role="dialog"], [role="menu"], [role="combobox"]')) return;
+        const n = questionShortcutIndex(event.nativeEvent, event.currentTarget);
+        if (n === null || !question.choices[n]) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) select(question.choices[n].label);
+      }}
       aria-label={t("request.waiting")}
       className="mx-auto flex min-w-0 w-full max-w-(--chat-content-max-width) flex-col overflow-hidden rounded-xl border bg-card text-foreground shadow-composer"
       onSubmit={(event) => {
         event.preventDefault();
         if (!ready || inFlight.current) return;
         if (!last) {
-          setIndex(index + 1);
+          step(index + 1);
           return;
         }
-        const values = Object.fromEntries(questions.flatMap(({ id }) => {
-          const typed = free[id]?.trim();
-          const answer = [...(answers[id] ?? []), ...(typed ? [typed] : [])];
-          return answer.length ? [[id, answer]] : [];
-        }));
-        void respond({ type: "answered", answers: values });
+        if (values !== null) void respond({ type: "answered", answers: values });
       }}
     >
       <div className="flex min-w-0 items-center justify-between gap-3 px-3.5 pt-2.5 text-xs text-muted-foreground">
@@ -65,7 +94,7 @@ export function QuestionPanel({ item, threadId }: { item: ItemOf<"request">; thr
         <div className="min-w-0 px-3.5 pt-1.5 pb-2 sm:pb-3">
           <div id={name} className="min-w-0 text-sm font-medium wrap-anywhere">
             <Markdown text={question?.text || item.title} />
-            {question && !question.required ? <span className="text-xs font-normal text-muted-foreground">{t("request.optional")}</span> : null}
+            {question && !isQuestionRequired(question) ? <span className="text-xs font-normal text-muted-foreground">{t("request.optional")}</span> : null}
           </div>
           {index === 0 && item.detail && item.detail.trim() !== (question?.text ?? item.title).trim() && item.detail.trim() !== question?.header?.trim() ? (
             <p className="mt-1 whitespace-pre-wrap text-xs text-muted-foreground wrap-anywhere">{item.detail}</p>
@@ -82,13 +111,9 @@ export function QuestionPanel({ item, threadId }: { item: ItemOf<"request">; thr
                         name={name}
                         className="mt-0.5 size-4 shrink-0 accent-primary"
                         checked={checked}
-                        onChange={() => {
-                          const next = question.multiSelect
-                            ? checked ? selected.filter((value) => value !== choice.label) : [...selected, choice.label]
-                            : [choice.label];
-                          setAnswers({ ...answers, [question.id]: next });
-                          if (!question.multiSelect) setFree({ ...free, [question.id]: "" });
-                        }}
+                        aria-keyshortcuts={optionIndex < 9 ? String(optionIndex + 1) : undefined}
+                        readOnly
+                        onClick={() => select(choice.label)}
                       />
                       <span className="min-w-0 wrap-anywhere">
                         <span className="block font-medium">{choice.label}</span>
@@ -121,15 +146,14 @@ export function QuestionPanel({ item, threadId }: { item: ItemOf<"request">; thr
             rows={2}
             onChange={(event) => {
               const value = event.target.value;
-              setFree({ ...free, [question.id]: value });
-              if (!question.multiSelect && value.trim()) setAnswers({ ...answers, [question.id]: [] });
+              setDrafts((all) => ({ ...all, [question.id]: setQuestionFreeText(question, all[question.id], value) }));
             }}
             className="block max-h-36 min-h-11 w-full resize-y rounded-md border border-input bg-background px-2.5 py-2 text-sm outline-none placeholder:text-placeholder focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/24"
           />
         </div>
       ) : null}
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
-        {index > 0 ? <Button size="sm" type="button" variant="ghost-muted" disabled={sending} onClick={() => setIndex(index - 1)}>
+        {index > 0 ? <Button size="sm" type="button" variant="ghost-muted" disabled={sending} onClick={() => step(index - 1)}>
           <ChevronLeftIcon className="size-3.5" />
           {t("request.previous")}
         </Button> : null}

@@ -1,6 +1,6 @@
 {
   "name": "@verre/web",
-  "version": "0.7.5-x.1",
+  "version": "0.7.5",
   "private": true,
   "type": "module",
   "scripts": {

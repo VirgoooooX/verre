@@ -84,7 +84,7 @@ function HandoffHistory({ group, isPrimary }: { group: HandoffGroup; isPrimary?:
     const native = open[thread.id];
     const agent = agents.find(({ id }) => id === thread.agentId);
     const target = {
-      thread,
+      thread, agentKind: agent?.kind,
       nativeItems: native?.items ?? [],
       hasMore: !!native?.hasMore,
       capabilities: agent?.capabilities.fork,

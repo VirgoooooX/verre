@@ -30,7 +30,7 @@ pub struct Field {
     kind: &'static str,
     multiple: bool,
     required: bool,
-    other: Option<String>,
+    companion: Option<String>,
 }
 
 impl Interaction {
@@ -125,55 +125,56 @@ impl Interaction {
             else {
                 return Err(invalid("Only session-scoped form elicitation is supported"));
             };
-            let mut fields = BTreeMap::new();
-            let mut questions = Vec::new();
-            let mut paired = BTreeMap::new();
-            if antigravity {
-                for (id, property) in properties {
-                    let choices = if property["type"] == "array" {
-                        &property["items"]
-                    } else {
-                        property
-                    };
-                    if id
-                        .strip_prefix('q')
-                        .is_none_or(|index| index.parse::<u32>().is_err())
-                        || !["enum", "oneOf", "anyOf"]
-                            .iter()
-                            .any(|key| choices[*key].is_array())
-                    {
-                        continue;
-                    }
-                    let other_id = format!("{id}_other");
-                    let other = &schema["properties"][&other_id];
-                    if other["title"] == "Other" && other["type"] == "string" {
-                        paired.insert(id.as_str(), other_id);
-                    }
-                }
-            }
+            let mut raw = Vec::new();
             for (id, property) in properties {
-                if paired.values().any(|other| other == id) {
+                let required = array(&schema["required"]).any(|field| field.as_str() == Some(id));
+                let (field, question) = parse_field(id, property, required)?;
+                raw.push((id.clone(), field, question));
+            }
+            let plain_optional_text = |candidate: &str| {
+                raw.iter().any(|(id, field, _)| {
+                    id == candidate
+                        && !field.required
+                        && field.kind == "string"
+                        && !field.multiple
+                        && field.choices.is_empty()
+                })
+            };
+            let mut companions = BTreeMap::new();
+            let mut folded = std::collections::BTreeSet::new();
+            for (id, field, _) in &raw {
+                if !antigravity
+                    || question_number(id).is_none()
+                    || field.kind != "string"
+                    || field.choices.is_empty()
+                {
                     continue;
                 }
-                let required = array(&schema["required"]).any(|field| field.as_str() == Some(id));
-                let (mut field, mut question) = parse_field(id, property, required)?;
-                if let Some(other) = paired.get(id.as_str()) {
-                    field.other = Some(other.clone());
+                let companion = [format!("{id}__other"), format!("{id}_other")]
+                    .into_iter()
+                    .find(|candidate| {
+                        !folded.contains(candidate) && plain_optional_text(candidate)
+                    });
+                if let Some(companion) = companion {
+                    folded.insert(companion.clone());
+                    companions.insert(id.clone(), companion);
+                }
+            }
+            let mut fields = BTreeMap::new();
+            let mut questions = Vec::new();
+            for (id, mut field, mut question) in raw {
+                if folded.contains(&id) {
+                    continue;
+                }
+                if let Some(companion) = companions.remove(&id) {
+                    field.companion = Some(companion);
                     question.allow_free_text = true;
                 }
-                fields.insert(id.clone(), field);
+                fields.insert(id, field);
                 questions.push(question);
             }
-            if antigravity
-                && questions.iter().all(|question| {
-                    question
-                        .id
-                        .strip_prefix('q')
-                        .is_some_and(|index| index.parse::<u32>().is_ok())
-                })
-            {
-                questions
-                    .sort_by_key(|question| question.id[1..].parse::<u32>().unwrap_or_default());
+            if antigravity && questions.iter().all(|q| question_number(&q.id).is_some()) {
+                questions.sort_by_key(|q| question_number(&q.id).unwrap_or(usize::MAX));
             }
             let message = string(params, "message");
             (
@@ -245,23 +246,39 @@ impl Interaction {
                     }
                 }
                 for (id, field) in fields {
-                    if let Some(values) = answers.get(id).filter(|values| !values.is_empty()) {
-                        if let Some(other) = &field.other {
-                            let (selected, typed): (Vec<_>, Vec<_>) = values
-                                .iter()
-                                .cloned()
-                                .partition(|value| field.choices.contains_key(value));
-                            if !selected.is_empty() {
-                                content.insert(id.clone(), field.answer(&selected)?);
-                            }
-                            if !typed.is_empty() {
-                                content.insert(other.clone(), Value::String(typed.join("\n")));
-                            }
-                        } else {
-                            content.insert(id.clone(), field.answer(values)?);
+                    let Some(values) = answers.get(id).filter(|values| !values.is_empty()) else {
+                        if field.required {
+                            return Err(bad_answer());
                         }
-                    } else if field.required {
-                        return Err(bad_answer());
+                        continue;
+                    };
+                    if let Some(companion_id) = &field.companion {
+                        let mut selected = Vec::new();
+                        let mut extra = Vec::new();
+                        for value in values {
+                            if field.choices.contains_key(value) {
+                                if !selected.contains(value) {
+                                    selected.push(value.clone());
+                                }
+                            } else if !value.trim().is_empty() {
+                                extra.push(value.as_str());
+                            }
+                        }
+                        if !selected.is_empty() {
+                            if field.multiple {
+                                content.insert(id.clone(), field.answer(&selected)?);
+                            } else if let [one] = selected.as_slice() {
+                                content
+                                    .insert(id.clone(), field.answer(std::slice::from_ref(one))?);
+                            } else {
+                                return Err(bad_answer());
+                            }
+                        }
+                        if !extra.is_empty() {
+                            content.insert(companion_id.clone(), json!(extra.join("\n")));
+                        }
+                    } else {
+                        content.insert(id.clone(), field.answer(values)?);
                     }
                 }
                 Ok(json!({ "action": "accept", "content": content }))
@@ -345,21 +362,26 @@ fn parse_field(
     };
     let mut choices = Vec::new();
     let mut values = BTreeMap::new();
-    let mut add = |label: &str, value: &str| {
+    let mut add = |label: &str, value: &str, description: Option<String>| {
         let mut display = label.to_owned();
         if values.contains_key(&display) {
             display = format!("{label} ({value})");
         }
+        let description = description.filter(|desc| desc != &display);
         values.insert(display.clone(), value.to_owned());
         choices.push(QuestionChoice {
             label: display,
-            description: None,
+            description,
             preview: None,
         });
     };
     for choice in array(&variants["oneOf"]).chain(array(&variants["anyOf"])) {
         if let Some(value) = choice["const"].as_str() {
-            add(choice["title"].as_str().unwrap_or(value), value);
+            add(
+                choice["title"].as_str().unwrap_or(value),
+                value,
+                string(choice, "description"),
+            );
         }
     }
     for (index, value) in array(&variants["enum"])
@@ -369,18 +391,19 @@ fn parse_field(
         add(
             variants["enumNames"][index].as_str().unwrap_or(value),
             value,
+            None,
         );
     }
     if kind == "boolean" {
-        add("true", "true");
-        add("false", "false");
+        add("true", "true", None);
+        add("false", "false", None);
     }
     let title = string(property, "title");
     let description = string(property, "description");
     let (header, text) = match (title, description) {
-        (Some(title), Some(description)) if title != description => (Some(title), description),
+        (Some(title), Some(desc)) if desc != title => (Some(title), desc),
         (Some(title), _) => (None, title),
-        (None, Some(description)) => (None, description),
+        (None, Some(desc)) => (None, desc),
         (None, None) => (None, id.to_owned()),
     };
     Ok((
@@ -389,7 +412,7 @@ fn parse_field(
             kind,
             multiple,
             required,
-            other: None,
+            companion: None,
         },
         Question {
             id: id.to_owned(),
@@ -401,6 +424,13 @@ fn parse_field(
             required,
         },
     ))
+}
+
+fn question_number(id: &str) -> Option<usize> {
+    let digits = id.strip_prefix('q')?;
+    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| digits.parse().ok())
+        .flatten()
 }
 
 impl Field {
@@ -555,6 +585,199 @@ mod tests {
             .is_err());
     }
 
+    #[test]
+    fn folds_companion_other_fields_and_orders_numbered_questions() {
+        let params = json!({
+            "sessionId": "session-1",
+            "toolCallId": "ask-1",
+            "mode": "form",
+            "message": "The agent has 3 questions.",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "q1": {
+                        "type": "string",
+                        "title": "Which deploy target should we use?",
+                        "oneOf": [
+                            {"const": "1", "title": "staging", "description": "Pre-production cluster"},
+                            {"const": "2", "title": "production"}
+                        ]
+                    },
+                    "q1_other": {
+                        "type": "string",
+                        "title": "Other",
+                        "description": "Optional free-form answer"
+                    },
+                    "q10": {
+                        "type": "string",
+                        "title": "Ship it?",
+                        "oneOf": [{"const": "1", "title": "Yes"}]
+                    },
+                    "q10_other": {
+                        "type": "string",
+                        "title": "Other",
+                        "description": "Optional free-form answer"
+                    },
+                    "q2": {
+                        "type": "array",
+                        "title": "Which verification stages should run?",
+                        "items": {
+                            "anyOf": [
+                                {"const": "1", "title": "Type checking"},
+                                {"const": "2", "title": "Unit tests"},
+                                {"const": "3", "title": "Fuzzing"}
+                            ]
+                        }
+                    },
+                    "q2_other": {
+                        "type": "string",
+                        "title": "Other",
+                        "description": "Optional free-form answer"
+                    }
+                }
+            }
+        });
+
+        let (protocol, request) =
+            Interaction::parse("elicitation/create", &params, "e-1".into(), "antigravity").unwrap();
+        let RequestBody::Questions { ref questions } = request.body else {
+            panic!("expected questions");
+        };
+        let ids: Vec<_> = questions.iter().map(|q| q.id.as_str()).collect();
+        assert_eq!(ids, vec!["q1", "q2", "q10"]);
+        assert_eq!(questions[0].header, None);
+        assert_eq!(questions[0].text, "Which deploy target should we use?");
+        assert_eq!(
+            questions[0].choices[0].description.as_deref(),
+            Some("Pre-production cluster")
+        );
+        assert!(questions.iter().all(|q| q.allow_free_text && !q.required));
+        assert!(!questions[0].multi_select);
+        assert!(questions[1].multi_select);
+
+        let choice_reply = protocol
+            .reply(
+                &request.body,
+                &RequestResolution::Answered {
+                    answers: BTreeMap::from([
+                        ("q1".into(), vec!["production".into()]),
+                        ("q2".into(), vec!["Type checking".into(), "Fuzzing".into()]),
+                        ("q10".into(), vec!["Yes".into()]),
+                    ]),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            choice_reply,
+            json!({"action": "accept", "content": {"q1": "2", "q2": ["1", "3"], "q10": "1"}})
+        );
+
+        let custom_reply = protocol
+            .reply(
+                &request.body,
+                &RequestResolution::Answered {
+                    answers: BTreeMap::from([
+                        ("q1".into(), vec!["Use canary".into()]),
+                        ("q2".into(), vec!["Only integration checks".into()]),
+                    ]),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            custom_reply,
+            json!({"action": "accept", "content": {"q1_other": "Use canary", "q2_other": "Only integration checks"}})
+        );
+
+        let combined_reply = protocol
+            .reply(
+                &request.body,
+                &RequestResolution::Answered {
+                    answers: BTreeMap::from([(
+                        "q2".into(),
+                        vec![
+                            "Type checking".into(),
+                            "Fuzzing".into(),
+                            "Run smoke tests too".into(),
+                        ],
+                    )]),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            combined_reply,
+            json!({"action": "accept", "content": {"q2": ["1", "3"], "q2_other": "Run smoke tests too"}})
+        );
+
+        let deduped_reply = protocol
+            .reply(
+                &request.body,
+                &RequestResolution::Answered {
+                    answers: BTreeMap::from([(
+                        "q2".into(),
+                        vec!["Type checking".into(), "Type checking".into()],
+                    )]),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            deduped_reply,
+            json!({"action": "accept", "content": {"q2": ["1"]}})
+        );
+    }
+
+    #[test]
+    fn preserves_required_and_optional_fields_in_standard_forms() {
+        let params = json!({
+            "sessionId": "session-1",
+            "mode": "form",
+            "message": "Confirm release",
+            "requestedSchema": {
+                "type": "object",
+                "required": ["confirm"],
+                "properties": {
+                    "confirm": {"type": "boolean", "title": "Confirm", "description": "Proceed with release?"},
+                    "notes": {"type": "string", "title": "Release notes"}
+                }
+            }
+        });
+        let (protocol, request) =
+            Interaction::parse("elicitation/create", &params, "e-2".into(), "generic").unwrap();
+        assert_eq!(request.title, "Confirm release");
+        assert_eq!(request.detail.as_deref(), Some("Confirm release"));
+        let RequestBody::Questions { ref questions } = request.body else {
+            panic!("expected questions");
+        };
+        let confirm = questions.iter().find(|q| q.id == "confirm").unwrap();
+        assert!(confirm.required);
+        assert_eq!(confirm.header.as_deref(), Some("Confirm"));
+        assert_eq!(confirm.text, "Proceed with release?");
+        let notes = questions.iter().find(|q| q.id == "notes").unwrap();
+        assert!(!notes.required);
+        assert_eq!(notes.header, None);
+        assert_eq!(notes.text, "Release notes");
+
+        let ok = protocol
+            .reply(
+                &request.body,
+                &RequestResolution::Answered {
+                    answers: BTreeMap::from([("confirm".into(), vec!["true".into()])]),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            ok,
+            json!({"action": "accept", "content": {"confirm": true}})
+        );
+
+        assert!(protocol
+            .reply(
+                &request.body,
+                &RequestResolution::Answered {
+                    answers: BTreeMap::from([("notes".into(), vec!["no confirm".into()])]),
+                },
+            )
+            .is_err());
+    }
     #[test]
     fn form_elicitation_preserves_required_and_deduplicates_title() {
         let params = json!({

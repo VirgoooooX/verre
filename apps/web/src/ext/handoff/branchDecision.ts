@@ -36,6 +36,7 @@ export function planForkFromItem(opts: {
   capabilities: ForkCapabilities;
   item: Item;
   isLastTurn: boolean;
+  agentKind?: AgentInfo["kind"];
   normalizeItem?: (item: Item) => Item;
 }): BranchPlan {
   const { thread, nativeItems, capabilities, item, isLastTurn, normalizeItem } = opts;
@@ -43,10 +44,13 @@ export function planForkFromItem(opts: {
   const canWhole = !!thread.resumable && !!capabilities?.whole;
 
   if (canAtTurn) {
-    const boundary = item.type === "agent_message" && !item.turnId
+    const acpReply = item.type === "agent_message" && opts.agentKind === "acp";
+    const boundary = item.type === "agent_message" && (acpReply || !item.turnId)
       ? nativeItems.find((entry) => entry.ordinal > item.ordinal && (entry.type === "turn_end" || entry.type === "user_message"))
       : undefined;
-    const turnId = item.turnId ?? (boundary?.type === "turn_end" ? boundary.turnId : null);
+    // ACP may assign a local grouping ID to messages but a different native fork point to the completed turn.
+    const checkpoint = boundary?.type === "turn_end" ? boundary.turnId : null;
+    const turnId = acpReply ? checkpoint : item.turnId ?? checkpoint;
     if (turnId) {
       return { kind: "native_fork", threadId: thread.id, turnId };
     }

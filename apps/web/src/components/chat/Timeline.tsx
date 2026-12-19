@@ -598,8 +598,9 @@ function TimelineRows({ rows, model, items, threadId, source }: {
   const forkCaps = useStore((s) => {
     const current = s.threads[threadId] ?? s.open[threadId]?.summary;
     if (!current?.resumable || current.status === "running" || current.status === "awaiting_input" || s.open[threadId]?.compacting) return 0;
-    const fork = s.agents.find((agent) => agent.id === current.agentId)?.capabilities.fork;
-    return (fork?.atTurn ? 1 : 0) | (fork?.whole ? 2 : 0);
+    const agent = s.agents.find((agent) => agent.id === current.agentId);
+    const fork = agent?.capabilities.fork;
+    return (fork?.atTurn ? 1 : 0) | (fork?.whole ? 2 : 0) | (agent?.kind === "acp" ? 4 : 0);
   });
   const canForkAtTurn = (forkCaps & 1) !== 0;
   const canForkWhole = (forkCaps & 2) !== 0;
@@ -627,6 +628,7 @@ function TimelineRows({ rows, model, items, threadId, source }: {
     if (item.type !== "turn_end" && !(item.type === "agent_message" && !item.streaming)) return {};
     const plan = planForkFromItem({
       thread: summary,
+      agentKind: forkCaps & 4 ? "acp" : undefined,
       nativeItems: loaded,
       capabilities: { atTurn: canForkAtTurn, whole: canForkWhole },
       item,

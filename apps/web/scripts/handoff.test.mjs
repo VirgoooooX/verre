@@ -315,3 +315,15 @@ test("agent without native fork (DSH ACP) requires confirmation and scopes slice
   assert.equal(editSecond.kind, "confirm_handoff");
   assert.deepEqual(editSecond.slice.map((i) => i.id), ["d1", "d2"]);
 });
+
+
+test("ACP reply forks use the native end checkpoint, never a display grouping ID", () => {
+  const item = { ...assistant("local:message", 2, "reply"), turnId: "local:group" };
+  const input = { agentKind: "acp", thread: { ...source, agentId: "antigravity", resumable: true }, capabilities: { atTurn: true }, item, isLastTurn: false };
+  const end = { id: "checkpoint:end", ordinal: 3, type: "turn_end", turnId: "native-checkpoint" };
+  assert.equal(planForkFromItem({ ...input, nativeItems: [item, end] }).turnId, end.turnId);
+  assert.equal(planForkFromItem({ ...input, nativeItems: [item, { ...end, turnId: null }] }).kind, "confirm_handoff");
+  assert.equal(planForkFromItem({ ...input, nativeItems: [item] }).kind, "confirm_handoff");
+  // Native non-ACP message IDs remain valid without a following checkpoint.
+  assert.equal(planForkFromItem({ ...input, agentKind: "codex", nativeItems: [item, { ...end, turnId: null }] }).turnId, item.turnId);
+});
