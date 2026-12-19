@@ -779,9 +779,7 @@ export function Composer(props: ComposerProps) {
                       onClick={() => accept(index)}
                       className={cn("flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm", index === highlight && "bg-accent")}
                     >
-                      {suggestion.kind === "command" ? (
-                        <SlashIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                      ) : suggestion.kind === "skill" ? (
+                      {suggestion.kind === "command" ? null : suggestion.kind === "skill" ? (
                         <SparklesIcon className="size-3.5 shrink-0 text-muted-foreground" />
                       ) : suggestion.kind === "plugin" ? (
                         <PuzzleIcon className="size-3.5 shrink-0 text-muted-foreground" />
