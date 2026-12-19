@@ -307,7 +307,7 @@ export function Shell() {
         {route.view === "thread" ? (
           <ThreadView key={route.threadId} threadId={route.threadId} />
         ) : route.view === "new" ? (
-          <NewThread projectPath={route.projectPath} agentId={route.agentId} />
+          <NewThread projectPath={route.projectPath} agentId={route.agentId} draftId={route.draftId} />
         ) : route.view === "settings" ? (
           <SettingsView section={route.section} />
         ) : (

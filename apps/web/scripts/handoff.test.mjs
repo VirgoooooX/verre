@@ -188,7 +188,7 @@ test("buildBranchContext builds sliced handoff context and returns empty for emp
   assert.equal(imageOnly[0].type, "text");
 });
 
-import { planEditFromMessage, planForkFromItem } from "../src/ext/handoff/branchDecision.ts";
+import { historyActionsBusy, historyAgentAvailable, planEditFromMessage, planForkFromItem } from "../src/ext/handoff/branchDecision.ts";
 
 test("branch decision uses native fork for Codex even when session was handed off from another agent", () => {
   const codexThread = { ...source, resumable: true };
@@ -326,4 +326,50 @@ test("ACP reply forks use the native end checkpoint, never a display grouping ID
   assert.equal(planForkFromItem({ ...input, nativeItems: [item] }).kind, "confirm_handoff");
   // Native non-ACP message IDs remain valid without a following checkpoint.
   assert.equal(planForkFromItem({ ...input, agentKind: "codex", nativeItems: [item, { ...end, turnId: null }] }).turnId, item.turnId);
+});
+
+test("only the immediately preceding successful native checkpoint can be used to edit", () => {
+  const thread = { ...source, agentId: "antigravity", resumable: true };
+  const first = { ...user("u1", 1, "Original"), turnId: "acp:display-1" };
+  const reply = { ...assistant("r1", 2, "Before the edit"), turnId: first.turnId };
+  const end = { id: "e1", ordinal: 3, type: "turn_end", turnId: "checkpoint-1", stopReason: "end_turn" };
+  const last = { ...user("u2", 6, "Edit this"), turnId: "acp:display-2" };
+  const opts = { thread, nativeItems: [first, reply, end, last], hasMore: false, capabilities: { atTurn: true }, item: last };
+  assert.deepEqual(planEditFromMessage(opts), {
+    kind: "native_fork_edit", threadId: thread.id, beforeTurnId: end.turnId, draftContent: last.content,
+  });
+  for (const invalid of [
+    { ...end, turnId: "acp:placeholder" },
+    { ...end, turnId: "replay:placeholder" },
+    { ...end, turnId: " " },
+    { ...end, turnId: null },
+    { ...end, stopReason: "cancelled" },
+    { ...end, stopReason: "error" },
+  ]) {
+    assert.equal(planEditFromMessage({ ...opts, nativeItems: [first, reply, invalid, last] }).kind, "confirm_handoff");
+    assert.equal(planForkFromItem({
+      ...opts, nativeItems: [first, reply, invalid, last], item: reply, isLastTurn: false, agentKind: "acp",
+    }).kind, "confirm_handoff");
+  }
+  const resumedWork = assistant("resumed", 4, "Not done");
+  assert.equal(planEditFromMessage({ ...opts, nativeItems: [first, reply, end, resumedWork, last] }).kind, "confirm_handoff");
+  const missing = { ...end, ordinal: 5, id: "e2", turnId: null };
+  assert.equal(planEditFromMessage({ ...opts, nativeItems: [first, reply, end, missing, last] }).kind, "confirm_handoff");
+  assert.equal(planEditFromMessage({ ...opts, hasMore: true, nativeItems: [last] }).kind, "confirm_handoff");
+  const midTurn = { ...user("steer", 7, "Follow-up"), turnId: last.turnId };
+  assert.equal(planEditFromMessage({ ...opts, nativeItems: [...opts.nativeItems, midTurn], item: midTurn }).kind, "confirm_handoff");
+});
+
+test("native history actions respect agent availability and queued or compacting work", () => {
+  const ready = { status: "idle" };
+  assert.equal(historyActionsBusy(ready, { queue: [], compacting: false }), false);
+  assert.equal(historyActionsBusy({ status: "running" }), true);
+  assert.equal(historyActionsBusy({ status: "awaiting_input" }), true);
+  assert.equal(historyActionsBusy(ready, { queue: ["pending"], compacting: false }), true);
+  assert.equal(historyActionsBusy(ready, { queue: [], compacting: true }), true);
+  assert.equal(historyAgentAvailable({ installed: true, error: null }), true);
+  assert.equal(historyAgentAvailable({ installed: true, error: null }, false), false);
+  assert.equal(historyAgentAvailable({ installed: true, error: "probe failed" }), false);
+  assert.equal(historyAgentAvailable({ installed: false, error: null }), false);
+  assert.equal(historyAgentAvailable(undefined), false);
 });

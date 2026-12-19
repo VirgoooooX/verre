@@ -902,7 +902,32 @@ export class MockTransport implements Transport {
     "threads.cancelQueued": () => ({ cancelled: null }),
     "threads.fork": (params) => {
       const source = this.thread(params.threadId);
-      return { thread: source.summary };
+      if (!source.summary.resumable) throw new RpcFailure("not_resumable", "This session is read-only history");
+      if (this.runs.has(params.threadId) || this.compacting.has(params.threadId))
+        throw new RpcFailure("busy", "A turn is already running");
+      const cut = params.turnId
+        ? source.items.findLastIndex((item) => item.turnId === params.turnId)
+        : source.items.length - 1;
+      if (params.turnId && cut < 0) throw new RpcFailure("bad_request", "No such checkpoint");
+      const nativeId = `fork-${++this.counter}`;
+      const summary: ThreadSummary = {
+        ...source.summary,
+        id: `${source.summary.agentId}:${nativeId}`,
+        nativeId,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        status: "idle",
+        live: true,
+        parent: null,
+        childCount: 0,
+        internal: false,
+        pinned: false,
+        archived: false,
+        unseenFailureId: null,
+      };
+      this.threads.set(summary.id, { ...structuredClone(source), summary, items: structuredClone(source.items.slice(0, cut + 1)) });
+      this.emit({ event: "threads.upserted", data: { threads: [summary] } });
+      return { thread: summary };
     },
     "threads.interrupt": (params) => {
       const run = this.runs.get(params.threadId);

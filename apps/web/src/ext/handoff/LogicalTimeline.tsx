@@ -8,8 +8,8 @@ import { RewindFilesDialog, Timeline, type TimelineSource } from "~/components/c
 import { useT } from "~/i18n";
 import { actions, useStore, type OpenThread } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
-import { BranchHandoffDialog, executeImmediateBranchPlan, type ConfirmHandoffPlan, type NativeBranchPlan } from "./BranchHandoffDialog";
-import { planEditFromMessage, planForkFromItem, type BranchPlan } from "./branchDecision";
+import { BranchHandoffDialog, executeImmediateBranchPlan, type BranchDialogPlan, type NativeBranchPlan } from "./BranchHandoffDialog";
+import { historyActionsBusy, historyAgentAvailable, planEditFromMessage, planForkFromItem, type BranchPlan } from "./branchDecision";
 import { itemMarkers, projectHistory } from "./logicalRows";
 
 export function LogicalTimeline({ threadId, group, nativeView, isPrimary }: {
@@ -67,15 +67,13 @@ function historySource(group: HandoffGroup) {
 function HandoffHistory({ group, isPrimary }: { group: HandoffGroup; isPrimary?: boolean }) {
   const t = useT();
   const agents = useStore((s) => s.agents);
+  const settings = useStore((s) => s.settings);
   const open = useStore((s) => s.open);
   const history = useMemo(() => historySource(group), [group]);
   const { thread, origins } = history.project();
-  const [confirm, setConfirm] = useState<{ plan: ConfirmHandoffPlan; itemId: string; nativePlan?: NativeBranchPlan } | null>(null);
+  const [confirm, setConfirm] = useState<{ plan: BranchDialogPlan; sourceThreadId: string; itemId: string; nativePlan?: NativeBranchPlan } | null>(null);
   const [rewind, setRewind] = useState<{ threadId: string; itemId: string; preview: boolean; cwd: string | null } | null>(null);
-  const busy = group.members.some((id) => {
-    const session = open[id];
-    return session?.compacting || session?.summary.status === "running" || session?.summary.status === "awaiting_input";
-  });
+  const busy = useStore((s) => group.members.some((id) => historyActionsBusy(s.threads[id] ?? s.open[id]?.summary, s.open[id])));
   const name = (id: string) => agents.find((agent) => id.startsWith(agent.id + ":"))?.name ?? id.split(":")[0];
   const rowActions: TimelineSource["rowActions"] = (displayItem) => {
     const row = origins.get(displayItem.id);
@@ -83,11 +81,14 @@ function HandoffHistory({ group, isPrimary }: { group: HandoffGroup; isPrimary?:
     const { thread, item } = row;
     const native = open[thread.id];
     const agent = agents.find(({ id }) => id === thread.agentId);
+    const agentAvailable = historyAgentAvailable(agent, settings?.agents[thread.agentId]?.enabled);
+    const nativeCapabilities = thread.resumable && agentAvailable ? agent?.capabilities : undefined;
     const target = {
       thread, agentKind: agent?.kind,
       nativeItems: native?.items ?? [],
       hasMore: !!native?.hasMore,
-      capabilities: agent?.capabilities.fork,
+      capabilities: nativeCapabilities?.fork,
+      canStartFresh: agentAvailable,
     };
     const hasOtherHistory = () =>
       [...origins.values()].some((other) => other.thread.id !== thread.id
@@ -97,20 +98,23 @@ function HandoffHistory({ group, isPrimary }: { group: HandoffGroup; isPrimary?:
         && (open[id]?.summary.createdAt ?? -Infinity) <= row.orderTime);
     const apply = (plan: BranchPlan, draftContent?: ItemOf<"user_message">["content"]) => {
       if (plan.kind === "confirm_handoff") {
-        setConfirm({ plan, itemId: item.id });
+        setConfirm({ plan, sourceThreadId: thread.id, itemId: item.id });
       } else if ((plan.kind === "native_fork" || plan.kind === "native_fork_edit") && hasOtherHistory()) {
         setConfirm({
           plan: { kind: "confirm_handoff", mode: plan.kind === "native_fork_edit" ? "edit" : "fork",
             thread, slice: [], draftContent, canForkWhole: false },
+          sourceThreadId: thread.id,
           itemId: item.id,
           nativePlan: plan,
         });
+      } else if (plan.kind === "native_fork") {
+        void executeImmediateBranchPlan(plan, t("history.imagesNotRestored"));
       } else {
-        executeImmediateBranchPlan(plan, t("history.imagesNotRestored"));
+        setConfirm({ plan, sourceThreadId: thread.id, itemId: item.id });
       }
     };
     if (item.type === "user_message" && displayItem.type === "user_message") {
-      const caps = thread.resumable ? agent?.capabilities.historyEdit : undefined;
+      const caps = nativeCapabilities?.historyEdit;
       return {
         onEdit: () => apply(planEditFromMessage({
           ...target, item, draftContent: displayItem.content, combinedPrior: hasOtherHistory(),
@@ -185,12 +189,12 @@ function HandoffHistory({ group, isPrimary }: { group: HandoffGroup; isPrimary?:
         <BranchHandoffDialog
           plan={confirm.plan}
           nativePlan={confirm.nativePlan}
-          loadContext={() => client().request("handoff.branchContext", {
+          loadContext={confirm.plan.kind === "confirm_handoff" ? () => client().request("handoff.branchContext", {
             threadId: group.anchor,
-            sourceThreadId: confirm.plan.thread.id,
+            sourceThreadId: confirm.sourceThreadId,
             itemId: confirm.itemId,
-            includeItem: confirm.plan.mode === "fork",
-          })}
+            includeItem: confirm.plan.kind === "confirm_handoff" && confirm.plan.mode === "fork",
+          }) : undefined}
           onClose={() => setConfirm(null)}
         />
       ) : null}

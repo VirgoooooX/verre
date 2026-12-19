@@ -85,6 +85,7 @@ interface Draft {
   text: string;
   attachments: DraftAttachment[];
   mentioned: string[];
+  branch?: PendingBranch;
 }
 
 interface SendAttempt {
@@ -104,7 +105,8 @@ export type DraftNotice = "notKept" | "imagesLost";
 
 export const emptyDraft: Draft = { text: "", attachments: [], mentioned: [] };
 
-export function newDraftKey(cwd: string | null) {
+export function newDraftKey(cwd: string | null, draftId?: string) {
+  if (draftId) return `branch/${draftId}`;
   const path = normalizePathKey(cwd);
   return path ? `new/${path}` : "new";
 }
@@ -117,7 +119,7 @@ let sideQuestionSeq = 0;
 export type Route =
   | { view: "empty" }
   | { view: "thread"; threadId: string }
-  | { view: "new"; projectPath: string | null; agentId: string | null }
+  | { view: "new"; projectPath: string | null; agentId: string | null; draftId?: string }
   | { view: "settings"; section: SettingsSection };
 
 export type SettingsSection = "general" | "threads" | "appearance" | "notifications" | "keyboard" | "agents" | "remote" | "storage" | "about";
@@ -197,7 +199,6 @@ interface State {
   mobileSidebarOpen: boolean;
   drafts: Record<string, Draft>;
   unconfirmedDrafts: Record<string, boolean>;
-  pendingBranch: PendingBranch | null;
   draftNotices: Record<string, DraftNotice>;
   sideQuestions: Record<string, SideQuestion[]>;
   /** Unsent text in each thread's side question box. */
@@ -226,7 +227,13 @@ export function routeFromLocation(): Route {
   const query = new URLSearchParams(location.search);
   const thread = /^\/t\/(.+)$/.exec(path);
   if (thread) return { view: "thread", threadId: decodeURIComponent(thread[1]!) };
-  if (path === "/new") return { view: "new", projectPath: query.get("project"), agentId: query.get("agent") };
+  if (path === "/new") {
+    const draftId = query.get("branch");
+    return {
+      view: "new", projectPath: query.get("project"), agentId: query.get("agent"),
+      ...(draftId && /^[a-f0-9]{32}$/.test(draftId) ? { draftId } : {}),
+    };
+  }
   const settings = /^\/settings(?:\/(\w+))?$/.exec(path);
   if (settings) {
     const section = (settings[1] ?? "general") as SettingsSection;
@@ -237,7 +244,7 @@ export function routeFromLocation(): Route {
 
 function routeToUrl(route: Route) {
   const keep = new URLSearchParams(location.search);
-  for (const key of ["project", "agent"]) keep.delete(key);
+  for (const key of ["project", "agent", "branch"]) keep.delete(key);
   let path = "/";
   if (route.view === "thread") path = `/t/${encodeURIComponent(route.threadId)}`;
   if (route.view === "settings") path = `/settings/${route.section}`;
@@ -245,6 +252,7 @@ function routeToUrl(route: Route) {
     path = "/new";
     if (route.projectPath) keep.set("project", route.projectPath);
     if (route.agentId) keep.set("agent", route.agentId);
+    if (route.draftId) keep.set("branch", route.draftId);
   }
   const search = keep.toString();
   return `${path}${search ? `?${search}` : ""}`;
@@ -419,7 +427,6 @@ export const useStore = create<State>(() => ({
   mobileSidebarOpen: new URLSearchParams(location.search).get("sidebar") === "1",
   drafts: {},
   unconfirmedDrafts: {},
-  pendingBranch: null,
   draftNotices: {},
   sideQuestions: {},
   sideDrafts: {},
@@ -1937,28 +1944,20 @@ export const actions = {
     }
   },
 
-  async forkThread(threadId: string, turnId?: string) {
+  async forkThread(
+    threadId: string,
+    turnId?: string,
+    draft?: ContentBlock[],
+  ): Promise<{ thread: ThreadSummary; restoredImages: boolean } | null> {
     try {
       const result = await client().request("threads.fork", { threadId, ...(turnId ? { turnId } : {}) });
       set({ threads: { ...get().threads, [result.thread.id]: result.thread } });
+      const restoredImages = draft ? actions.restoreDraft(result.thread.id, draft) : true;
       actions.navigate({ view: "thread", threadId: result.thread.id });
-      return true;
+      return { thread: result.thread, restoredImages };
     } catch (error) {
       toast.error(errorMessage(error));
-      return false;
-    }
-  },
-
-  async forkAndEdit(threadId: string, beforeTurnId: string, content: ContentBlock[]) {
-    try {
-      const result = await client().request("threads.fork", { threadId, turnId: beforeTurnId });
-      set({ threads: { ...get().threads, [result.thread.id]: result.thread } });
-      const restoredImages = actions.restoreDraft(result.thread.id, content);
-      actions.navigate({ view: "thread", threadId: result.thread.id });
-      return { ok: true as const, threadId: result.thread.id, restoredImages };
-    } catch (error) {
-      toast.error(errorMessage(error));
-      return { ok: false as const, threadId: null, restoredImages: true };
+      return null;
     }
   },
 
@@ -1968,16 +1967,17 @@ export const actions = {
     branch: PendingBranch | null;
     draftContent?: ContentBlock[];
   }) {
-    const draftKey = newDraftKey(opts.projectPath);
-    actions.updateDraft(draftKey, () => emptyDraft);
+    const draftId = randomId();
+    const draftKey = newDraftKey(opts.projectPath, draftId);
     const restoredImages = opts.draftContent ? actions.restoreDraft(draftKey, opts.draftContent) : true;
-    set({ pendingBranch: opts.branch && opts.branch.context ? opts.branch : null });
-    actions.navigate({ view: "new", projectPath: opts.projectPath, agentId: opts.agentId });
-    return { restoredImages };
+    const branch = opts.branch;
+    if (branch?.context) actions.updateDraft(draftKey, (draft) => ({ ...draft, branch }));
+    actions.navigate({ view: "new", projectPath: opts.projectPath, agentId: opts.agentId, draftId });
+    return { restoredImages, draftKey };
   },
 
-  clearPendingBranch() {
-    if (get().pendingBranch) set({ pendingBranch: null });
+  clearPendingBranch(draftKey: string) {
+    if (get().drafts[draftKey]?.branch) actions.updateDraft(draftKey, (draft) => ({ ...draft, branch: undefined }));
   },
 
   async cancelQueued(threadId: string, queueId: string) {
@@ -2003,16 +2003,15 @@ export const actions = {
     }
   },
 
-  async start(agentId: string, cwd: string, content: ContentBlock[], options: Record<string, string>) {
+  async start(agentId: string, cwd: string, content: ContentBlock[], options: Record<string, string>, key: string) {
     const target = JSON.stringify([agentId, cwd, Object.entries(options).sort()]);
-    const key = newDraftKey(cwd);
     const { thread } = await submitDraft(key, target, (receipt) =>
       client().request("threads.start", { agentId, cwd, content, options, ...receipt }),
     );
-    if (get().pendingBranch) set({ pendingBranch: null });
+    actions.clearPendingBranch(key);
     mergeSummaries([thread]);
     const route = get().route;
-    if (route.view === "new" && newDraftKey(route.projectPath) === key) {
+    if (route.view === "new" && newDraftKey(route.projectPath, route.draftId) === key) {
       actions.navigate({ view: "thread", threadId: thread.id });
     } else if (!refs.has(thread.id) && !opening.has(thread.id) && !get().open[thread.id]) {
       void client().request("threads.close", { threadId: thread.id }).catch(() => undefined);
@@ -2421,7 +2420,7 @@ export const actions = {
     if (changed) {
       sendAttempts.delete(key);
     }
-    if (draft.text || draft.attachments.length || draft.mentioned.length) drafts[key] = draft;
+    if (draft.text || draft.attachments.length || draft.mentioned.length || draft.branch) drafts[key] = draft;
     else delete drafts[key];
     if (draft.attachments.length && get().draftNotices[key] === "imagesLost") setDraftNotice(key, null);
     if (changed && get().unconfirmedDrafts[key]) {
@@ -2444,6 +2443,7 @@ export const actions = {
       data ? [{ id: nextAttachmentId(), mimeType, data, url: `data:${mimeType};base64,${data}` }] : [],
     );
     actions.updateDraft(key, (current) => ({
+      ...current,
       text: [text, current.text].filter((part) => part.trim()).join("\n\n"),
       attachments: [...attachments, ...current.attachments],
       mentioned: [...new Set([...mentioned, ...current.mentioned])],

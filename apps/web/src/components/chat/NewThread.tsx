@@ -26,7 +26,11 @@ function usable(agent: AgentInfo) {
   return agent.installed && !agent.error;
 }
 
-export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: string | null; agentId: string | null }) {
+export function NewThread({ projectPath, agentId: routeAgent, draftId }: {
+  projectPath: string | null;
+  agentId: string | null;
+  draftId?: string;
+}) {
   const t = useT();
   const agents = useStore((s) => s.agents);
   const agentsLoading = useStore((s) => s.agentsLoading);
@@ -34,7 +38,6 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
   const projects = useStore((s) => s.projects);
   const home = useStore((s) => s.app?.homeDir);
   const app = useStore((s) => s.app);
-  const pendingBranch = useStore((s) => s.pendingBranch);
   const [agentId, setAgentId] = useState<string | null>(routeAgent ?? getPrefs().lastAgent ?? null);
   const isEnabled = (id: string) => settings?.agents[id]?.enabled !== false;
   const enabledInstalled = agents.filter((a) => isEnabled(a.id) && a.installed);
@@ -55,8 +58,8 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
   const reqSeqRef = useRef(0);
 
   const selectCwd = (next: string | null) => {
-    actions.retargetNewDraft(projectPath, next);
-    actions.navigate({ view: "new", projectPath: next, agentId: routeAgent }, true);
+    if (!draftId) actions.retargetNewDraft(projectPath, next);
+    actions.navigate({ view: "new", projectPath: next, agentId: routeAgent, draftId }, true);
   };
   useEffect(() => {
     if (routeAgent) setAgentId(routeAgent);
@@ -87,7 +90,8 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
     [projectPath, projects],
   );
   const effectiveCwd = selectedProject?.path ?? projectPath;
-  const draftKey = newDraftKey(effectiveCwd);
+  const draftKey = newDraftKey(effectiveCwd, draftId);
+  const pendingBranch = useStore((s) => s.drafts[draftKey]?.branch);
   const missingFolder = !!selectedProject && !selectedProject.exists;
   const selectedName = effectiveCwd ? (selectedProject?.name ?? (basename(effectiveCwd) || tildePath(effectiveCwd, home))) : null;
   const duplicateProjectName = useMemo(
@@ -269,7 +273,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
             </span>
             <button
               type="button"
-              onClick={() => actions.clearPendingBranch()}
+              onClick={() => actions.clearPendingBranch(draftKey)}
               aria-label={t("branch.clear")}
               className="rounded p-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             >
@@ -301,7 +305,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
             }
             savePrefs({ lastAgent: agent.id, ...(realProjectCwd ? { lastProject: realProjectCwd } : {}) });
             const payload = pendingBranch ? prependBranchContext(pendingBranch.context, content) : content;
-            await actions.start(agent.id, effectiveCwd ?? "", payload, changed);
+            await actions.start(agent.id, effectiveCwd ?? "", payload, changed, draftKey);
           }}
           imageInput={agent?.capabilities.imageInput ?? false}
           agent={agent}

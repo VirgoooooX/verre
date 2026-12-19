@@ -159,9 +159,70 @@ const shots = [
     { type: "assert", expression: 'document.querySelector("[role=dialog] img")?.naturalWidth === 300' },
     { type: "clickSelector", selector: '[role=dialog] button[aria-label="Close"]' },
   ]],
+  ["handoff-v3-history-edit", `/t/${MAIN}?theme=light`, desktop, [
+    { type: "assert", expression: `(() => {
+      localStorage.setItem("verre:drafts", JSON.stringify({
+        "new/d:/dev/projects/verre": { text: "Keep this project draft", mentioned: [] },
+      }));
+      return true;
+    })()` },
+    { type: "reload" },
+    { type: "wait", ms: 600 },
+    { type: "focus", selector: "textarea[data-composer]" },
+    { type: "text", text: "Keep the source thread draft" },
+    { type: "assert", expression: `(() => {
+      const edits = [...document.querySelectorAll('button[aria-label="Edit from here"]')];
+      if (edits.length !== 2) return false;
+      edits[1].click();
+      return true;
+    })()` },
+    { type: "wait", ms: 200 },
+    { type: "assert", expression: `(() => {
+      const dialog = document.querySelector('[role="dialog"]');
+      if (!dialog?.textContent.includes("Original chat and files stay as is.")) return false;
+      const confirm = [...dialog.querySelectorAll("button")].find(b => b.textContent === "Branch & edit");
+      if (!confirm) return false;
+      confirm.click();
+      confirm.click();
+      return true;
+    })()` },
+    { type: "wait", ms: 700 },
+    { type: "assert", expression: `(() => {
+      const area = document.querySelector("textarea[data-composer]");
+      return location.pathname === "/t/codex%3Afork-1" && document.activeElement === area &&
+        area.value === "Also run the core tests so we know the wire log tests still pass." &&
+        !document.querySelector("[data-chat-timeline]").textContent.includes(area.value);
+    })()` },
+    { type: "assert", expression: "(history.back(), true)" },
+    { type: "wait", ms: 600 },
+    { type: "assert", expression: `(() => {
+      const area = document.querySelector("textarea[data-composer]");
+      const edits = [...document.querySelectorAll('button[aria-label="Edit from here"]')];
+      if (edits.length !== 2 || area.value !== "Keep the source thread draft") return false;
+      edits[0].click();
+      return true;
+    })()` },
+    { type: "wait", ms: 200 },
+    { type: "assert", expression: `(() => {
+      const dialog = document.querySelector('[role="dialog"]');
+      const confirm = dialog && [...dialog.querySelectorAll("button")].find(b => b.textContent === "New chat");
+      if (!confirm) return false;
+      confirm.click();
+      return true;
+    })()` },
+    { type: "wait", ms: 600 },
+    { type: "assert", expression: `(() => {
+      const area = document.querySelector("textarea[data-composer]");
+      const drafts = JSON.parse(localStorage.getItem("verre:drafts"));
+      return location.pathname === "/new" && new URLSearchParams(location.search).has("branch") &&
+        document.activeElement === area && area.value.startsWith("Add a raw log panel") &&
+        !area.value.includes("Keep this project draft") &&
+        drafts["new/d:/dev/projects/verre"].text === "Keep this project draft";
+    })()` },
+  ]],
   ["handoff-v3-slash", `/t/${MAIN}?theme=light`, desktop, [
     {type:"focus",selector:"textarea"},{type:"text",text:"/"},{type:"wait",ms:300},
-    {type:"assert",expression:'[...document.querySelectorAll("[role=option]")].some(e=>e.textContent.includes("/review"))'},
+    {type:"assert",expression:'[...document.querySelectorAll("[role=option]")].some(e=>e.textContent.includes("/review") && !e.querySelector(".lucide-slash"))'},
     {type:"key",key:"Escape"},
     {type:"clickSelector",selector:"[data-harness-model-picker]"},
     {type:"wait",ms:150},{type:"clickSelector",selector:'button[aria-label="Claude Code"]'},

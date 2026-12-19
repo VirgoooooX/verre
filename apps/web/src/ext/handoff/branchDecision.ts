@@ -1,7 +1,18 @@
 import type { AgentInfo, Item, ItemOf, ThreadSummary } from "../../api/types";
+import { isNativeForkTurnId, nativeTurnEndForkId, resolveMessageEditActions } from "../../components/chat/historyEdit.ts";
+import { isBusy } from "../../state/threadState.ts";
+import type { OpenThread } from "../../state/store";
 
 export type ForkCapabilities = Partial<AgentInfo["capabilities"]["fork"]> | null | undefined;
 export type BranchSourceThread = Pick<ThreadSummary, "id" | "agentId" | "title" | "cwd" | "resumable">;
+
+export function historyActionsBusy(thread?: Pick<ThreadSummary, "status">, open?: Pick<OpenThread, "compacting" | "queue">) {
+  return !!thread && isBusy(thread) || !!open?.compacting || (open?.queue.length ?? 0) > 0;
+}
+
+export function historyAgentAvailable(agent: Pick<AgentInfo, "installed" | "error"> | undefined, enabled?: boolean) {
+  return enabled !== false && !!agent?.installed && !agent.error;
+}
 
 export type BranchPlan =
   | {
@@ -38,7 +49,7 @@ export function planForkFromItem(opts: {
   isLastTurn: boolean;
   agentKind?: AgentInfo["kind"];
   normalizeItem?: (item: Item) => Item;
-}): BranchPlan {
+}): Extract<BranchPlan, { kind: "native_fork" | "confirm_handoff" }> {
   const { thread, nativeItems, capabilities, item, isLastTurn, normalizeItem } = opts;
   const canAtTurn = !!thread.resumable && !!capabilities?.atTurn;
   const canWhole = !!thread.resumable && !!capabilities?.whole;
@@ -49,9 +60,9 @@ export function planForkFromItem(opts: {
       ? nativeItems.find((entry) => entry.ordinal > item.ordinal && (entry.type === "turn_end" || entry.type === "user_message"))
       : undefined;
     // ACP may assign a local grouping ID to messages but a different native fork point to the completed turn.
-    const checkpoint = boundary?.type === "turn_end" ? boundary.turnId : null;
-    const turnId = acpReply ? checkpoint : item.turnId ?? checkpoint;
-    if (turnId) {
+    const checkpoint = boundary ? nativeTurnEndForkId(boundary) : null;
+    const turnId = item.type === "turn_end" ? nativeTurnEndForkId(item) : acpReply ? checkpoint : item.turnId ?? checkpoint;
+    if (isNativeForkTurnId(turnId)) {
       return { kind: "native_fork", threadId: thread.id, turnId };
     }
   }
@@ -80,15 +91,17 @@ export function planEditFromMessage(opts: {
   draftContent?: ItemOf<"user_message">["content"];
   normalizeItem?: (item: Item) => Item;
   combinedPrior?: boolean;
-}): BranchPlan {
+  canStartFresh?: boolean;
+}): Exclude<BranchPlan, { kind: "native_fork" }> {
   const { thread, nativeItems, hasMore, capabilities, item, draftContent, normalizeItem } = opts;
   const content = draftContent ?? item.content;
   const prior = nativeItems.filter((entry) => entry.ordinal < item.ordinal);
-  const hasPriorConversation = prior.some(
-    (entry) => entry.type === "user_message" || entry.type === "agent_message",
-  );
+  // Resolve the visible position independently of which edit operations the source can execute.
+  const edit = resolveMessageEditActions({
+    items: nativeItems, hasMore, canRollback: false, canForkAtTurn: true,
+  }).get(item.id);
 
-  if (!hasMore && !hasPriorConversation && !opts.combinedPrior) {
+  if (edit?.kind === "new_thread" && !opts.combinedPrior && opts.canStartFresh !== false) {
     return {
       kind: "fresh_draft",
       projectPath: thread.cwd,
@@ -97,20 +110,13 @@ export function planEditFromMessage(opts: {
     };
   }
 
-  const canAtTurn = !!thread.resumable && !!capabilities?.atTurn;
-  if (canAtTurn) {
-    const prevTurnEnd = prior.findLast((entry) => entry.type === "turn_end" && !!entry.turnId);
-    const hasUserAfterPrevTurn = prevTurnEnd
-      ? prior.some((entry) => entry.ordinal > prevTurnEnd.ordinal && entry.type === "user_message")
-      : true;
-    if (prevTurnEnd?.turnId && !hasUserAfterPrevTurn) {
-      return {
-        kind: "native_fork_edit",
-        threadId: thread.id,
-        beforeTurnId: prevTurnEnd.turnId,
-        draftContent: content,
-      };
-    }
+  if (edit?.kind === "fork" && thread.resumable && capabilities?.atTurn) {
+    return {
+      kind: "native_fork_edit",
+      threadId: thread.id,
+      beforeTurnId: edit.turnId,
+      draftContent: content,
+    };
   }
 
   const slice = normalizeItem ? prior.map(normalizeItem) : prior;

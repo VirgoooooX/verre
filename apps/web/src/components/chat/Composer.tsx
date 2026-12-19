@@ -108,6 +108,23 @@ export function insertComposerBlock(draftKey: string, block: string) {
     text: insertBlock(current.text, current.text.length, current.text.length, block).text,
   }));
 }
+const PENDING_FOCUS_TTL_MS = 5_000;
+let pendingFocus: { key: string; expiresAt: number } | null = null;
+
+/** Focuses the composer for `draftKey` once mounted, placing the caret at the end. */
+export function focusComposer(draftKey: string) {
+  pendingFocus = { key: draftKey, expiresAt: Date.now() + PENDING_FOCUS_TTL_MS };
+  requestAnimationFrame(() => {
+    if (!pendingFocus || pendingFocus.key !== draftKey || Date.now() > pendingFocus.expiresAt) return;
+    const area = document.querySelector<HTMLTextAreaElement>(`textarea[data-composer="${CSS.escape(draftKey)}"]`);
+    if (area && !area.disabled) {
+      pendingFocus = null;
+      area.focus();
+      area.setSelectionRange(area.value.length, area.value.length);
+    }
+  });
+}
+
 /** Appends a `@path` file mention to a thread composer and focuses it. */
 export function mentionComposerPath(draftKey: string, path: string) {
   actions.updateDraft(draftKey, (current) => {
@@ -118,13 +135,7 @@ export function mentionComposerPath(draftKey: string, path: string) {
       mentioned: current.mentioned.includes(path) ? current.mentioned : [...current.mentioned, path],
     };
   });
-  requestAnimationFrame(() => {
-    const area = document.querySelector<HTMLTextAreaElement>(`textarea[data-composer="${CSS.escape(draftKey)}"]`);
-    if (area && !area.disabled) {
-      area.focus();
-      area.setSelectionRange(area.value.length, area.value.length);
-    }
-  });
+  focusComposer(draftKey);
 }
 export interface ComposerProps {
   draftKey: string;
@@ -250,9 +261,26 @@ export function Composer(props: ComposerProps) {
   }, [draft]);
 
   useEffect(() => {
+    if (pendingFocus?.key === props.draftKey && !props.readOnly) {
+      if (Date.now() > pendingFocus.expiresAt) {
+        pendingFocus = null;
+      } else {
+        const key = props.draftKey;
+        const frame = requestAnimationFrame(() => {
+          if (!pendingFocus || pendingFocus.key !== key || Date.now() > pendingFocus.expiresAt) return;
+          const area = textareaRef.current;
+          if (area && !area.disabled) {
+            pendingFocus = null;
+            area.focus();
+            area.setSelectionRange(area.value.length, area.value.length);
+          }
+        });
+        return () => cancelAnimationFrame(frame);
+      }
+    }
     const idle = !document.activeElement || document.activeElement === document.body;
     if (props.autoFocus && idle && matchMedia("(pointer: fine)").matches) textareaRef.current?.focus();
-  }, [props.autoFocus, props.draftKey]);
+  }, [props.autoFocus, props.draftKey, props.readOnly]);
 
   useEffect(() => {
     if (trigger?.kind !== "mention" || !props.cwd) return;
@@ -379,7 +407,7 @@ export function Composer(props: ComposerProps) {
     if (next?.kind !== trigger?.kind || next?.query !== trigger?.query) setHighlightKey(null);
   };
 
-  const focusComposer = (caret: number) => {
+  const focusAtCaret = (caret: number) => {
     triggerCaretRef.current = caret;
     requestAnimationFrame(() => {
       textareaRef.current?.focus();
@@ -411,7 +439,7 @@ export function Composer(props: ComposerProps) {
       }));
       setTrigger(null);
     }
-    focusComposer(caret);
+    focusAtCaret(caret);
   };
 
   const openTrigger = (next: string, caret: number) => {
@@ -420,7 +448,7 @@ export function Composer(props: ComposerProps) {
     setTrigger(found);
     if (found?.kind === "command" && !props.commands.length) props.onDiscoverCommands?.();
     setHighlightKey(null);
-    focusComposer(caret);
+    focusAtCaret(caret);
   };
 
   const startMention = () => {
@@ -596,7 +624,7 @@ export function Composer(props: ComposerProps) {
           if (caretRef.current?.draftKey === props.draftKey) {
             caretRef.current = { draftKey: props.draftKey, start: 0, end: 0 };
           }
-          return { text: "", attachments: keptAttachments, mentioned: [] };
+          return { ...current, text: "", attachments: keptAttachments, mentioned: [] };
         }
         if (text && current.text.startsWith(text)) {
           const remainder = current.text.slice(text.length).replace(/^\s+/, "");
@@ -606,9 +634,9 @@ export function Composer(props: ComposerProps) {
             const end = Math.max(start, caretRef.current.end - removed);
             caretRef.current = { draftKey: props.draftKey, start, end };
           }
-          return { text: remainder, attachments: keptAttachments, mentioned: [] };
+          return { ...current, text: remainder, attachments: keptAttachments, mentioned: [] };
         }
-        return { text: current.text, attachments: keptAttachments, mentioned: current.mentioned };
+        return { ...current, attachments: keptAttachments };
       });
     } catch (error) {
       toast.error(errorMessage(error));
@@ -897,7 +925,7 @@ export function Composer(props: ComposerProps) {
               if (trigger.kind === "mention") {
                 const { start, end, cancelEnd } = trigger;
                 setDraft(draft.slice(0, start) + draft.slice(cancelEnd ?? end));
-                focusComposer(start);
+                focusAtCaret(start);
               }
               return;
             }

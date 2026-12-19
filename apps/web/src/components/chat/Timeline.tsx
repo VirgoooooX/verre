@@ -14,8 +14,8 @@ import { Spinner } from "../ui/primitives";
 import { ThreadCwdContext, UnobservedCallsContext } from "./threadContext";
 import { AnswerFooter, AgentMessage, CompactionProgressRow, CompactionRow, NoticeRow, PlanCard, Reasoning, RequestItem, ToolCallRow, TurnEnd, UserMessage } from "./Items";
 import { SelectionActions } from "./SelectionActions";
-import { planEditFromMessage, planForkFromItem } from "~/ext/handoff/branchDecision";
-import { BranchHandoffDialog, executeImmediateBranchPlan, type ConfirmHandoffPlan } from "~/ext/handoff/BranchHandoffDialog";
+import { historyActionsBusy, historyAgentAvailable, planEditFromMessage, planForkFromItem } from "~/ext/handoff/branchDecision";
+import { BranchHandoffDialog, executeImmediateBranchPlan, type BranchDialogPlan } from "~/ext/handoff/BranchHandoffDialog";
 import { answerMarkdown } from "./math";
 import { diffStats } from "./ToolDetails";
 import {
@@ -594,28 +594,17 @@ function TimelineRows({ rows, model, items, threadId, source }: {
   const running = threadStatus === "running" || threadStatus === "awaiting_input";
   const working = threadStatus === "running";
   const summary = useStore((s) => s.threads[threadId] ?? s.open[threadId]?.summary);
-  const busy = !summary || summary.status === "running" || summary.status === "awaiting_input" || compacting;
-  const forkCaps = useStore((s) => {
-    const current = s.threads[threadId] ?? s.open[threadId]?.summary;
-    if (!current?.resumable || current.status === "running" || current.status === "awaiting_input" || s.open[threadId]?.compacting) return 0;
-    const agent = s.agents.find((agent) => agent.id === current.agentId);
-    const fork = agent?.capabilities.fork;
-    return (fork?.atTurn ? 1 : 0) | (fork?.whole ? 2 : 0) | (agent?.kind === "acp" ? 4 : 0);
-  });
-  const canForkAtTurn = (forkCaps & 1) !== 0;
-  const canForkWhole = (forkCaps & 2) !== 0;
-  const historyCaps = useStore((s) => {
-    const current = s.threads[threadId] ?? s.open[threadId]?.summary;
-    if (!current?.resumable || current.status === "running" || current.status === "awaiting_input" || s.open[threadId]?.compacting) return 0;
-    const edit = s.agents.find((agent) => agent.id === current.agentId)?.capabilities.historyEdit;
-    return (edit?.rewindFiles ? 2 : 0) | (edit?.previewRewindFiles ? 4 : 0);
-  });
-  const canRewind = (historyCaps & 2) !== 0;
-  const canPreviewRewind = (historyCaps & 4) !== 0;
+  const agent = useStore((s) => s.agents.find((entry) => entry.id === summary?.agentId));
+  const enabled = useStore((s) => summary ? s.settings?.agents[summary.agentId]?.enabled : undefined);
+  const busy = useStore((s) => !summary || historyActionsBusy(summary, s.open[threadId]));
+  const agentAvailable = historyAgentAvailable(agent, enabled);
+  const nativeCapabilities = !busy && summary?.resumable && agentAvailable ? agent?.capabilities : undefined;
+  const canRewind = !!nativeCapabilities?.historyEdit.rewindFiles;
+  const canPreviewRewind = !!nativeCapabilities?.historyEdit.previewRewindFiles;
   const [historyEdit, setHistoryEdit] = useState<HistoryEditTarget | null>(null);
-  const [confirmBranch, setConfirmBranch] = useState<ConfirmHandoffPlan | null>(null);
+  const [confirmBranch, setConfirmBranch] = useState<BranchDialogPlan | null>(null);
   const loaded = useStore((s) => s.open[threadId]?.items) ?? items;
-  const hasMore = useStore((s) => !!s.open[threadId]?.hasMore);
+  const hasMore = useStore((s) => !!timelineThread(s.open[threadId])?.hasMore);
   const observed = useStore((s) => !!(s.threads[workingThreadId] ?? s.open[workingThreadId]?.summary)?.live) || running;
   const workingItems = useMemo(() => source
     ? items.filter((item) => source.origin(item.id)?.threadId === workingThreadId)
@@ -628,9 +617,9 @@ function TimelineRows({ rows, model, items, threadId, source }: {
     if (item.type !== "turn_end" && !(item.type === "agent_message" && !item.streaming)) return {};
     const plan = planForkFromItem({
       thread: summary,
-      agentKind: forkCaps & 4 ? "acp" : undefined,
-      nativeItems: loaded,
-      capabilities: { atTurn: canForkAtTurn, whole: canForkWhole },
+      agentKind: agent?.kind,
+      nativeItems: items,
+      capabilities: nativeCapabilities?.fork,
       item,
       isLastTurn,
     });
@@ -640,7 +629,7 @@ function TimelineRows({ rows, model, items, threadId, source }: {
           setConfirmBranch(plan);
           return;
         }
-        executeImmediateBranchPlan(plan, t("history.imagesNotRestored"));
+        void executeImmediateBranchPlan(plan, t("history.imagesNotRestored"));
       },
       forkLabel: plan.kind === "native_fork" && !plan.turnId ? t("thread.fork") : t("item.forkFromHere"),
     };
@@ -650,16 +639,13 @@ function TimelineRows({ rows, model, items, threadId, source }: {
     if (busy || !summary) return;
     const plan = planEditFromMessage({
       thread: summary,
-      nativeItems: loaded,
+      nativeItems: items,
       hasMore,
-      capabilities: { atTurn: canForkAtTurn, whole: canForkWhole },
+      capabilities: nativeCapabilities?.fork,
+      canStartFresh: agentAvailable,
       item,
     });
-    if (plan.kind === "confirm_handoff") {
-      setConfirmBranch(plan);
-      return;
-    }
-    executeImmediateBranchPlan(plan, t("history.imagesNotRestored"));
+    setConfirmBranch(plan);
   };
 
   const unobservedBefore = useMemo(
