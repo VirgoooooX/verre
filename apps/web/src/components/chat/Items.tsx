@@ -26,8 +26,8 @@ import {
   WrenchIcon,
   XIcon,
 } from "lucide-react";
-import { memo, useDeferredValue, useLayoutEffect, useRef, useState } from "react";
-import type { ItemOf, ToolKind } from "~/api/types";
+import { memo, useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { Item, ItemOf, ToolKind } from "~/api/types";
 import { AnswerStats } from "~/ext/answer-stats/AnswerStats";
 import { usePrefs } from "~/state/prefs";
 import { QuestionPanel } from "~/ext/questions/QuestionPanel";
@@ -45,6 +45,7 @@ import { useUnobservedBefore } from "./threadContext";
 import { useFindReveal } from "./threadFind";
 import { DiffBlock, JsonBlock, TerminalBlock, TextBlock, diffStats } from "./ToolDetails";
 import { WorkLogDetails, WorkLogRow } from "./WorkLog";
+import { subagentActivity, subagentItems } from "./subagent";
 
 const toolIcons: Record<ToolKind, typeof WrenchIcon> = {
   read: FileTextIcon,
@@ -333,6 +334,8 @@ export const ToolCallRow = memo(function ToolCallRow({ item }: { item: ItemOf<"t
   const running = item.status === "in_progress" && item.ordinal > unobservedBefore;
   const failed = item.status === "failed";
   const exitCode = failed ? exitCodeOf(item) : null;
+  const steps = useMemo(() => subagentItems(item), [item]);
+  const activity = steps && !open && running ? subagentActivity(steps) : "";
   const expandable = item.content.length > 0 || item.input !== null || item.output !== null;
   return (
     <div>
@@ -342,7 +345,9 @@ export const ToolCallRow = memo(function ToolCallRow({ item }: { item: ItemOf<"t
         onToggle={expandable ? () => setOpen(!open) : undefined}
         label={
           <span title={item.title} className={cn(failed ? "text-destructive-foreground" : "text-secondary-label", running && "live-tool-shine")}>
+            {steps ? <span className="me-1.5 font-medium text-foreground/80">{t("item.subagent")}</span> : null}
             {toolTitle(item)}
+            {activity ? <span className="ms-1.5 text-muted-foreground">{activity}</span> : null}
           </span>
         }
         trailing={
@@ -358,7 +363,8 @@ export const ToolCallRow = memo(function ToolCallRow({ item }: { item: ItemOf<"t
       >
         {open ? (
           <WorkLogDetails>
-            {item.content.map((block, index) => {
+            {steps?.length ? <SubagentSteps steps={steps} /> : null}
+            {(steps?.length && !failed ? [] : item.content).map((block, index) => {
               switch (block.type) {
                 case "terminal":
                   return <TerminalBlock key={index} command={block.command && unwrapShell(block.command)} output={block.output} exitCode={block.exitCode} running={running} />;
@@ -403,6 +409,44 @@ export const ToolCallRow = memo(function ToolCallRow({ item }: { item: ItemOf<"t
     </div>
   );
 });
+
+function SubagentSteps({ steps: latest }: { steps: Item[] }) {
+  const steps = useDeferredValue(latest);
+  const ref = useRef<HTMLDivElement>(null);
+  const following = useRef(true);
+  useLayoutEffect(() => {
+    if (following.current && ref.current) ref.current.scrollTop = ref.current.scrollHeight;
+  }, [steps]);
+  return (
+    <div
+      ref={ref}
+      onScroll={(event) => {
+        const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
+        following.current = scrollHeight - scrollTop - clientHeight < 24;
+      }}
+      className="max-h-96 overflow-auto border-s ps-2"
+    >
+      {steps.map((step) => {
+        switch (step.type) {
+          case "agent_message":
+            return (
+              <div key={step.id} className="px-0.5 py-1 text-sm">
+                <Markdown text={step.text} />
+              </div>
+            );
+          case "reasoning":
+            return <Reasoning key={step.id} item={step} />;
+          case "tool_call":
+            return <ToolCallRow key={step.id} item={step} />;
+          case "notice":
+            return <NoticeRow key={step.id} item={step} />;
+          default:
+            return null;
+        }
+      })}
+    </div>
+  );
+}
 
 function ChildSessionCapsule({ threadId, call, callRunning }: { threadId: string; call: ItemOf<"tool_call">; callRunning: boolean }) {
   const t = useT();

@@ -13,7 +13,7 @@ The core owns its data directory exclusively. The on-disk SQLite index uses a WA
                 +----------- verre-core --------+        one Rust process
                 |  server      (axum, embedded UI, auth, pairing)
                 |  sessions    (live threads, event log, subscriptions, idle release)
-                |  adapters    claude | codex | pi | acp (19 built-in presets + custom ACP)
+                |  adapters    claude | codex | pi | acp (20 built-in presets + custom ACP)
                 |  history     read-only readers of each agent's own store
                 |  links       parent/child sessions across agents
                 |  index       ~/.verre/index.db (SQLite + FTS5)
@@ -85,7 +85,7 @@ This is the protocol the official Claude Agent SDK uses under the hood. One proc
 
 ### ACP agents: built-in presets & custom commands
 
-One generic ACP v1 client (`agent-client-protocol` crate or a small hand-written JSON-RPC layer; pick whichever is lighter and more tolerant). One process per agent serves all of that agent's sessions, covering 19 built-in presets (`antigravity`, `devin`, `kiro`, `gemini`, `opencode`, `cursor`, `copilot`, `goose`, `cline`, `kimi`, `qwen-code`, `droid`, `amp`, `auggie`, `vibe`, `kilo`, `grok`, `deepseek`, `codebuddy`) and any user-configured stdio ACP command.
+One generic ACP v1 client (`agent-client-protocol` crate or a small hand-written JSON-RPC layer; pick whichever is lighter and more tolerant). One process per agent serves all of that agent's sessions, covering 20 built-in presets (`antigravity`, `devin`, `kiro`, `gemini`, `opencode`, `cursor`, `copilot`, `goose`, `cline`, `kimi`, `qwen-code`, `droid`, `amp`, `auggie`, `vibe`, `kilo`, `grok`, `deepseek`, `codebuddy`, `trae`) and any user-configured stdio ACP command.
 
 - `initialize` with `clientCapabilities { fs: { readTextFile: false, writeTextFile: false }, terminal: false }` so the agent uses its own tools and Verre adds nothing.
 - `session/new` with `cwd` and `mcpServers: []`. Regular prompts forward the composed text, images, and resource links for mentioned files. Explicit [Handoff and branch actions](harness-handoff.md#implementation) may carry bounded conversation context on the next send.

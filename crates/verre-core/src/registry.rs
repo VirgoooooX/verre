@@ -547,6 +547,17 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         delete: None,
         resume: None,
     },
+    AcpBuiltin {
+        id: "trae",
+        name: "TRAE CLI",
+        commands: &["traecli"],
+        default_args: &["acp", "serve"],
+        default_env: &[],
+        runtime_scope: verre_agent_acp::RuntimeScope::Shared,
+        quota: None,
+        delete: None,
+        resume: None,
+    },
 ];
 
 fn built_ins(_settings: &Settings) -> Vec<Arc<dyn Agent>> {

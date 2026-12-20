@@ -64,7 +64,7 @@ export function RightDrawer({ threadId }: { threadId: string }) {
 
   return (
     <>
-      {!isClosing ? <div className="fixed inset-0 z-40 bg-black/40 md:hidden" aria-hidden onClick={actions.closeDrawer} /> : null}
+      {!isClosing ? <div className="fixed inset-0 z-40 bg-black/40 md:hidden" aria-hidden data-no-drag onClick={actions.closeDrawer} /> : null}
       <aside
         data-right-drawer={active.kind}
         data-closing={isClosing || undefined}
