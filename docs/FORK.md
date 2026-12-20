@@ -1,6 +1,6 @@
 # Verre X fork guide
 
-Verre X extends [EveningStudy/verre](https://github.com/EveningStudy/verre) with cross-agent conversations and integrations for locally installed agents. The last merged upstream commit is [`fdf8dd0`](https://github.com/EveningStudy/verre/commit/fdf8dd0ec4b95563702acf5ba99c30d59e1e7820) (upstream `v0.7.8`), recorded as the upstream parent of the Verre X sync merge (sync merge commit [`0d852be`](https://github.com/VirgoooooX/verre/commit/0d852beb79fef0f3aa3dcbd84e70009221141672)).
+Verre X extends [EveningStudy/verre](https://github.com/EveningStudy/verre) with cross-agent conversations and integrations for locally installed agents. The last merged upstream commit is [`fdf8dd0`](https://github.com/EveningStudy/verre/commit/fdf8dd0ec4b95563702acf5ba99c30d59e1e7820) (upstream `v0.7.8`), recorded as the upstream parent of the Verre X sync merge (sync merge commit [`0d852be`](https://github.com/VirgoooooX/verre/commit/e556ed456c7c2c465472d7c9f42c11cbbde16509)).
 
 ## Sync policy
 
