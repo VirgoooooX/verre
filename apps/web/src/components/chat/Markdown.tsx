@@ -500,6 +500,8 @@ function inline(tokens: Token[] | undefined, renderMath: MathRenderFn | null, ke
       }
       case "br":
         return <br key={key} />;
+      case "checkbox":
+        return <input key={key} type="checkbox" checked={!!(token as Tokens.Checkbox).checked} readOnly />;
       case "link": {
         const link = token as Tokens.Link;
         const href = safeHref(decode(link.href));
@@ -589,11 +591,12 @@ function blocks(tokens: Token[], renderMath: MathRenderFn | null, keyPrefix = ""
         return <blockquote key={key}>{blocks((token as Tokens.Blockquote).tokens, renderMath, `${key}.`, streaming)}</blockquote>;
       case "hr":
         return <hr key={key} />;
+      case "checkbox":
+        return <input key={key} type="checkbox" checked={!!(token as Tokens.Checkbox).checked} readOnly />;
       case "list": {
         const list = token as Tokens.List;
         const items = list.items.map((item, itemIndex) => (
           <li key={itemIndex} className={item.task ? "task-list-item" : undefined}>
-            {item.task ? <input type="checkbox" checked={!!item.checked} readOnly /> : null}
             {item.loose
               ? blocks(item.tokens, renderMath, `${key}.${itemIndex}.`, streaming)
               : listItemInline(item.tokens, renderMath, `${key}.${itemIndex}.`, streaming)}

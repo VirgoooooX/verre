@@ -1,3 +1,4 @@
+import { useId } from "react";
 import type { ItemOf } from "~/api/types";
 import { UsageHairline } from "~/components/chat/RateLimits";
 import { useNow } from "~/components/hooks";
@@ -18,7 +19,7 @@ export function LiveWorkingRow({ threadId, duration }: { threadId: string; durat
       className="mt-1 flex min-h-6 w-full min-w-0 select-none flex-wrap items-center gap-x-2 gap-y-1 px-0.5 py-0.5 text-xs tabular-nums"
     >
       <span className="live-working-chip">
-        <span aria-hidden className="live-working-ring" />
+        <LiveWorkingRing />
         <span>{t("status.running")}</span>
       </span>
       <span className="inline-flex flex-wrap items-baseline gap-x-1.5 text-muted-foreground">
@@ -26,6 +27,29 @@ export function LiveWorkingRow({ threadId, duration }: { threadId: string; durat
         {showStats ? <LiveSpeedSuffix threadId={threadId} /> : null}
       </span>
     </div>
+  );
+}
+
+function LiveWorkingRing() {
+  const id = useId();
+  const tailId = `${id}-tail`;
+  const headId = `${id}-head`;
+  return (
+    <svg aria-hidden viewBox="0 0 12 12" fill="none" className="live-working-ring">
+      <defs>
+        <linearGradient id={tailId} x1="6" y1="1" x2="6" y2="11" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="var(--primary)" stopOpacity="0" />
+          <stop offset="100%" stopColor="var(--primary)" stopOpacity="0.38" />
+        </linearGradient>
+        <linearGradient id={headId} x1="6" y1="11" x2="4.71" y2="1.17" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="var(--primary)" stopOpacity="0.38" />
+          <stop offset="100%" stopColor="var(--primary)" stopOpacity="1" />
+        </linearGradient>
+      </defs>
+      <path d="M 6 1 A 5 5 0 0 1 6 11" stroke={`url(#${tailId})`} strokeWidth="1.8" />
+      <path d="M 6 11 A 5 5 0 0 1 4.71 1.17" stroke={`url(#${headId})`} strokeWidth="1.8" />
+      <circle cx="4.71" cy="1.17" r="0.9" fill="var(--primary)" />
+    </svg>
   );
 }
 

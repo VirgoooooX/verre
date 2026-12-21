@@ -324,6 +324,9 @@
 }
 
 @keyframes live-working-spin {
+  from {
+    transform: rotate(0deg);
+  }
   to {
     transform: rotate(360deg);
   }
@@ -351,21 +354,13 @@
 }
 
 @utility live-working-ring {
+  display: block;
   width: 0.75rem;
   height: 0.75rem;
-  border-radius: 9999px;
   flex-shrink: 0;
-  background: conic-gradient(
-    from 0deg,
-    transparent 0deg,
-    color-mix(in oklch, var(--primary) 22%, transparent) 130deg,
-    var(--primary) 345deg,
-    transparent 360deg
-  );
-  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.7px));
-  mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.7px));
   @media (prefers-reduced-motion: no-preference) {
     animation: live-working-spin 0.95s linear infinite;
+    will-change: transform;
   }
 }
 
