@@ -6,6 +6,10 @@ Read `docs/ARCHITECTURE.md` before changing the core, `docs/API.md` before touch
 
 For fork customizations and upstream syncs, read `docs/FORK.md` and `docs/fork-features.md` first: keep fork-only code isolated under `ext/` (and `apps/android/`) with thin hooks in upstream files, drop overlapping fork code whenever upstream implements it, and follow the sync checklist there.
 
+### Check remote version before local edits (required)
+
+Before making local edits, committing, or preparing a release, check the remote repository on GitHub (`git fetch --tags origin`) and compare local `HEAD` against `origin/main` and recent tags/releases. Remote may lead the local checkout due to automated upstream syncs or commits from another environment; if `origin/main` is ahead, reconcile with it first (without discarding local work) instead of editing or bumping versions on a stale base.
+
 ### Fork documentation maintenance (required)
 
 Whenever you add a new feature or improvement, change fork behavior, or update the fork version (including upstream syncs and releases), update the fork docs in the same change:
