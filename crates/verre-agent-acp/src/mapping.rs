@@ -780,6 +780,10 @@ mod tool_tests {
             tool.input.as_ref().and_then(|v| v["Prompt"].as_str()),
             Some("Read ChildOutcome.tsx and summarize.")
         );
+        patch_tool(&mut tool, &json!({"kind": "other", "status": "completed"}));
+        assert_eq!(tool.kind, ToolKind::Agent);
+        assert_eq!(tool.status, ToolStatus::Completed);
+        assert_eq!(tool.title, "UI Inspector Demo");
     }
 }
 

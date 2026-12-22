@@ -127,11 +127,22 @@ impl Projection {
                             .output
                             .as_ref()
                             .is_some_and(|output| output["agentThreadId"].is_string());
-                    if tool.kind == ToolKind::Agent
-                        && (summary.agent_id != "codex"
-                            || matches!(tool.name.as_deref(), Some("spawnAgent" | "spawn_agent"))
-                            || activity)
-                    {
+                    let agent_spawn = tool.kind == ToolKind::Agent
+                        && match summary.agent_id.as_str() {
+                            "codex" => {
+                                matches!(tool.name.as_deref(), Some("spawnAgent" | "spawn_agent"))
+                                    || activity
+                            }
+                            "antigravity" => tool
+                                .name
+                                .as_deref()
+                                .is_some_and(|name| name.eq_ignore_ascii_case("invoke_subagent")),
+                            _ => true,
+                        };
+                    if tool.kind == ToolKind::Agent && !agent_spawn {
+                        continue;
+                    }
+                    if agent_spawn {
                         targets.push(summary.agent_id.clone());
                     }
                     targets.sort_unstable();
@@ -648,7 +659,7 @@ fn score(
                 ThreadSource::Exec | ThreadSource::Cli | ThreadSource::Unknown
             ) && (!call.targets.is_empty() || child.created_at.zip(call.start).is_some()))
     {
-        return Some((if call.activity { 4 } else { 5 }, LinkConfidence::Exact));
+        return Some((if call.activity { 5 } else { 6 }, LinkConfidence::Exact));
     }
     let cwd_matches = child
         .cwd
@@ -687,7 +698,7 @@ fn score(
             || stdin.is_some_and(|input| normalized(input).contains(prompt))
     }) {
         return Some(if explicit {
-            (3, LinkConfidence::Exact)
+            (4, LinkConfidence::Exact)
         } else {
             (2, LinkConfidence::Prompt)
         });
@@ -1476,62 +1487,84 @@ session_id={}",
         }
     }
 
+    fn agent_tool(id: &str, name: &str, prompt: &str, output: Option<Value>) -> ItemKind {
+        ItemKind::ToolCall(ToolCall {
+            call_id: id.into(),
+            kind: ToolKind::Agent,
+            name: Some(name.into()),
+            title: name.into(),
+            status: ToolStatus::InProgress,
+            input: Some(serde_json::json!({ "Role": "Reviewer", "Prompt": prompt })),
+            output,
+            content: Vec::new(),
+            locations: Vec::new(),
+            child_thread_ids: Vec::new(),
+        })
+    }
+
+    fn project_tools(parent: &ThreadSummary, items: &[ItemKind]) -> Projection {
+        let items = items.iter().map(|kind| ("tool", kind, Some(20), Some("turn")));
+        Projection::from_items(parent, items, None)
+    }
+
     #[test]
-    fn antigravity_parallel_subagents_bind_each_call_id_by_uppercase_prompt() {
+    fn preserves_codex_spawn_aliases_and_structured_started_activity() {
+        let parent = child("codex");
+        let receipt = serde_json::json!({ "receiverThreadIds": ["child-id"] });
+        let started = serde_json::json!({ "kind": "started", "agentThreadId": "child-id" });
+        let items = [
+            agent_tool("a", "spawnAgent", "", Some(receipt.clone())),
+            agent_tool("b", "spawn_agent", "", Some(receipt.clone())),
+            agent_tool("c", "activity", "", Some(started)),
+            agent_tool("d", "sendInput", "", Some(receipt)),
+        ];
+        let projection = project_tools(&parent, &items);
+        assert_eq!(projection.calls.len(), 3);
+        for (call, id) in projection.calls.iter().zip(["a", "b", "c"]) {
+            assert_eq!(call.id, id);
+            assert_eq!(call.ids, ["child-id"]);
+            assert_eq!(call.activity, id == "c");
+        }
+    }
+
+    #[test]
+    fn antigravity_parallel_calls_bind_by_prompt_without_linking_messages_or_management() {
         let mut parent = child("antigravity");
         parent.id = "antigravity:parent".into();
         parent.native_id = "parent".into();
         parent.source = ThreadSource::Verre;
-        let call_a = ItemKind::ToolCall(verre_proto::ToolCall {
-            call_id: "call_a".into(),
-            kind: ToolKind::Agent,
-            name: Some("invoke_subagent".into()),
-            title: "Drawer Layout Reader".into(),
-            status: ToolStatus::Completed,
-            input: Some(serde_json::json!({
-                "Role": "Drawer Layout Reader",
-                "Prompt": "Read RightDrawer.tsx and summarize switching."
-            })),
-            output: None,
-            content: Vec::new(),
-            locations: Vec::new(),
-            child_thread_ids: Vec::new(),
-        });
-        let call_b = ItemKind::ToolCall(verre_proto::ToolCall {
-            call_id: "call_b".into(),
-            kind: ToolKind::Agent,
-            name: Some("invoke_subagent".into()),
-            title: "Sidebar Tree Reader".into(),
-            status: ToolStatus::Completed,
-            input: Some(serde_json::json!({
-                "Role": "Sidebar Tree Reader",
-                "Prompt": "Read Sidebar.tsx and summarize tree rows."
-            })),
-            output: None,
-            content: Vec::new(),
-            locations: Vec::new(),
-            child_thread_ids: Vec::new(),
-        });
-        let items = [("a", &call_a, None, None), ("b", &call_b, None, None)];
-        let projection = Projection::from_items(&parent, items.into_iter(), None);
+        let cwd = std::env::temp_dir().join("work");
+        parent.cwd = Some(cwd.to_string_lossy().into_owned());
+        let mut sub = child("antigravity");
+        sub.source = ThreadSource::Cli;
+        sub.cwd.clone_from(&parent.cwd);
+        let receipt = Some(serde_json::json!({ "conversationId": sub.native_id }));
+        let calls = [
+            agent_tool("a", "invoke_subagent", "Read drawer switching.", None),
+            agent_tool("b", "invoke_subagent", "Read sidebar rows.", None),
+            agent_tool("c", "send_message", "", receipt),
+            agent_tool("d", "define_subagent", "", None),
+            agent_tool("e", "manage_subagents", "", None),
+        ];
+        let match_call = |projection: &Projection, prompt: &str| {
+            let mut matcher = Matcher::new(&sub, Some(&parent.id), Some(prompt));
+            for call in &projection.calls {
+                matcher.consider(parent.id.clone(), call);
+            }
+            matcher.finish().expect("known parent")
+        };
+        let projection = project_tools(&parent, &calls);
         assert_eq!(projection.calls.len(), 2);
-
-        let mut child_b = child("antigravity");
-        child_b.id = "antigravity:child-b".into();
-        child_b.native_id = "child-b".into();
-        child_b.source = ThreadSource::Cli;
-        let mut matcher = Matcher::new(
-            &child_b,
-            Some("antigravity:parent"),
-            Some("Read Sidebar.tsx and summarize tree rows."),
-        );
-        for call in &projection.calls {
-            matcher.consider("antigravity:parent".into(), call);
-        }
-        let link = matcher.finish().expect("exact call match");
-        assert_eq!(link.thread_id, "antigravity:parent");
-        assert_eq!(link.call_id.as_deref(), Some("call_b"));
+        let link = match_call(&projection, "Read sidebar rows.");
+        assert_eq!(link.call_id.as_deref(), Some("b"));
         assert_eq!(link.confidence, LinkConfidence::Exact);
+        let same = [
+            agent_tool("a", "invoke_subagent", "Read both.", None),
+            agent_tool("b", "invoke_subagent", "Read both.", None),
+        ];
+        let ambiguous = match_call(&project_tools(&parent, &same), "Read both.");
+        assert_eq!(ambiguous.thread_id, parent.id);
+        assert!(ambiguous.call_id.is_none());
     }
 
     #[test]
