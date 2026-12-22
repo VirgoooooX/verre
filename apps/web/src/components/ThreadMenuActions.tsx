@@ -1,11 +1,32 @@
-import { SquareTerminalIcon, Trash2Icon } from "lucide-react";
+import { CopyIcon, SquareTerminalIcon, Trash2Icon } from "lucide-react";
 import type { ThreadSummary } from "~/api/types";
 import { useT } from "~/i18n";
+import { copyThreadAsMarkdown } from "~/lib/exportThread";
 import { managementOf, resumeCommand } from "~/lib/sessionManagement";
 import { copyText } from "~/lib/utils";
 import { actions, useCanManageHost, useIsLocalDesktop, useStore } from "~/state/store";
-import { toast } from "~/state/toast";
+import { errorMessage, toast } from "~/state/toast";
 import { MenuItem, MenuItemHint, MenuSeparator } from "./ui/overlay";
+
+export function copyThreadMarkdown(thread: ThreadSummary, t: ReturnType<typeof useT>) {
+  void copyThreadAsMarkdown(thread)
+    .then((result) => {
+      if (result === "empty") toast.info(t("thread.empty"));
+      else if (result) toast.success(t("common.copied"));
+      else toast.error(`${t("thread.copyMarkdown")}: ${t("status.error")}`);
+    })
+    .catch((error) => toast.error(errorMessage(error)));
+}
+
+export function ThreadCopyMarkdownMenuItem({ thread }: { thread: ThreadSummary }) {
+  const t = useT();
+  return (
+    <MenuItem onClick={() => copyThreadMarkdown(thread, t)}>
+      <CopyIcon />
+      {t("thread.copyMarkdown")}
+    </MenuItem>
+  );
+}
 
 /** Hands the session to its agent's own command line: Verre lets go of it first, so only one of
  * them writes the session, then the terminal opens in its folder with the command copied. */

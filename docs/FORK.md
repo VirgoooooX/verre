@@ -1,6 +1,8 @@
 # Verre X fork guide
 
-Verre X extends [EveningStudy/verre](https://github.com/EveningStudy/verre) with cross-agent conversations and integrations for locally installed agents. The last merged upstream commit is [`fdf8dd0`](https://github.com/EveningStudy/verre/commit/fdf8dd0ec4b95563702acf5ba99c30d59e1e7820) (upstream `v0.7.8`), recorded as the upstream parent of the Verre X sync merge (sync merge commit [`0d852be`](https://github.com/VirgoooooX/verre/commit/e556ed456c7c2c465472d7c9f42c11cbbde16509)).
+Verre X extends [EveningStudy/verre](https://github.com/EveningStudy/verre). The selected upstream baseline is [v0.7.11 commit `02397eb`](https://github.com/EveningStudy/verre/commit/02397eb101427b64db039a94f7e1f18ed048307e). The selective sync is the two-parent merge reachable from the fork's v0.7.11 tag whose second parent is that commit. The previous [v0.7.8 selective merge `e556ed4`](https://github.com/VirgoooooX/verre/commit/e556ed456c7c2c465472d7c9f42c11cbbde16509) had the [upstream commit `eb4d42f`](https://github.com/EveningStudy/verre/commit/eb4d42f39a33643aa0d023f202c880458b528cb8) as its second parent; annotated tag objects are not commit IDs.
+
+In v0.7.11 the fork adopted sidebar copy for one active native member, rediscovery of missing enabled binaries, and reviewed drift-check decisions. It did not adopt Rovo, Claude-specific launch/auth changes, new badge/icon/chime styling, or the new-install idle default. The existing native Pi adapter, Handoff receipts and history, notification deduplication, and Windows/Android release path remain fork-owned.
 
 ## Sync policy
 
