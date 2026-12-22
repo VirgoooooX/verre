@@ -53,6 +53,7 @@ export function NewThread({ projectPath, agentId: routeAgent, draftId }: {
   const [refreshingOptions, setRefreshingOptions] = useState(false);
   const [optionsReadyFor, setOptionsReadyFor] = useState<string | null>(null);
   const [configured, setConfigured] = useState<Record<string, string>>({});
+  const [refused, setRefused] = useState<{ context: string; id: string; value: string } | null>(null);
   const [browsing, setBrowsing] = useState(false);
   const activityDays = usePrefs((s) => s.sidebarActivityDays);
   const reqSeqRef = useRef(0);
@@ -134,15 +135,23 @@ export function NewThread({ projectPath, agentId: routeAgent, draftId }: {
       if (reqSeqRef.current !== seq) return;
       const defaults = Object.fromEntries(result.options.map((option) => [option.id, option.currentValue]));
       const model = result.options.find((option) => option.category === "model");
-      if (selected && model && selected[model.id] && selected[model.id] !== model.currentValue) {
-        throw new Error(t("composer.modelUnavailable"));
-      }
       const targetModel = model ? (refresh ? choices[model.id] : undefined) ?? result.defaults?.[model.id] : undefined;
       if (!selected && model && targetModel && targetModel !== model.currentValue && model.choices.some((choice) => choice.value === targetModel)) {
         result = await client().request("agents.options", {
           ...context, prepare, selected: { [model.id]: targetModel },
         });
         if (reqSeqRef.current !== seq) return;
+      }
+      const offered = result.options.find((option) => option.category === "model");
+      const requested = offered && (selected?.[offered.id] ?? (refresh ? choices[offered.id] : undefined) ?? targetModel);
+      if (offered && requested) {
+        if (requested !== offered.currentValue && !result.needsSession) {
+          setRefused({ context: optionContext, id: offered.id, value: requested });
+          toast.error(t(offered.choices.some((choice) => choice.value === requested)
+            ? "composer.modelUnavailable" : "composer.modelWithdrawn", { agent: agent.name }));
+        } else {
+          setRefused(null);
+        }
       }
       const nextOverrides = refresh
         ? Object.fromEntries(Object.entries(choices).filter(([id, v]) => result.options.some((o) => o.id === id && o.choices.some((c) => c.value === v))))
@@ -180,9 +189,18 @@ export function NewThread({ projectPath, agentId: routeAgent, draftId }: {
   }, [optionContext, agent?.auth.state, missingFolder, settings?.agentDefaults, settings?.projectPermissions, optionsAttempt, optionsRevision]);
 
   const options = useMemo(() => baseOptions.map((option) => {
-    const value = overrides[option.id] ?? configured[option.id];
+    const denied = refused?.context === optionContext && refused.id === option.id;
+    const value = denied ? undefined : overrides[option.id] ?? configured[option.id];
     return value && option.choices.some((choice) => choice.value === value) ? { ...option, currentValue: value } : option;
-  }), [baseOptions, configured, overrides]);
+  }), [baseOptions, configured, overrides, refused, optionContext]);
+  const model = baseOptions.find((option) => option.category === "model" && option.choices.length > 0);
+  const desiredModel = model && (overrides[model.id] ?? configured[model.id]);
+  const blockedModel = model && (
+    refused?.context === optionContext && refused.id === model.id ? refused.value :
+    desiredModel && !model.choices.some((choice) => choice.value === desiredModel) ? desiredModel : null
+  );
+  const modelProblem = blockedModel && model ? t(model.choices.some((choice) => choice.value === blockedModel)
+    ? "composer.modelUnavailable" : "composer.modelWithdrawn", { agent: agent?.name ?? "" }) : null;
 
   const changeOption = (id: string, value: string) => {
     const option = baseOptions.find((choice) => choice.id === id);
@@ -214,7 +232,7 @@ export function NewThread({ projectPath, agentId: routeAgent, draftId }: {
     : unknownFolder ? t("remote.knownProject")
       : missingFolder ? t("sidebar.missing")
         : loadingOptions || optionsReadyFor !== optionContext ? t("common.loading")
-          : null;
+          : modelProblem;
   const agentName = agent?.name ?? "";
   const drag = useWindowDragProps();
   const chromeClass = useHeaderChromeClass("main-full");
@@ -324,6 +342,12 @@ export function NewThread({ projectPath, agentId: routeAgent, draftId }: {
                 >
                   <RefreshCwIcon />
                   <span>{t("composer.optionsFailed")}</span>
+                </button>
+              ) : null}
+              {model && modelProblem && !loadingOptions && !needsSignIn && model.choices.some((choice) => choice.value === model.currentValue) ? (
+                <button type="button" title={modelProblem} className={composerControlClass}
+                  onClick={() => changeOption(model.id, model.currentValue)}>
+                  {t("composer.useDefaultModel")}
                 </button>
               ) : null}
               {needsSession && !loadingOptions && agent && !canPrepare ? (

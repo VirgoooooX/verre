@@ -226,7 +226,6 @@ async fn handoff_turn(
         })?;
         check_project_path(&path, &core.projects()?)?;
     }
-    let key = serde_json::to_string(&key).map_err(internal)?;
     let core_owned = Arc::clone(core);
     let result = tokio::spawn(async move { super::handoff::turn(&core_owned, params, key).await })
         .await

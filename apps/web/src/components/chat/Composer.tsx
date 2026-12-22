@@ -10,7 +10,9 @@ import { sendsMessage } from "~/lib/keyboard";
 import { insertBlock } from "~/lib/quote";
 import { cn } from "~/lib/utils";
 import { usePrefs } from "~/state/prefs";
-import { type DraftAttachment, actions, emptyDraft, nextAttachmentId, useStore } from "~/state/store";
+import type { DraftAttachment } from "~/state/draftStorage";
+import { actions, attachmentErrorMessage, emptyDraft, nextAttachmentId, useStore } from "~/state/store";
+import { addAttachment, attachmentBlock, AttachmentError, IMAGE_TYPES, MAX_IMAGE_BYTES, MAX_MESSAGE_IMAGE_BYTES, removeAttachment } from "~/api/attachments";
 import { errorMessage, toast } from "~/state/toast";
 import { Dialog, DialogDescription, DialogPopup, DialogTitle, Menu, MenuItem, MenuItemHint, MenuPopup, MenuTrigger, Tip } from "../ui/overlay";
 import { Button } from "../ui/button";
@@ -77,19 +79,6 @@ const IMAGE_NAME = /\.(png|jpe?g|gif|webp)$/i;
 
 function isImageFile(file: File) {
   return file.type.startsWith("image/") || (file.type === "" && IMAGE_NAME.test(file.name));
-}
-
-function readImage(file: File): Promise<Omit<DraftAttachment, "id">> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(reader.error);
-    reader.onload = () => {
-      const result = String(reader.result);
-      const inferred = /^data:(image\/[\w.+-]+)/.exec(result)?.[1];
-      resolve({ mimeType: file.type || inferred || "image/png", data: result.slice(result.indexOf(",") + 1), url: result });
-    };
-    reader.readAsDataURL(file);
-  });
 }
 
 /** Mounted composers by draft key; the newest one for a key takes inserted blocks. */
@@ -204,11 +193,30 @@ export function Composer(props: ComposerProps) {
   const caretRef = useRef<{ draftKey: string; start: number; end: number } | null>(null);
 
   const setDraft = (text: string) => actions.updateDraft(props.draftKey, (current) => ({ ...current, text }));
-  const appendAttachments = (images: Omit<DraftAttachment, "id">[]) => {
-    if (!images.length) return;
-    const added = images.map((image) => ({ ...image, id: nextAttachmentId() }));
-    actions.updateDraft(props.draftKey, (current) => ({ ...current, attachments: [...current.attachments, ...added] }));
+  /** Attaches the images that still fit in one message and returns the ones that do not. */
+  const appendAttachments = <T extends Omit<DraftAttachment, "id">>(images: T[]) => {
+    let total = (useStore.getState().drafts[props.draftKey]?.attachments ?? []).reduce((sum, image) => sum + image.size, 0);
+    const added: DraftAttachment[] = [];
+    const rejected: T[] = [];
+    for (const image of images) {
+      if (image.size > MAX_IMAGE_BYTES || total + image.size > MAX_MESSAGE_IMAGE_BYTES) {
+        rejected.push(image);
+        continue;
+      }
+      total += image.size;
+      added.push({ ...image, id: nextAttachmentId() });
+    }
+    if (added.length) {
+      actions.updateDraft(props.draftKey, (current) => ({ ...current, attachments: [...current.attachments, ...added] }));
+      actions.uploadAttachments(added);
+    }
+    return rejected;
   };
+
+  const connection = useStore((s) => s.connection);
+  useEffect(() => {
+    for (const attachment of attachments) void actions.loadAttachment(attachment);
+  }, [attachments, connection]);
 
   useEffect(() => {
     caretRef.current = null;
@@ -481,22 +489,27 @@ export function Composer(props: ComposerProps) {
 
   const addPaths = async (paths: string[]) => {
     const images = props.imageInput ? paths.filter((path) => IMAGE_NAME.test(path)) : [];
-    const read = await Promise.all(
-      images.map((path) =>
-        client()
-          .request("workspace.readFile", { cwd: "", path })
-          .then((result) => (result.content.kind === "image" ? { path, content: result.content } : null))
-          .catch(() => null),
-      ),
+    let tooLarge = false;
+    const handled = new Set<string>();
+    const added = await Promise.all(
+      images.map(async (path) => {
+        try {
+          const { id, mimeType, sizeBytes } = await addAttachment(path);
+          handled.add(path);
+          return [{ mimeType, size: sizeBytes, ref: id, url: "" }];
+        } catch (error) {
+          if (error instanceof AttachmentError && error.reason === "tooLarge") {
+            handled.add(path);
+            tooLarge = true;
+          }
+          return [];
+        }
+      }),
     );
-    const inline = read.flatMap((entry) => (entry ? [entry] : []));
-    appendAttachments(inline.map(({ content }) => ({
-      mimeType: content.mimeType,
-      data: content.base64,
-      url: `data:${content.mimeType};base64,${content.base64}`,
-    })));
-    const inlined = new Set(inline.map((entry) => entry.path));
-    mentionPaths(paths.filter((path) => !inlined.has(path)));
+    const rejected = appendAttachments(added.flat());
+    for (const { ref } of rejected) void removeAttachment(ref).catch(() => undefined);
+    if (tooLarge || rejected.length) toast.error(t("composer.imageTooLarge"));
+    mentionPaths(paths.filter((path) => !handled.has(path)));
   };
 
   const attach = () => {
@@ -523,7 +536,7 @@ export function Composer(props: ComposerProps) {
     );
   }, [props.readOnly]);
 
-  const addFiles = async (list: FileList | File[]) => {
+  const addFiles = (list: FileList | File[]) => {
     const all = [...list];
     const images = all.filter(isImageFile);
     if (images.length < all.length) toast.info(t("composer.filesNeedDesktop"));
@@ -532,11 +545,16 @@ export function Composer(props: ComposerProps) {
       toast.info(t("composer.noImages", { agent: props.agentName }));
       return;
     }
-    try {
-      appendAttachments(await Promise.all(images.map(readImage)));
-    } catch {
-      toast.error(t("composer.attachFailed"));
-    }
+    const supported = images.filter((file) => file.type === "" || IMAGE_TYPES.includes(file.type));
+    if (supported.length < images.length) toast.error(t("composer.imageType"));
+    const rejected = appendAttachments(supported.map((file) => ({
+      mimeType: file.type,
+      size: file.size,
+      blob: file,
+      url: URL.createObjectURL(file),
+    })));
+    for (const { url } of rejected) URL.revokeObjectURL(url);
+    if (rejected.length) toast.error(t("composer.imageTooLarge"));
   };
 
   const hasContent = draft.trim().length > 0 || attachments.length > 0;
@@ -552,12 +570,18 @@ export function Composer(props: ComposerProps) {
   const submit = async () => {
     if (!canSend) return;
     const text = draft;
-    const content: ContentBlock[] = [];
-    if (text.trim()) content.push({ type: "text", text });
-    for (const image of attachments) content.push({ type: "image", mimeType: image.mimeType, data: image.data, uri: null });
-    for (const path of mentioned) if (text.includes(`@${path}`)) content.push({ type: "file", path, name: basename(path) });
     setSending(true);
     try {
+      const send = async () => {
+        const images = await Promise.all(
+          attachments.map(async (image) => attachmentBlock(await actions.uploadAttachment(image), image.mimeType)),
+        );
+        const content: ContentBlock[] = [];
+        if (text.trim()) content.push({ type: "text", text });
+        content.push(...images);
+        for (const path of mentioned) if (text.includes(`@${path}`)) content.push({ type: "file", path, name: basename(path) });
+        await props.onSubmit(content);
+      };
       const compact = props.agent?.capabilities.manualCompaction
         ? /^\/compact(?:\s+([\s\S]*))?$/.exec(text.trim())
         : null;
@@ -615,11 +639,11 @@ export function Composer(props: ComposerProps) {
         }else{
           if(props.switchingHarness)throw new Error("Finish switching to Codex with a normal message first");
           if(!argument||["show","status","pause","resume","clear"].includes(argument))throw new Error("Start a new goal with /goal <objective>");
-          await props.onSubmit(content);
+          await send();
         }
-      }else await props.onSubmit(content);
+      }else await send();
       actions.updateDraft(props.draftKey, (current) => {
-        const keptAttachments = current.attachments.filter((attachment) => !attachments.includes(attachment));
+        const keptAttachments = current.attachments.filter(({ id }) => !attachments.some((sent) => sent.id === id));
         if (current.text === text) {
           if (caretRef.current?.draftKey === props.draftKey) {
             caretRef.current = { draftKey: props.draftKey, start: 0, end: 0 };
@@ -639,7 +663,7 @@ export function Composer(props: ComposerProps) {
         return { ...current, attachments: keptAttachments };
       });
     } catch (error) {
-      toast.error(errorMessage(error));
+      toast.error(attachmentErrorMessage(error));
     } finally {
       setSending(false);
     }
@@ -831,14 +855,19 @@ export function Composer(props: ComposerProps) {
           <div className="flex flex-wrap gap-2 px-3 pt-3">
             {attachments.map((attachment) => (
               <div key={attachment.id} className="group/attachment relative">
-                <button
-                  type="button"
-                  aria-label={t("image.expand")}
-                  onClick={() => actions.openLightbox({ src: attachment.url, alt: t("item.image") })}
-                  className="block cursor-zoom-in rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  <img src={attachment.url} alt="" className="size-14 rounded-lg border object-cover" />
-                </button>
+                {attachment.url ? (
+                  <button
+                    type="button"
+                    aria-label={t("image.expand")}
+                    aria-busy={!attachment.ref}
+                    onClick={() => actions.openLightbox({ src: attachment.url, alt: t("item.image") })}
+                    className="block cursor-zoom-in rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <img src={attachment.url} alt="" className={cn("size-14 rounded-lg border object-cover", !attachment.ref && "opacity-60")} />
+                  </button>
+                ) : (
+                  <div role="img" aria-label={t("item.image")} className="size-14 rounded-lg border bg-muted" />
+                )}
                 <button
                   type="button"
                   aria-label={t("composer.removeAttachment")}
@@ -980,6 +1009,7 @@ export function Composer(props: ComposerProps) {
           <input
             ref={fileInputRef}
             type="file"
+            accept={IMAGE_TYPES.join(",")}
             multiple
             hidden
             onChange={(event) => {

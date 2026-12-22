@@ -1,7 +1,10 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ThreadSummary } from "~/api/types";
 
-const { request } = vi.hoisted(() => ({ request: vi.fn() }));
+const { request, readAttachment } = vi.hoisted(() => ({ request: vi.fn(), readAttachment: vi.fn() }));
+vi.mock("~/api/attachments", async (original) => ({
+  ...await original<typeof import("~/api/attachments")>(), readAttachment,
+}));
 vi.mock("~/api/client", () => ({ client: () => ({ request }), authApi: () => ({}) }));
 
 vi.stubGlobal("window", { addEventListener: vi.fn() });
@@ -41,6 +44,7 @@ function summary(nativeId: string): ThreadSummary {
 
 beforeEach(() => {
   request.mockReset();
+  readAttachment.mockReset();
   useStore.setState({ drafts: {}, threads: {}, open: {}, route: { view: "empty" } });
   actions.updateDraft(projectKey, (draft) => ({ ...draft, text: "Unsent project draft" }));
   actions.updateDraft(sourceId, (draft) => ({ ...draft, text: "Unsent source draft" }));
@@ -86,5 +90,29 @@ describe("history edit draft isolation", () => {
     expect(useStore.getState().drafts[fork.id]).toMatchObject({ text: "Later edit", mentioned: ["docs/API.md"] });
     expect(useStore.getState().drafts[sourceId]?.text).toBe("Unsent source draft");
     expect(useStore.getState().threads[sourceId]).toEqual(summary("before"));
+  });
+});
+
+describe("Handoff image receipt recovery", () => {
+  it("keeps the image and receipt when a pending upload preview has expired", async () => {
+    const { RpcFailure } = await import("~/api/protocol");
+    const { AttachmentError, attachmentBlock } = await import("~/api/attachments");
+    const key = "codex:image-receipt";
+    const image = { id: 103, mimeType: "image/png", ref: "private-ref", url: "", size: 42 };
+    actions.updateDraft(key, (draft) => ({ ...draft, text: "Check", attachments: [image] }));
+    const blocks = [...message("Check"), attachmentBlock(image.ref, image.mimeType)];
+    request.mockRejectedValueOnce(new RpcFailure("disconnected", "Lost acknowledgement"))
+      .mockRejectedValueOnce(new RpcFailure("delivery_unknown", "No receipt"));
+    await expect(actions.handoffTurn(key, "pi", blocks, {})).rejects.toThrow();
+    const id = request.mock.calls[0]![1].clientMessageId;
+    expect(typeof id).toBe("string");
+    readAttachment.mockRejectedValueOnce(new AttachmentError("gone", "Preview expired"));
+    await actions.loadAttachment(image);
+    expect(useStore.getState().drafts[key]?.attachments).toEqual([image]);
+    expect(useStore.getState().draftNotices[key]).toBe("imagesLost");
+    await expect(actions.handoffTurn(key, "pi", blocks, {})).rejects.toThrow();
+    expect(request.mock.calls.filter(([method]) => method === "handoff.turn")).toHaveLength(2);
+    expect(request.mock.calls[1]![1]).toMatchObject({ clientMessageId: id, recoverOnly: true, content: blocks });
+    expect(useStore.getState().unconfirmedDrafts[key]).toBe(true);
   });
 });

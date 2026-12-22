@@ -590,13 +590,8 @@ impl Live {
                 }
             }
             "thread/tokenUsage/updated" => {
-                let usage = &params["tokenUsage"];
-                let window = usage["modelContextWindow"].as_u64();
-                state.usage.last_turn = mapping::tokens(&usage["last"], window).map(|mut last| {
-                    last.context_used = usage["last"]["totalTokens"].as_u64();
-                    last
-                });
-                state.usage.total = mapping::tokens(&usage["total"], window);
+                (state.usage.last_turn, state.usage.total) =
+                    mapping::thread_usage(&params["tokenUsage"]);
                 if turn.is_some() && state.active.as_deref() == turn {
                     if let (Some(total), Some(last)) =
                         (state.usage.total.clone(), state.usage.last_turn.clone())

@@ -885,23 +885,7 @@ impl Rpc {
         Ok(AgentOptions { options, commands })
     }
     async fn prompt(&self, blocks: Vec<ContentBlock>, during_turn: bool) -> Result<()> {
-        let mut text = Vec::new();
-        let mut images = Vec::new();
-        for block in blocks {
-            match block {
-                ContentBlock::Text { text: s } => text.push(s),
-                ContentBlock::File { path, .. } => text.push(format!("@{path}")),
-                ContentBlock::Image {
-                    mime_type,
-                    data: Some(data),
-                    ..
-                } => images.push(json!({"type":"image","mimeType":mime_type,"data":data})),
-                ContentBlock::Image { .. } => return Err(bad("Pi requires inline image data")),
-            }
-        }
-        let mut command = json!({
-            "type":"prompt","message":text.join("\n"),"images":images,"streamingBehavior":"steer"
-        });
+        let mut command = pi_prompt(blocks)?;
         if during_turn {
             return self.request(command).await.map(|_| ());
         }
@@ -912,6 +896,27 @@ impl Rpc {
         // can attach the event sink before waiting on the native response.
         self.write(&command).await
     }
+}
+
+/// A native Pi prompt; uploaded images are resolved for the sending device before this boundary.
+fn pi_prompt(blocks: Vec<ContentBlock>) -> Result<Value> {
+    let mut text = Vec::new();
+    let mut images = Vec::new();
+    for block in blocks {
+        match block {
+            ContentBlock::Text { text: s } => text.push(s),
+            ContentBlock::File { path, .. } => text.push(format!("@{path}")),
+            ContentBlock::Image {
+                mime_type,
+                data: Some(data),
+                ..
+            } => images.push(json!({"type":"image","mimeType":mime_type,"data":data})),
+            ContentBlock::Image { .. } => return Err(bad("Pi requires inline image data")),
+        }
+    }
+    Ok(json!({
+        "type":"prompt","message":text.join("\n"),"images":images,"streamingBehavior":"steer"
+    }))
 }
 
 pub(crate) struct PiAgent {
@@ -1261,9 +1266,32 @@ impl Session for PiSession {
 
 #[cfg(test)]
 mod tests {
-    use super::native_queue;
+    use super::{native_queue, pi_prompt};
     use serde_json::json;
     use verre_proto::ContentBlock;
+
+    #[test]
+    fn native_image_prompt_requires_resolved_bytes_and_keeps_steering() {
+        let image = |data: Option<&str>, uri: Option<&str>| ContentBlock::Image {
+            mime_type: "image/gif".into(),
+            data: data.map(str::to_owned),
+            uri: uri.map(str::to_owned),
+        };
+        let blocks = vec![
+            ContentBlock::Text {
+                text: "Describe it".into(),
+            },
+            image(Some("R0lGODlh"), None),
+        ];
+        assert_eq!(
+            pi_prompt(blocks).unwrap(),
+            json!({
+                "type":"prompt", "message":"Describe it", "streamingBehavior":"steer",
+                "images":[{"type":"image", "mimeType":"image/gif", "data":"R0lGODlh"}]
+            })
+        );
+        assert!(pi_prompt(vec![image(None, Some("verre-attachment:missing"))]).is_err());
+    }
 
     #[test]
     fn native_queue_maps_steering_then_follow_ups() {

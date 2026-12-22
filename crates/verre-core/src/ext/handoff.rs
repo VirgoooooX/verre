@@ -935,7 +935,12 @@ fn context(
     (text, keys, stats)
 }
 
-pub(crate) async fn turn(core: &Arc<Core>, params: TurnParams, key: String) -> Result<TurnResult> {
+pub(crate) async fn turn(
+    core: &Arc<Core>,
+    params: TurnParams,
+    device_message: (String, String),
+) -> Result<TurnResult> {
+    let key = serde_json::to_string(&device_message).map_err(internal)?;
     let _guard = core.handoff_operations.lock().await;
     let g = group(core, &params.thread_id);
     if let Some(receipt) = core
@@ -1116,7 +1121,8 @@ pub(crate) async fn turn(core: &Arc<Core>, params: TurnParams, key: String) -> R
         return Err(bad_request("Send a normal message to complete the harness switch before invoking a native slash command"));
     }
     let marker = crate::home::secret(16)?;
-    let mut wire = params.content.clone();
+    let mut wire =
+        crate::attachments::resolve_message(core, &device_message.0, params.content).await?;
     if switching && !keys.is_empty() {
         let prefix = format!(
             "{}{}{}",
@@ -1761,7 +1767,7 @@ mod roundtrip_tests {
         let first = turn(
             &core,
             params("beta", "continue 481936", false),
-            "first".into(),
+            ("local".into(), "first".into()),
         )
         .await
         .unwrap();
@@ -1778,7 +1784,7 @@ mod roundtrip_tests {
         let retry = turn(
             &core,
             params("beta", "continue 481936", true),
-            "first".into(),
+            ("local".into(), "first".into()),
         )
         .await
         .unwrap();
@@ -1787,7 +1793,7 @@ mod roundtrip_tests {
         let back = turn(
             &core,
             params("alpha", "verify 900012", false),
-            "back".into(),
+            ("local".into(), "back".into()),
         )
         .await
         .unwrap();
@@ -1795,9 +1801,13 @@ mod roundtrip_tests {
         assert!(prompt(&a, 1).contains("continue 481936"));
         assert!(!prompt(&a, 1).contains("goal 735120"));
         idle(&core, &anchor, 2).await;
-        let again = turn(&core, params("beta", "finish", false), "again".into())
-            .await
-            .unwrap();
+        let again = turn(
+            &core,
+            params("beta", "finish", false),
+            ("local".into(), "again".into()),
+        )
+        .await
+        .unwrap();
         assert_eq!(again.thread.id, beta);
         assert!(prompt(&b, 1).contains("verify 900012"));
         assert!(!prompt(&b, 1).contains("goal 735120"));
@@ -1834,6 +1844,128 @@ mod roundtrip_tests {
             assert_eq!(branch.context.matches("goal 735120").count(), 1);
             assert_eq!(branch.context.contains("continue 481936"), include_item);
             assert!(!branch.context.contains("verify 900012"));
+        }
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn images_belong_to_the_sending_device_and_only_the_current_turn() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+
+        let temp = tempfile::tempdir().unwrap();
+        let cwd = temp.path().join("project");
+        std::fs::create_dir(&cwd).unwrap();
+        let home = crate::home::Home::open(temp.path().join("verre"), temp.path().into()).unwrap();
+        let a = Arc::new(Native::default());
+        let b = Arc::new(Native::default());
+        let registry = crate::registry::Registry::new([
+            Arc::new(TestAgent {
+                id: "alpha",
+                native: a.clone(),
+            }) as Arc<dyn Agent>,
+            Arc::new(TestAgent {
+                id: "beta",
+                native: b.clone(),
+            }) as Arc<dyn Agent>,
+        ])
+        .unwrap();
+        let core = Core::new(home, registry);
+        let (root, _) = core
+            .start(ThreadStartParams {
+                agent_id: "alpha".into(),
+                cwd: cwd.to_string_lossy().into(),
+                content: text("First member"),
+                options: BTreeMap::new(),
+                client_message_id: None,
+                recover_only: None,
+            })
+            .await
+            .unwrap();
+        idle(&core, &root.id, 1).await;
+        let image = b"GIF89a current turn";
+        let Ok(stored) = crate::attachments::store(&core.home, "local", image).unwrap() else {
+            panic!("rejected GIF fixture");
+        };
+        let message = |agent: &str, with_image: bool, recover_only: bool| {
+            let mut content = text("Continue");
+            if with_image {
+                content.push(ContentBlock::Image {
+                    mime_type: "image/png".into(),
+                    data: None,
+                    uri: Some(format!("verre-attachment:{}", stored.id)),
+                });
+            }
+            TurnParams {
+                thread_id: root.id.clone(),
+                agent_id: agent.into(),
+                content,
+                options: BTreeMap::new(),
+                client_message_id: None,
+                recover_only: Some(recover_only),
+            }
+        };
+        let receipt = |device: &str, id: &str| (device.to_owned(), id.to_owned());
+        let err = turn(
+            &core,
+            message("beta", true, false),
+            receipt("other-device", "one"),
+        )
+        .await
+        .err()
+        .unwrap();
+        assert_eq!(err.code, verre_proto::rpc::ErrorCode::NotFound);
+        assert!(b.prompts.lock().unwrap().is_empty());
+        let sent = turn(&core, message("beta", true, false), receipt("local", "one"))
+            .await
+            .unwrap();
+        idle(&core, &sent.thread.id, 1).await;
+        // Continuing the current member of an existing group also uses handoff.turn.
+        turn(&core, message("beta", true, false), receipt("local", "two"))
+            .await
+            .unwrap();
+        idle(&core, &sent.thread.id, 2).await;
+        for blocks in b.prompts.lock().unwrap().iter() {
+            assert_eq!(
+                blocks
+                    .iter()
+                    .filter(|block| matches!(block, ContentBlock::Image { .. }))
+                    .count(),
+                1
+            );
+            assert!(blocks.iter().any(|block| matches!(block, ContentBlock::Image { mime_type, data: Some(data), uri: None } if mime_type == "image/gif" && data == &STANDARD.encode(image))));
+        }
+        crate::attachments::remove(&core.home, "local", &stored.id).unwrap();
+        for recover in [true, false] {
+            let confirmed = turn(
+                &core,
+                message("beta", true, recover),
+                receipt("local", "two"),
+            )
+            .await
+            .unwrap();
+            assert_eq!(confirmed.thread.id, sent.thread.id);
+        }
+        let err = turn(
+            &core,
+            message("beta", true, true),
+            receipt("local", "unknown"),
+        )
+        .await
+        .err()
+        .unwrap();
+        assert_eq!(err.code, verre_proto::rpc::ErrorCode::DeliveryUnknown);
+        assert_eq!(b.prompts.lock().unwrap().len(), 2);
+        turn(
+            &core,
+            message("alpha", false, false),
+            receipt("local", "back"),
+        )
+        .await
+        .unwrap();
+        idle(&core, &root.id, 2).await;
+        {
+            let prompts = a.prompts.lock().unwrap();
+            assert!(prompts[1].iter().all(|block| matches!(block, ContentBlock::Text { text } if !text.contains(&STANDARD.encode(image)) && !text.contains("verre-attachment:"))));
         }
         core.shutdown().await;
     }
@@ -1887,7 +2019,7 @@ mod roundtrip_tests {
                 client_message_id: None,
                 recover_only: Some(false),
             },
-            "ab".into(),
+            ("local".into(), "ab".into()),
         )
         .await
         .unwrap();
@@ -1902,7 +2034,7 @@ mod roundtrip_tests {
                 client_message_id: None,
                 recover_only: Some(false),
             },
-            "bc".into(),
+            ("local".into(), "bc".into()),
         )
         .await
         .unwrap();
@@ -1922,7 +2054,7 @@ mod roundtrip_tests {
                 client_message_id: None,
                 recover_only: None,
             },
-            "ca".into(),
+            ("local".into(), "ca".into()),
         )
         .await
         .unwrap();
@@ -1982,7 +2114,7 @@ mod roundtrip_tests {
                 client_message_id: None,
                 recover_only: Some(false),
             },
-            "hop2".into(),
+            ("local".into(), "hop2".into()),
         )
         .await
         .unwrap();
@@ -1999,7 +2131,7 @@ mod roundtrip_tests {
                 client_message_id: None,
                 recover_only: Some(false),
             },
-            "hop3".into(),
+            ("local".into(), "hop3".into()),
         )
         .await
         .unwrap();
@@ -2015,7 +2147,7 @@ mod roundtrip_tests {
                 client_message_id: None,
                 recover_only: Some(false),
             },
-            "hop4".into(),
+            ("local".into(), "hop4".into()),
         )
         .await
         .unwrap();

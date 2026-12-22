@@ -1,3 +1,4 @@
+import { resolve } from "./attachments";
 import type {
   AgentInfo,
   ContentBlock,
@@ -418,6 +419,7 @@ export class MockTransport implements Transport {
       { kind: "index" as const, bytes: 201_000_000 },
       { kind: "browser" as const, bytes: 126_000_000 },
       { kind: "diagnostics" as const, bytes: this.diagnosticsCleared ? 270_000 : 31_400_000 },
+      { kind: "attachments" as const, bytes: 6_300_000 },
       { kind: "other" as const, bytes: 1_100_000 },
     ];
     return {
@@ -602,6 +604,7 @@ export class MockTransport implements Transport {
 
   private handoffGroups: string[][] = [];
   private handoffActive = new Map<string, string>();
+  private handoffReceipts = new Map<string, { anchor: string; agent: string; thread: ThreadSummary }>();
   private threadDefaults(agentId: string, cwd: string, selected: Record<string, string | undefined>) {
     const policy = this.settings.agentDefaults[agentId];
     const defaults = policy?.options ?? {};
@@ -620,23 +623,31 @@ export class MockTransport implements Transport {
       const members = this.handoffGroups.find((group) => group.includes(threadId)) ?? [threadId];
       return { anchor: members[0]!, members, active: this.handoffActive.get(members[0]!) ?? members[0]!, markers: [] };
     },
-    "handoff.turn": (params) => {
+    "handoff.turn": async (params) => {
       const members = this.handoffGroups.find((group) => group.includes(params.threadId)) ?? [params.threadId];
       const anchor = members[0]!;
+      const receipt = this.handoffReceipts.get(params.clientMessageId);
+      if (receipt) {
+        if (receipt.anchor !== anchor || receipt.agent !== params.agentId) throw new RpcFailure("bad_request", "Receipt belongs to another conversation or agent");
+        return { thread: receipt.thread, group: { anchor, members: [...members], active: this.handoffActive.get(anchor) ?? anchor, markers: [] }, omitted: 0 };
+      }
+      if (params.recoverOnly) throw new RpcFailure("delivery_unknown", "No matching delivery receipt");
+      const content = await resolve(params.content);
       const id = [...members].reverse().find((id) => id.startsWith(params.agentId + ":") && this.thread(id).summary.resumable);
       let thread;
       if (id) {
         const target = this.thread(id);
         if (!target.summary.resumable || this.runs.has(id)) throw new RpcFailure("busy", "Target unavailable");
         target.options = target.options.map((o) => ({...o, currentValue: params.options[o.id] ?? o.currentValue}));
-        setTimeout(() => void this.runTurn(target, params.content), 10);
+        setTimeout(() => void this.runTurn(target, content), 10);
         thread = target.summary;
       } else {
-        thread = this.startThread({ agentId: params.agentId, cwd: this.thread(anchor).summary.cwd ?? "", content: params.content, options: params.options }).thread;
+        thread = this.startThread({ agentId: params.agentId, cwd: this.thread(anchor).summary.cwd ?? "", content, options: params.options }).thread;
         if (members.length === 1) this.handoffGroups.push(members);
         members.push(thread.id);
       }
       this.handoffActive.set(anchor, thread.id);
+      this.handoffReceipts.set(params.clientMessageId, { anchor, agent: params.agentId, thread });
       return { thread, group: { anchor, members: [...members], active: thread.id, markers: [] }, omitted: 0 };
     },
     "handoff.link": ({ sourceId, targetId }) => {
@@ -891,12 +902,13 @@ export class MockTransport implements Transport {
       }
       return { turns };
     },
-    "threads.start": (params) => this.startThread(params),
-    "threads.send": (params) => {
+    "threads.start": async (params) => this.startThread({ ...params, content: await resolve(params.content) }),
+    "threads.send": async (params) => {
+      const content = await resolve(params.content);
       const thread = this.thread(params.threadId);
       if (!thread.summary.resumable) throw new RpcFailure("not_resumable", "This session is read-only history");
       if (this.runs.has(params.threadId)) throw new RpcFailure("busy", "A turn is already running");
-      setTimeout(() => void this.runTurn(thread, params.content), 10);
+      setTimeout(() => void this.runTurn(thread, content), 10);
       return {};
     },
     "threads.cancelQueued": () => ({ cancelled: null }),

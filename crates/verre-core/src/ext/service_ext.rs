@@ -430,7 +430,22 @@ pub(crate) fn sync_refreshed_agent_cache(
                     return false;
                 }
             }
-            merge_model_choices(&mut value.options, &result.options);
+            // Cache entries configure new sessions; historical choices belong only to an open
+            // thread. A retired current value must never be advertised here as still selectable.
+            if let Some(previous) = value
+                .options
+                .iter_mut()
+                .find(|option| option.category == ConfigCategory::Model && option.id == model.id)
+            {
+                if !model
+                    .choices
+                    .iter()
+                    .any(|choice| choice.value == previous.current_value)
+                {
+                    return false;
+                }
+                previous.choices.clone_from(&model.choices);
+            }
         }
         true
     });
@@ -743,11 +758,18 @@ mod tests {
             serde_json::json!(["codex", v, "/proj-a", {}]).to_string(),
             make("gpt", &["gpt"]),
         );
+        let implicit_retired =
+            serde_json::json!(["pi", v, "/proj-c", {"thinking": "high"}]).to_string();
+        state.options.insert(
+            implicit_retired.clone(),
+            make("removed", &["m1", "removed"]),
+        );
         let fresh_key = serde_json::json!(["pi", v, "/proj-a", {}]).to_string();
         let fresh = make("m1", &["m1", "m2", "m3"]);
         sync_refreshed_agent_cache(&mut state, "pi", v, &fresh_key, &fresh);
 
         assert!(state.options.contains_key(&fresh_key));
+        assert!(!state.options.contains_key(&implicit_retired));
         assert!(!state
             .options
             .contains_key(&serde_json::json!(["pi", v, "/proj-b", {}]).to_string()));

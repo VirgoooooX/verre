@@ -412,7 +412,7 @@ try {
   })()`);
   await textOnScreen("Add other files from the desktop app on this machine.");
   await send("DOM.setFileInputFiles", { nodeId: attachmentInput, files: [imagePath] });
-  await waitFor(() => evaluate(`document.querySelector('img[src^="data:image/png"]')?.naturalWidth === 1`), "attachment preview");
+  await waitFor(() => evaluate(`document.querySelector('[aria-busy="false"] > img[src^="blob:"]')?.naturalWidth === 1`), "attachment preview");
   await sendPrompt("Browser regression prompt");
   await textOnScreen("Confirm?");
   assert.equal(await evaluate("window.completionNotifications"), 0, "startup idle status cannot send a completion notification");
@@ -704,6 +704,29 @@ try {
   await textOnScreen("Keep an active thread visible through filters");
   await tap('button[aria-label="Stop"]');
   await waitFor(() => evaluate(`document.documentElement.scrollWidth <= window.innerWidth`), "mobile viewport without horizontal overflow");
+  await send("Network.enable");
+  await send("Network.setBlockedURLs", { urls: ["*/api/attachments*"] });
+  const pastedBefore = await evaluate(`document.querySelectorAll('img[alt="Image"]').length`);
+  const pastedImage = `document.querySelector('img[alt=""][src^="blob:"]')?.naturalWidth === 1`;
+  await evaluate(`(() => {
+    const bytes = Uint8Array.from(atob(${JSON.stringify(readFileSync(imagePath).toString("base64"))}), (char) => char.charCodeAt(0));
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(new File([bytes], "pasted.png", { type: "image/png" }));
+    document.querySelector("textarea").dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  })()`);
+  await waitFor(() => evaluate(pastedImage), "pasted image preview");
+  await tap("textarea");
+  await send("Input.insertText", { text: "Pasted image after a lost connection" });
+  await tap('button[aria-label="Send"]');
+  await textOnScreen("Couldn’t upload the image. Check the connection, then send again.");
+  assert(await evaluate(pastedImage), "A failed upload keeps the image in the draft");
+  assert.equal(await evaluate(`document.querySelector("textarea").value`), "Pasted image after a lost connection", "A failed upload keeps the text");
+  assert(await evaluate(`document.documentElement.scrollWidth <= window.innerWidth`), "An attached image fits a phone");
+  await send("Network.setBlockedURLs", { urls: [] });
+  await tap('button[aria-label="Send"]');
+  await waitFor(() => evaluate(`!document.querySelector("textarea").value && !(${pastedImage})`), "the retried message leaves the composer");
+  await waitFor(() => evaluate(`document.querySelectorAll('img[alt="Image"]').length === ${pastedBefore} + 1`), "sent pasted image");
+  await tap('button[aria-label="Stop"]');
   await send("Emulation.setTouchEmulationEnabled", { enabled: false });
   await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   const notePath = join(profile, "attachment notes.txt");
@@ -743,7 +766,7 @@ try {
   await textOnScreen("Keep an active thread visible through filters");
   await waitFor(() => evaluate("window.desktopDropReady?.()"), "desktop file drop subscription");
   await evaluate(`dropDesktopFiles(${JSON.stringify([imagePath])})`);
-  const composerImage = `document.querySelector('img[alt=""][src^="data:image/png"]')?.naturalWidth === 1`;
+  const composerImage = `document.querySelector('img[alt=""][src^="blob:"]')?.naturalWidth === 1`;
   await waitFor(() => evaluate(composerImage), "native bridge image preview");
   await click('button[aria-label="Add"]');
   await click('[role="menuitem"]', "Attach");
@@ -755,11 +778,32 @@ try {
   await evaluate(`history.back()`);
   await waitFor(() => evaluate(composerImage), "original attachment after navigating back");
   await waitFor(() => evaluate(`document.querySelector("textarea")?.value.includes(${JSON.stringify(`@${notePath}`)})`), "native file mention in the original draft");
+  const largeImage = (name, size) => {
+    const path = join(profile, name);
+    const image = readFileSync(imagePath);
+    writeFileSync(path, Buffer.concat([image, Buffer.alloc(size - image.length, 7)]));
+    return path;
+  };
+  const previews = `[...document.querySelectorAll('img[alt=""][src^="blob:"]')].filter((image) => image.naturalWidth === 1).length`;
+  const sentImages = `[...document.querySelectorAll('img[alt="Image"]')].filter((image) => image.naturalWidth === 1).length`;
+  const sentBefore = await evaluate(sentImages);
+  await evaluate(`dropDesktopFiles(${JSON.stringify([largeImage("too-large.png", 20 * 1024 * 1024 + 1)])})`);
+  await textOnScreen("Images can be up to 20 MB each");
+  assert(!await evaluate(`document.querySelector("textarea").value.includes("too-large")`), "An image over the limit must not turn into a path");
+  const largeImages = [1, 2, 3, 4, 5].map((index) => largeImage(`large-${index}.png`, 5 * 1024 * 1024));
+  await evaluate(`dropDesktopFiles(${JSON.stringify(largeImages)})`);
+  await waitFor(() => evaluate(`${previews} === 5`), "the small image and the four large ones that fit in one message");
+  const beforeImageReload = await evaluate("performance.timeOrigin");
+  await send("Page.reload");
+  await waitFor(() => evaluate(`performance.timeOrigin !== ${beforeImageReload}`), "new document for image restoration");
+  await waitFor(() => evaluate(`${previews} === 5`), "restored draft images");
   await click("textarea");
   await press("End", 35);
   await send("Input.insertText", { text: "Desktop attachment regression" });
   await press("Enter", 13);
   await textOnScreen("Desktop attachment regression");
+  await waitFor(() => evaluate(`${sentImages} === ${sentBefore} + 5`), "sent large images");
+  assert.equal(await evaluate(previews), 0, "sent images leave the composer");
   await waitFor(() => evaluate(`[...document.querySelectorAll(".truncate")].some((node) => node.textContent === ${JSON.stringify(notePath)})`), "sent path attachment");
   await click('button[aria-label="Stop"]');
   await sendPrompt("Request approval before stop");
@@ -956,7 +1000,7 @@ try {
     assert.equal(await lostToastCount(), 1, "one disconnect reports a batch of failed requests once");
     await click("button", "Allow once");
     await textOnScreen("Fake stream");
-    await waitFor(() => evaluate(`!document.body.innerText.includes("Confirm?")`), "approval after reconnect");
+    await waitFor(() => evaluate(`!document.querySelector("[data-docked-request]")`), "approval after reconnect");
     await waitFor(() => evaluate(`!document.querySelector('button[aria-label="Stop"]')`), "turn completion after reconnect");
 
     await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
@@ -1198,7 +1242,7 @@ try {
       return { targetId, sessionId };
     };
     const reopened = await openRemoteTab();
-    await textOnScreen("Browser regression prompt");
+    await textOnScreen("Request approval before stop");
     assert.equal(await evaluate('sessionStorage.getItem("verre:session")'), null, "the reopened tab starts with fresh tab storage");
     await click("textarea");
     await send("Input.insertText", { text: "Draft while remote access is stopped" });
@@ -1250,7 +1294,7 @@ try {
     assert.notEqual(await evaluate('sessionStorage.getItem("verre:session")'), null, "temporary session stays in the tab");
     assert.equal(await evaluate('localStorage.getItem("verre:remote-session")'), null);
     await send("Page.navigate", { url: `${origin}/t/fake%3Alive?lang=en` });
-    await textOnScreen("Browser regression prompt");
+    await textOnScreen("Request approval before stop");
     await send("Target.closeTarget", { targetId: temporary.targetId }, null);
     await openRemoteTab();
     await textOnScreen("Connect to Verre X");

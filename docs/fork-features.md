@@ -1,6 +1,6 @@
 # Verre X active fork features and optimizations
 
-This document is the current-state inventory of Verre X `0.7.12` features, optimizations, and regression invariants relative to the selectively synced [upstream v0.7.12 commit](https://github.com/EveningStudy/verre/commit/b8abadec4993811984d95bdfaed6cdb54a57e5d1) (`b8abade`).
+This document is the current-state inventory of Verre X `0.7.13` features, optimizations, and regression invariants relative to the selectively synced [upstream v0.7.13 commit](https://github.com/EveningStudy/verre/commit/984d67087f9845754eeb107adead6c673d486945) (`984d6708`).
 
 - **Sync decision policy:**
   - Preserve every active fork optimization and regression invariant below.
@@ -22,6 +22,8 @@ This document is the current-state inventory of Verre X `0.7.12` features, optim
 - **ACP turn-specific branching:** For an Antigravity/Kiro reply, take the checkpoint from its completed native turn, not from the reply's ACP display grouping. For editing, take the checkpoint from the previous completed turn using upstream's validation. If there is no valid checkpoint, keep the confirmed Handoff fallback and offer a supported whole-session fork only when appropriate.
 - **Notification & badge deduplication:** [notifications.ts](../apps/web/src/lib/notifications.ts) resolves group members to their canonical anchor (`canonicalBadgeThreadId`) and excludes internal/parent threads so handoff members never double-count badges or unread alerts.
 
+- **Attachment ownership and delivery:** A Handoff switch or continuation expands uploaded references only in the current user input. Do not transfer image bytes or reusable image references in a historical handoff excerpt. On retry consult the sending device's receipt before looking up an image that may already have been removed. Do not discard the pending receipt when a restored preview is gone.
+
 ## 2. Native Pi adapter
 
 - **Direct stdio RPC & history:** [pi.rs](../crates/verre-core/src/ext/pi.rs), [pi/history.rs](../crates/verre-core/src/ext/pi/history.rs), `AgentKind::Pi` in [verre-proto](../crates/verre-proto/src/lib.rs). Runs `pi --mode rpc`, reads native history read-only (emitting `Reasoning` before `AgentMessage` to match native block and streaming order), and supports native branching, cloning, and compaction.
@@ -34,6 +36,8 @@ This document is the current-state inventory of Verre X `0.7.12` features, optim
 - **Directory browsing in `@` mention menu:** [files.rs](../crates/verre-core/src/files.rs), [Composer.tsx](../apps/web/src/components/chat/Composer.tsx), `FsFindParams` / `FsFindResult` in [rpc.rs](../crates/verre-proto/src/rpc.rs). Supports browsing workspace directories inside the composer `@` menu and removes the active `@` file mention when cancelling.
 - **Slash-command menu:** [Composer.tsx](../apps/web/src/components/chat/Composer.tsx) shows the slash only in command names, without the duplicate row icon. Toolbar activation and keyboard selection are unchanged.
 - **No built-in voice engine:** Removes upstream offline dictation, custom transcription endpoints, microphone controls, and `crates/verre-core/src/voice*` / `VoiceButton.tsx` / `audioRecorder.ts`. System dictation and IMEs work directly in the composer; older config files containing voice settings remain readable.
+
+- **Fresh catalogs:** A retired model can remain labelled in its own open conversation; it must not be offered for a different new session by the options cache. Do not silently replace an explicit model or permissions to make a send succeed. Preserve model-specific reasoning, favorites and project permission defaults.
 
 ## 4. Interactive question forms
 
@@ -100,5 +104,7 @@ Capabilities originally built in Verre X that now use upstream implementations. 
 | Windows WebView2 native title-bar dragging | `0.7.7` (`f4ca3bc`, `5d0fac5`) | Uses upstream `app-region` hit testing; Verre X retains its custom title-bar and drawer geometry around the shared implementation. |
 | Rediscover enabled missing agent binaries | `0.7.10` (`9c41af2`) | After a binary appears, visible clients receive a refreshed snapshot without restarting; live sessions stay attached. Pi remains a native RPC adapter. |
 | Sidebar Markdown copy for unopened native threads | `0.7.11` (`4cf470b`) | Uses upstream history pagination and the shared UI action. The fork retains active-member resolution and exclusion of transferred context. |
+| HTTP attachments and persistent image drafts | `0.7.13` (`66880f1a`, `4a888cb5`) | Use the upstream transport, device-owned storage and draft references; Handoff, branch drafts and native Pi retain fork-specific delivery semantics. |
+| Codex context occupancy, partial ACP usage, and fresh model catalogs | `0.7.13` (`a09c7e37`, `0c7a9582`) | Never substitute a cumulative token count for occupancy or an ACP-advertised Antigravity window for native effective context. Preserve per-turn statistics, the fork picker/explicit options and the separate native quota probe (quiet invocation: `07e070ed`). |
 | Live Antigravity subagent linking | `0.7.12` ([`7cf1b51`](https://github.com/EveningStudy/verre/commit/7cf1b518b627c7b3d565f5c655b4519fb356b812)) | Only real spawns can claim a child. With a known parent, a matching prompt outranks a workspace/time coincidence; unresolved ties stay parent-only. A late tool link refreshes the open parent even with an unchanged child count. Keep fork ACP role titles, Codex spawn aliases/structured activity and Pi CLI eligibility. |
 | Native per-turn edit validation and draft restoration | `0.7.6` (`9b9a403`) | Shares the native checkpoint and pagination checks, branch RPC, confirmation guard, and composer focus with upstream. Verre X keeps non-destructive editing, Handoff choices, and isolated branch drafts. |

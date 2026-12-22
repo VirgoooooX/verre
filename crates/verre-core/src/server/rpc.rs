@@ -15,7 +15,7 @@ use super::{
     HttpState,
 };
 use crate::{
-    bad_request, files, internal,
+    attachments, bad_request, files, internal,
     service::{in_project, project_directory},
     sessions::Thread,
 };
@@ -285,6 +285,7 @@ async fn call(
             if !recover_only && client.remote() && !params.cwd.trim().is_empty() {
                 params.cwd = checked_cwd(state, &params.cwd)?;
             }
+            let device = client.device_key().to_owned();
             let (summary, thread) = if let Some(key) = key {
                 let (mut receipt, sender) = state.starts.reserve(key, recover_only)?;
                 if let Some(sender) = sender {
@@ -296,7 +297,10 @@ async fn call(
                             _ = stopping.wait_for(|stopping| *stopping) => {
                                 Err(AgentError::new(ErrorCode::Busy, "Verre is shutting down"))
                             }
-                            result = core.start(params) => result.map(|(summary, _)| summary.id),
+                            result = async {
+                                params.content = attachments::resolve_message(&core, &device, params.content).await?;
+                                core.start(params).await.map(|(summary, _)| summary.id)
+                            } => result,
                         };
                         sender.send_replace(Some(result));
                     });
@@ -310,6 +314,8 @@ async fn call(
                 let thread = core.thread(&id).await?;
                 (thread.snapshot(Some(1)).thread, thread)
             } else {
+                params.content =
+                    attachments::resolve_message(core, &device, params.content).await?;
                 core.start(params).await?
             };
             connection.subscribe(summary.id.clone(), thread, 0);
@@ -330,7 +336,7 @@ async fn call(
         "threads.rewindFiles" => output(core.rewind_thread_files(parse(params)?).await?),
         "threads.sideQuestion" => output(core.side_question(parse(params)?).await?),
         "threads.send" => {
-            let params: ThreadSendParams = parse(params)?;
+            let mut params: ThreadSendParams = parse(params)?;
             let recover_only = params.recover_only.unwrap_or_default();
             let key = client_message_key(client, params.client_message_id, recover_only)?;
             if recover_only {
@@ -345,6 +351,16 @@ async fn call(
                     Err(delivery_unknown())
                 };
             }
+            // An already accepted message may have released its draft image by the time a client retries.
+            if let Some(key) = &key {
+                if let Some(thread) = core.sessions.get(&params.thread_id) {
+                    if thread.confirm_send(key).await {
+                        return empty();
+                    }
+                }
+            }
+            params.content =
+                attachments::resolve_message(core, client.device_key(), params.content).await?;
             let thread = core.thread(&params.thread_id).await?;
             let sent = if let Some(key) = key {
                 let mut stopping = state.stopping.clone();

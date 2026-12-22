@@ -528,8 +528,8 @@ impl Core {
             .thread_defaults(&params.agent_id, Some(&cwd), &params.options, None)
             .await?;
         merge_thread_options(&params.agent_id, &mut options, params.options);
-        let (sink, events) = mpsc::unbounded_channel();
-        let session = self
+        let (sink, mut events) = mpsc::unbounded_channel();
+        let started = self
             .user_agent_call_on(&registry, &params.agent_id, || {
                 agent.start(
                     StartRequest {
@@ -540,8 +540,28 @@ impl Core {
                     sink.clone(),
                 )
             })
-            .await?;
+            .await;
         drop(sink);
+        let session = match started {
+            Ok(session) => session,
+            Err(error) => {
+                let mut offered = None;
+                while let Ok(event) = events.try_recv() {
+                    if let SessionEvent::Options(options) = event {
+                        offered = Some(options);
+                    }
+                }
+                if let Some(offered) = offered.filter(|offered| {
+                    models(offered).next().is_some()
+                        && options
+                            .iter()
+                            .any(|(id, value)| !offers_choice(offered, id, value))
+                }) {
+                    self.remember_refusal(&params.agent_id, &cwd, offered).await;
+                }
+                return Err(error);
+            }
+        };
         if session.native_id().is_empty() {
             session.detach().await;
             return Err(internal("Agent returned an empty native session id"));
@@ -2814,9 +2834,8 @@ impl Timeline {
     }
 
     fn update_usage(&mut self, usage: ThreadUsage) {
-        self.usage.total = usage.total;
-        self.usage.rate_limits = usage.rate_limits;
-        self.update_last_usage(usage.last_turn);
+        self.usage.rate_limits.clone_from(&usage.rate_limits);
+        self.merge_history_usage(usage);
     }
 
     fn update_last_usage(&mut self, snapshot: Option<TokenUsage>) {
@@ -3399,12 +3418,20 @@ impl Timeline {
 }
 
 /// Whether `options` are `before` with some options missing and none of their own, as an agent
-/// that lost its backend reports them. A catalog that changed brings options of its own, so it
-/// is remembered as reported.
+/// that lost its backend reports them. Such an agent has no models to offer: a list with models,
+/// or with options of its own, is what the account has now and is remembered as reported.
 pub(crate) fn offers_fewer(options: &[ConfigOption], before: &[ConfigOption]) -> bool {
     let has = |options: &[ConfigOption], id: &str| options.iter().any(|option| option.id == id);
-    before.iter().any(|old| !has(options, &old.id))
+    models(options).next().is_none()
+        && before.iter().any(|old| !has(options, &old.id))
         && options.iter().all(|option| has(before, &option.id))
+}
+
+pub(crate) fn models(options: &[ConfigOption]) -> impl Iterator<Item = &str> {
+    options
+        .iter()
+        .filter(|option| option.category == ConfigCategory::Model)
+        .flat_map(|option| option.choices.iter().map(|choice| choice.value.as_str()))
 }
 
 /// Whether `options` show `value` as the model; an agent that lost its backend offers no models.
@@ -4092,6 +4119,31 @@ mod tests {
     }
 
     #[test]
+    fn a_rate_limit_report_keeps_the_context_read_from_history() {
+        let mut state = Timeline::new(new_summary("codex", "t1", "t1".into(), None));
+        let context = |used| {
+            Some(TokenUsage {
+                context_used: Some(used),
+                context_window: Some(100),
+                ..TokenUsage::default()
+            })
+        };
+        state.merge_history_usage(ThreadUsage {
+            last_turn: context(50),
+            total: context(50),
+            ..ThreadUsage::default()
+        });
+        state.update_usage(ThreadUsage::default());
+        assert_eq!(state.usage.last_turn, context(50));
+        assert_eq!(state.usage.total, context(50));
+        state.update_usage(ThreadUsage {
+            last_turn: context(60),
+            ..ThreadUsage::default()
+        });
+        assert_eq!(state.usage.last_turn, context(60));
+    }
+
+    #[test]
     fn detach_rescan_preserves_live_turn_end_metadata_when_history_omits_it() {
         let mut state = Timeline::new(new_summary("claude", "c1", "c1".into(), None));
         let usage = TokenUsage {
@@ -4503,9 +4555,16 @@ mod tests {
         assert_eq!(remembered(&core), all);
         thread.handle(
             generation,
-            SessionEvent::Options(options(&["model", "mode"], "pro")),
+            SessionEvent::Options(options(&["thought_level", "mode"], "")),
         );
         assert_eq!(remembered(&core), all);
+
+        // Models show that the agent has its backend, so the options missing next to them are gone.
+        thread.handle(
+            generation,
+            SessionEvent::Options(options(&["model", "mode"], "pro")),
+        );
+        assert_eq!(remembered(&core), ["model", "mode"]);
     }
 
     #[tokio::test]
@@ -4664,7 +4723,7 @@ mod tests {
             .set_thread_options("antigravity:c1", &options(&all, "pro"))
             .unwrap();
         let (thread, generation) = attached(&core);
-        let two = options(&["model", "mode"], "pro");
+        let two = options(&["thought_level", "mode"], "");
         thread.handle(generation, SessionEvent::Options(two.clone()));
         assert_eq!(remembered(&core), all);
         let _ = thread.state.lock().unwrap().vouch_confirmed(generation);
