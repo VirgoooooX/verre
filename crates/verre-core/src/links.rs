@@ -1503,7 +1503,9 @@ session_id={}",
     }
 
     fn project_tools(parent: &ThreadSummary, items: &[ItemKind]) -> Projection {
-        let items = items.iter().map(|kind| ("tool", kind, Some(20), Some("turn")));
+        let items = items
+            .iter()
+            .map(|kind| ("tool", kind, Some(20), Some("turn")));
         Projection::from_items(parent, items, None)
     }
 
