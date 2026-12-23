@@ -636,6 +636,7 @@ impl Rpc {
             title: request_title,
             detail: str_at(&record, "message").map(str::to_owned),
             body,
+            blocking: true,
             resolution: None,
         };
         live.dialogs.insert(

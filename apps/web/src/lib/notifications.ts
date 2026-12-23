@@ -1,5 +1,6 @@
 import type { HandoffGroup } from "~/api/protocol";
 import type { NotificationMode, NotificationSettings, Settings, ThreadSummary } from "~/api/types";
+import { threadAttention } from "~/state/threadState";
 
 export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {
   mode: "notifications",
@@ -112,7 +113,7 @@ export function computeBadgeCount(
     const key = canonicalBadgeThreadId(thread.id, handoffGroups);
     const anchor = threads[key];
     if (anchor?.parent || anchor?.internal) continue;
-    if (thread.status === "awaiting_input") counted.add(key);
+    if (threadAttention(thread) === "input" && !thread.archived && !anchor?.archived) counted.add(key);
     else if (
       settings.badgeScope === "attention" &&
       !thread.archived &&

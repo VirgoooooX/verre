@@ -1610,8 +1610,9 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
     stop.send(()).unwrap();
     serving.await.unwrap().unwrap();
 
+    // A closing LAN connection may briefly own the previous home lock, just as on the first restart.
     let lan_core = Server::bind(
-        Core::new(Home::discover().unwrap(), registry()),
+        Core::new(reopen_home().await, registry()),
         Some(restarted_addr.port()),
     )
     .await

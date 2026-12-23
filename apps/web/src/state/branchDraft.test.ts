@@ -38,7 +38,7 @@ function summary(nativeId: string): ThreadSummary {
     id: `codex:${nativeId}`, nativeId, title: "Verre", agentId: "codex", cwd, preview: null,
     createdAt: 1, updatedAt: 1, source: "verre", origin: null, status: "idle",
     live: true, resumable: true, parent: null, childCount: 0, model: null,
-    archived: false, internal: false, pinned: false, unseenFailureId: null,
+    archived: false, internal: false, pinned: false, openQuestion: false, unseenFailureId: null,
   };
 }
 
@@ -114,5 +114,23 @@ describe("Handoff image receipt recovery", () => {
     expect(request.mock.calls.filter(([method]) => method === "handoff.turn")).toHaveLength(2);
     expect(request.mock.calls[1]![1]).toMatchObject({ clientMessageId: id, recoverOnly: true, content: blocks });
     expect(useStore.getState().unconfirmedDrafts[key]).toBe(true);
+  });
+});
+
+describe("Handoff manual unread", () => {
+  it("marks only the logical anchor; focus within the group keeps it, reopening clears it", () => {
+    const a = summary("anchor"), b = summary("member");
+    useStore.setState({ route: { view: "thread", threadId: a.id }, threads: { [a.id]: a, [b.id]: b },
+      handoffGroups: { [a.id]: { anchor: a.id, members: [a.id, b.id], active: b.id, markers: [] } }, unreadCompleted: {} });
+    actions.markUnread(b.id);
+    expect(useStore.getState().unreadCompleted).toEqual({ [a.id]: true });
+    actions.navigate({ view: "thread", threadId: b.id });
+    expect(useStore.getState().unreadCompleted).toEqual({ [a.id]: true });
+    actions.navigate({ view: "empty" });
+    actions.navigate({ view: "thread", threadId: a.id });
+    expect(useStore.getState().unreadCompleted).toEqual({});
+    actions.markUnread(a.id);
+    actions.markSeen(b.id);
+    expect(useStore.getState().unreadCompleted).toEqual({});
   });
 });

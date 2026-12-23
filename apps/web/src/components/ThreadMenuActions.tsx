@@ -1,7 +1,8 @@
-import { CopyIcon, SquareTerminalIcon, Trash2Icon } from "lucide-react";
+import { CircleCheckIcon, CircleDotIcon, CopyIcon, SquareTerminalIcon, Trash2Icon } from "lucide-react";
 import type { ThreadSummary } from "~/api/types";
 import { useT } from "~/i18n";
 import { copyThreadAsMarkdown } from "~/lib/exportThread";
+import { canonicalBadgeThreadId } from "~/lib/notifications";
 import { managementOf, resumeCommand } from "~/lib/sessionManagement";
 import { copyText } from "~/lib/utils";
 import { actions, useCanManageHost, useIsLocalDesktop, useStore } from "~/state/store";
@@ -28,6 +29,19 @@ export function ThreadCopyMarkdownMenuItem({ thread }: { thread: ThreadSummary }
   );
 }
 
+/** Unread is the mark for a thread to come back to: it lists the thread under Active until opened. */
+export function ThreadUnreadMenuItem({ thread }: { thread: ThreadSummary }) {
+  const t = useT();
+  const unread = useStore((s) => !!s.unreadCompleted[canonicalBadgeThreadId(thread.id, s.handoffGroups)]);
+  if (thread.parent || thread.archived || thread.internal) return null;
+  return (
+    <MenuItem onClick={() => (unread ? actions.markSeen(thread.id) : actions.markUnread(thread.id))}>
+      {unread ? <CircleCheckIcon /> : <CircleDotIcon />}
+      {unread ? t("thread.markRead") : t("thread.markUnread")}
+    </MenuItem>
+  );
+}
+
 /** Hands the session to its agent's own command line: Verre lets go of it first, so only one of
  * them writes the session, then the terminal opens in its folder with the command copied. */
 export async function continueInTerminal(thread: ThreadSummary, command: string, cwd: string, t: ReturnType<typeof useT>) {
@@ -39,7 +53,8 @@ export async function continueInTerminal(thread: ThreadSummary, command: string,
 
 export function toggleThreadArchive(thread: ThreadSummary, t: ReturnType<typeof useT>) {
   const next = !thread.archived;
-  const wasUnread = next && !!useStore.getState().unreadCompleted[thread.id];
+  const state = useStore.getState();
+  const wasUnread = next && !!state.unreadCompleted[canonicalBadgeThreadId(thread.id, state.handoffGroups)];
   void actions.updateThread(thread.id, { archived: next }).then((ok) => {
     if (ok && next) {
       toast.info(t("thread.archivedToast"), {

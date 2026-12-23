@@ -1045,6 +1045,7 @@ impl State {
             title,
             detail,
             body,
+            blocking: true,
             resolution: None,
         };
         let draft = self.timeline.draft(

@@ -12,7 +12,7 @@ import { copyThreadAsMarkdown } from "./exportThread";
 const summary = (id: string, title = id): ThreadSummary => ({
   id, agentId: id.split(":")[0]!, nativeId: id.slice(id.indexOf(":") + 1), title, cwd: null, preview: null,
   createdAt: 1, updatedAt: 1, source: "verre", origin: null, status: "idle", live: false, resumable: true,
-  parent: null, childCount: 0, model: null, archived: false, pinned: false, internal: false, unseenFailureId: null,
+  parent: null, childCount: 0, model: null, archived: false, pinned: false, internal: false, openQuestion: false, unseenFailureId: null,
 });
 const anchor = summary("codex:first", "Anchor title");
 const pi = summary("pi:second", "Pi native title");

@@ -40,7 +40,7 @@ import { useEditedFiles } from "../drawer/ChangesPanel";
 import { RightDrawer } from "../RightDrawer";
 import { MobileSidebarButton } from "../Shell";
 import { isQuickChatFolder } from "../sidebar/Sidebar";
-import { ThreadCopyMarkdownMenuItem, ThreadDeleteMenuItem, ThreadResumeMenuItem, toggleThreadArchive } from "../ThreadMenuActions";
+import { ThreadCopyMarkdownMenuItem, ThreadDeleteMenuItem, ThreadResumeMenuItem, ThreadUnreadMenuItem, toggleThreadArchive } from "../ThreadMenuActions";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger, Tip } from "../ui/overlay";
 import { Badge, Spinner } from "../ui/primitives";
@@ -140,7 +140,7 @@ export function ThreadView({ threadId }: { threadId: string }) {
     for (const item of s.open[threadId]?.items ?? []) if (item.type === "tool_call" && item.childThreadIds[0]) return item.childThreadIds[0];
     return undefined;
   });
-  const pending = useMemo(() => activeThread?.items.filter(isPendingRequest) ?? [], [activeThread?.items]);
+  const pending = useMemo(() => activeThread?.items.filter(isPendingRequest).sort((a, b) => Number(a.blocking === false) - Number(b.blocking === false)) ?? [], [activeThread?.items]);
   const answering = pending[0]?.body.type === "questions";
   useEffect(() => {
     if (!firstChild || !expandChildrenOnLoad) return;
@@ -542,6 +542,7 @@ function ThreadHeader({ thread, threadId, activeId, timelineToggle }: {
               {summary.pinned ? <PinOffIcon /> : <PinIcon />}
               {summary.pinned ? t("thread.unpin") : t("thread.pin")}
             </MenuItem>
+            <ThreadUnreadMenuItem thread={summary} />
             <MenuItem onClick={() => toggleThreadArchive(summary, t)}>
               {summary.archived ? <ArchiveRestoreIcon /> : <ArchiveIcon />}
               {summary.archived ? t("thread.unarchive") : t("thread.archive")}

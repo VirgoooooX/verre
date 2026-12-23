@@ -627,6 +627,7 @@ mod tests {
             origin: None,
             status: ThreadStatus::Idle,
             unseen_failure_id: None,
+            open_question: false,
             live: false,
             resumable: false,
             parent: Some(ThreadParent {

@@ -30,6 +30,7 @@ import { memo, useDeferredValue, useLayoutEffect, useMemo, useRef, useState } fr
 import type { Item, ItemOf, ToolKind } from "~/api/types";
 import { AnswerStats } from "~/ext/answer-stats/AnswerStats";
 import { usePrefs } from "~/state/prefs";
+import { questionIdentity } from "./questionProgress";
 import { QuestionPanel } from "~/ext/questions/QuestionPanel";
 import { htmlLangTag, type Translate, useLang, useT } from "~/i18n";
 import { clockTime, formatDuration, formatTokens } from "~/lib/format";
@@ -537,7 +538,7 @@ export const RequestItem = memo(function RequestItem({ item, threadId }: { item:
       />
     );
   }
-  if (item.body.type === "questions") return <QuestionPanel key={item.requestId} item={item} threadId={threadId} />;
+  if (item.body.type === "questions") return <QuestionPanel key={JSON.stringify([threadId, item.requestId, questionIdentity(item.body.questions)])} item={item} threadId={threadId} />;
   const body = item.body;
   const primary = body.options.findIndex((option) => option.kind === "allow_once");
   const select = (optionId: string) => void actions.respond(threadId, item.requestId, { type: "selected", optionId });

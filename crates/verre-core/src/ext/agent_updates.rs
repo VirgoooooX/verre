@@ -156,14 +156,15 @@ pub(crate) async fn update_agent(core: &Arc<Core>, agent_id: &str) -> Result<Age
     }
     let _guard = InflightGuard(agent_id.to_owned());
 
-    // Refuse if this agent has active running or awaiting-input threads.
+    // Refuse if this agent has active work or an unanswered nonblocking card.
     let active = core.active_threads()?;
     if active.threads.iter().any(|thread| {
         thread.agent_id == agent_id
-            && matches!(
-                thread.status,
-                ThreadStatus::Running | ThreadStatus::AwaitingInput
-            )
+            && (thread.open_question
+                || matches!(
+                    thread.status,
+                    ThreadStatus::Running | ThreadStatus::AwaitingInput
+                ))
     }) {
         return Err(AgentError::new(
             ErrorCode::Busy,

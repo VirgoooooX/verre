@@ -370,6 +370,13 @@ fn app_server() {
                         {"type": "text", "text": "steer exactly", "text_elements": []},
                     ]})
                 );
+                send(event(
+                    "item/completed",
+                    json!({"threadId": "thread-1", "turnId": "turn-1", "item":
+                    {"type": "agentMessage", "id": "ask", "text": "Which branch?\n- main\n- dev",
+                        "delivery": "async",
+                        "questions": [{"title": "Which branch?", "options": ["main", "dev"]}, {"title": "Why?", "options": null}]}}),
+                ));
                 json!({"turnId": "turn-1"})
             }
             "turn/interrupt" => {
@@ -901,6 +908,27 @@ async fn test_adapter() {
         "Waiting for approval."
     );
     first.send(vec![text("steer exactly")]).await.unwrap();
+    let mut asked = false;
+    let question = loop {
+        match recv(&mut events).await {
+            SessionEvent::Item(item) => match item.kind {
+                ItemKind::AgentMessage { text, .. } => asked |= text.starts_with("Which branch?"),
+                ItemKind::Request(request) => break request,
+                _ => {}
+            },
+            SessionEvent::Status(status) => assert_ne!(status, ThreadStatus::AwaitingInput),
+            _ => {}
+        }
+    };
+    assert!(asked, "the question also stays readable as a message");
+    assert!(!question.blocking);
+    let RequestBody::Questions { questions } = question.body else {
+        panic!("expected questions");
+    };
+    assert_eq!(questions[0].text, "Which branch?");
+    assert_eq!(questions[0].choices[1].label, "dev");
+    assert!(questions[0].allow_free_text);
+    assert!(questions[1].choices.is_empty());
     first.interrupt().await.unwrap();
     let mut merged_usage = false;
     loop {
@@ -1222,22 +1250,13 @@ async fn test_async_question_after_turn_end() {
     let answer = RequestResolution::Answered {
         answers: [("0".into(), vec!["C:\\Pictures\\image.png".into()])].into(),
     };
+    assert!(!request.blocking);
+    // The core owns nonblocking cards; the adapter must not accept a second RPC response.
+    assert!(session.respond(&request.request_id, answer).await.is_err());
     session
-        .respond(&request.request_id, answer.clone())
+        .send(vec![text(r"C:\Pictures\image.png")])
         .await
         .unwrap();
-    assert!(session
-        .respond(&request.request_id, answer.clone())
-        .await
-        .is_err());
-    loop {
-        if let SessionEvent::Item(item) = recv(&mut events).await {
-            if let ItemKind::Request(resolved) = item.kind {
-                assert_eq!(resolved.resolution, Some(answer));
-                break;
-            }
-        }
-    }
     session.detach().await;
     agent.shutdown().await;
 }

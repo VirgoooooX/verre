@@ -1,10 +1,11 @@
 import { ChevronLeftIcon } from "lucide-react";
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { ItemOf, RequestResolution } from "~/api/types";
 import {
   buildQuestionAnswers, EMPTY_QUESTION_DRAFT, isQuestionRequired, isQuestionSatisfied, selectQuestionChoice,
   setQuestionFreeText, type QuestionDraft,
 } from "~/components/chat/questionForm";
+import { forgetQuestionProgress, keepQuestionProgress, questionProgress } from "~/components/chat/questionProgress";
 import { questionShortcutIndex } from "~/components/chat/questionShortcuts";
 import { Markdown } from "~/components/chat/Markdown";
 import { Button } from "~/components/ui/button";
@@ -16,13 +17,19 @@ import { actions } from "~/state/store";
 export function QuestionPanel({ item, threadId }: { item: ItemOf<"request">; threadId: string }) {
   const t = useT();
   const name = useId();
-  const [drafts, setDrafts] = useState<Record<string, QuestionDraft>>({});
+  const questions = item.body.type === "questions" ? item.body.questions : [];
+  const [restored] = useState(() => questionProgress(threadId, item.requestId, questions));
+  const [drafts, setDrafts] = useState<Record<string, QuestionDraft>>(restored?.answers ?? {});
   const panel = useRef<HTMLFormElement>(null);
   const restoreFocus = useRef(false);
-  const [index, setIndex] = useState(0);
+  const [index, setIndex] = useState(Math.max(0, Math.min(restored?.index ?? 0, questions.length - 1)));
   const [sending, setSending] = useState(false);
   const inFlight = useRef(false);
-  const questions = item.body.type === "questions" ? item.body.questions : [];
+  useEffect(() => {
+    if (!item.resolution && !inFlight.current && (index > 0 || Object.keys(drafts).length > 0)) {
+      keepQuestionProgress(threadId, item.requestId, questions, { answers: drafts, index });
+    }
+  }, [threadId, item.requestId, item.resolution, questions, drafts, index]);
   const question = questions[index];
   const draft = (question && drafts[question.id]) ?? EMPTY_QUESTION_DRAFT;
   const { selected, freeText: text } = draft;
@@ -53,6 +60,8 @@ export function QuestionPanel({ item, threadId }: { item: ItemOf<"request">; thr
     if (!await actions.respond(threadId, item.requestId, resolution)) {
       inFlight.current = false;
       setSending(false);
+    } else {
+      forgetQuestionProgress(threadId, item.requestId);
     }
   }
 

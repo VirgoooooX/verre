@@ -1432,6 +1432,7 @@ mod v3_tests {
             pinned: false,
             internal: false,
             unseen_failure_id: None,
+            open_question: false,
         };
         let user = |id: &str, ordinal: u64, ts: Option<i64>, text: String| Item {
             id: id.into(),

@@ -22,7 +22,6 @@ import type {
   SlashCommand,
   ThreadEvent,
   ThreadOpenResult,
-  ThreadStatus,
   ThreadSummary,
   ThreadUsage,
   UpdateCheckResult,
@@ -48,10 +47,11 @@ import {
 } from "~/lib/notifications";
 import { connectPrefs, type Filters, flushPrefs, getPrefs, getStoredUnreadCompleted, type PrefsData, resolvedLanguage, sanitizeFilters, savePrefs, saveUnreadCompleted, setSidebarCollapsed, usePrefs } from "./prefs";
 import { type DraftAttachment, keepRecentDrafts, MAX_LOCAL_DRAFT_BYTES, MAX_LOCAL_DRAFTS, MAX_LOCAL_DRAFTS_TOTAL_BYTES, readStoredDraft, storeDraft, type StoredDraft as DraftRecord, storedEntryBytes } from "./draftStorage";
-import { hasUnseenFailure, isBusy, needsThreadAttention } from "./threadState";
+import { forgetQuestionProgress } from "~/components/chat/questionProgress";
+import { hasUnseenFailure, isBusy, needsThreadAttention, threadAttention } from "./threadState";
 import { errorMessage, toast } from "./toast";
 
-export { hasUnseenFailure, needsThreadAttention };
+export { hasUnseenFailure, needsThreadAttention, threadAttention };
 
 interface HistoryPage {
   items: Item[];
@@ -468,7 +468,12 @@ function patchOpen(threadId: string, patch: (thread: OpenThread) => Partial<Open
   set({ open: { ...get().open, [threadId]: { ...thread, ...patch(thread) } } });
 }
 
-const ACTIVE_ORDER: Partial<Record<ThreadStatus, number>> = { awaiting_input: 0, error: 1, running: 2 };
+const ACTIVE_ORDER = { input: 0, error: 1, running: 2 };
+
+function activeOrder(thread: ThreadSummary) {
+  const attention = threadAttention(thread);
+  return attention ? ACTIVE_ORDER[attention] : 9;
+}
 
 /** Whether a thread takes side questions right now: a resumable thread whose agent has them. */
 export function canAskSide(state: Pick<State, "threads" | "open" | "agents">, threadId: string) {
@@ -517,10 +522,10 @@ function noticeTransitions(threads: ThreadSummary[]) {
   const notif = resolvedNotificationSettings(get().settings);
   for (const thread of threads) {
     const before = get().threads[thread.id] ?? get().open[thread.id]?.summary;
-    if (!before || before.status === thread.status || thread.parent || thread.archived || thread.internal) continue;
+    if (!before || (before.status === thread.status && before.openQuestion === thread.openQuestion) || thread.parent || thread.archived || thread.internal) continue;
     const visible = isThreadVisible(thread.id);
     const shouldAlert = !notif.backgroundOnly || !visible;
-    if (thread.status === "awaiting_input") {
+    if (threadAttention(thread) === "input" && threadAttention(before) !== "input") {
       if (notif.onInput && shouldAlert) alertThread(thread, "input", "notify.needsInput");
     } else if (hasUnseenFailure(thread)) {
       if (notif.onError && shouldAlert) alertThread(thread, "error", "notify.failed");
@@ -528,9 +533,20 @@ function noticeTransitions(threads: ThreadSummary[]) {
   }
 }
 
+/** The open thread the user marked unread. It stays marked until they leave it and come back. */
+let keptUnread: string | null = null;
+
+function setUnread(threadId: string) {
+  badgeClearedOnFocus = false;
+  const unreadCompleted = { ...get().unreadCompleted, [threadId]: true };
+  set({ unreadCompleted });
+  saveUnreadCompleted(unreadCompleted);
+}
+
 function clearUnread(threadId: string) {
   const { unreadCompleted, handoffGroups } = get();
   const key = canonicalBadgeThreadId(threadId, handoffGroups);
+  if (keptUnread === key) return;
   const group = handoffGroups[key];
   const ids = group ? [key, threadId, ...group.members] : [key, threadId];
   let changed = false;
@@ -582,6 +598,7 @@ function applyThreadEvent(threadId: string, event: ThreadEvent) {
     case "item_added":
     case "item_updated":
       patchOpen(threadId, (thread) => ({ items: upsertItem(thread.items, event.item) }));
+      if (event.item.type === "request" && event.item.resolution) forgetQuestionProgress(threadId, event.item.requestId);
       if (event.item.type === "tool_call" && event.item.childThreadIds.length > 0) {
         syncMissingChildren(threadId, [event.item]);
       }
@@ -895,7 +912,7 @@ export function isActiveRootThread(
 }
 
 export function compareActive(a: ThreadSummary, b: ThreadSummary) {
-  return (ACTIVE_ORDER[a.status] ?? 9) - (ACTIVE_ORDER[b.status] ?? 9) || b.updatedAt - a.updatedAt;
+  return activeOrder(a) - activeOrder(b) || b.updatedAt - a.updatedAt;
 }
 
 export function isExcludedCodexThread(thread: Pick<ThreadSummary, "agentId" | "origin" | "source">) {
@@ -1151,7 +1168,7 @@ export function startSync() {
       }
     }
     const route = get().route;
-    if (route.view === "thread") clearUnread(route.threadId);
+    if (route.view === "thread" && route.threadId !== keptUnread) clearUnread(route.threadId);
   };
   document.addEventListener("visibilitychange", seen);
   document.addEventListener("visibilitychange", reportPresence);
@@ -1189,6 +1206,7 @@ function reportPresence() {
 /** What else changes when the route does: child drawers and find belong to the thread they were opened on. */
 function routePatch(route: Route): Partial<State> {
   const find = get().find;
+  if (route.view !== "thread" || canonicalBadgeThreadId(route.threadId, get().handoffGroups) !== keptUnread) keptUnread = null;
   return {
     route,
     mobileSidebarOpen: false,
@@ -1667,7 +1685,18 @@ export const actions = {
     setSidebarCollapsed(!usePrefs.getState().sidebarCollapsed);
   },
 
+  markUnread(threadId: string) {
+    const { route, threads, open, handoffGroups, unreadCompleted } = get();
+    const thread = threads[threadId] ?? open[threadId]?.summary;
+    const key = canonicalBadgeThreadId(threadId, handoffGroups);
+    const anchor = threads[key] ?? open[key]?.summary;
+    if (!thread || thread.parent || thread.internal || thread.archived || anchor?.archived || anchor?.internal) return;
+    if (route.view === "thread" && canonicalBadgeThreadId(route.threadId, handoffGroups) === key) keptUnread = key;
+    if (!unreadCompleted[key]) setUnread(key);
+  },
+
   markSeen(threadId: string) {
+    if (keptUnread === canonicalBadgeThreadId(threadId, get().handoffGroups)) keptUnread = null;
     clearUnread(threadId);
   },
 

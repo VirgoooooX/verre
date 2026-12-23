@@ -1,6 +1,6 @@
 # Verre X active fork features and optimizations
 
-This document is the current-state inventory of Verre X `0.7.13` features, optimizations, and regression invariants relative to the selectively synced [upstream v0.7.13 commit](https://github.com/EveningStudy/verre/commit/984d67087f9845754eeb107adead6c673d486945) (`984d6708`).
+This document is the current-state inventory of Verre X `0.8.1` features, optimizations, and regression invariants relative to the selectively synced [upstream v0.8.1 commit](https://github.com/EveningStudy/verre/commit/b06f082a8f0b748e5e886f623df11bf6ef32eda0) (`b06f082a`).
 
 - **Sync decision policy:**
   - Preserve every active fork optimization and regression invariant below.
@@ -43,6 +43,9 @@ This document is the current-state inventory of Verre X `0.7.13` features, optim
 
 - **Shared answer panel:** [QuestionPanel](../apps/web/src/ext/questions/QuestionPanel.tsx) takes over the composer slot while a question is pending and preserves the message draft. It uses upstream answer validation, choice selection and numeric shortcut mapping, but keeps explicit next/previous steps, multiline input and a synchronous single-submit guard. For single-select questions, a typed answer replaces the selected option. Multi-select can carry custom text when the request permits it. Option previews are available before selecting.
 - **Native answer delivery:** [Pi](../crates/verre-core/src/ext/pi/question.rs) reconstructs structured RPIV questions from matching native tool arguments and handles the follow-up input behind the same form. Other Pi dialogs use the native choices or text field. [Codex](../crates/verre-agent-codex/src/interaction.rs) answers blocking questions over RPC and async questions through the native message flow, including after the active turn finishes. [Claude](../crates/verre-agent-claude/src/session.rs) carries option previews through `AskUserQuestion`. [Antigravity](../crates/verre-agent-acp/src/interaction.rs) folds native `Other` fields into their question and routes native choice-only interactions by option ID.
+
+- **Fork boundaries on async cards:** Keep previews, optional multi-step inputs and strict per-question validation. Answers settle only the selected native request once. An unrelated user message, Handoff delivery or replay does not answer it. Draft progress is tied to the native thread, request, question layout, browser tab/origin and pairing identity; this is not persistent multi-host synchronization.
+- **Manual unread in a Handoff:** mark the logical anchor once, never every member. It stays marked in the current conversation until explicitly marked read or left and reopened. Sidebar dimensions and native-only copy are unchanged.
 
 ## 5. Conversation timeline, diffs, and previews
 
@@ -104,6 +107,7 @@ Capabilities originally built in Verre X that now use upstream implementations. 
 | Windows WebView2 native title-bar dragging | `0.7.7` (`f4ca3bc`, `5d0fac5`) | Uses upstream `app-region` hit testing; Verre X retains its custom title-bar and drawer geometry around the shared implementation. |
 | Rediscover enabled missing agent binaries | `0.7.10` (`9c41af2`) | After a binary appears, visible clients receive a refreshed snapshot without restarting; live sessions stay attached. Pi remains a native RPC adapter. |
 | Sidebar Markdown copy for unopened native threads | `0.7.11` (`4cf470b`) | Uses upstream history pagination and the shared UI action. The fork retains active-member resolution and exclusion of transferred context. |
+| Nonblocking Codex questions, recoverable answer progress and manual unread | `0.8.1` (`bfa3143`, `e8d9bdf`) | Use the shared core rather than a second Codex pending-response path; preserve fork validation, explicit-only settlement and canonical Handoff badges. |
 | HTTP attachments and persistent image drafts | `0.7.13` (`66880f1a`, `4a888cb5`) | Use the upstream transport, device-owned storage and draft references; Handoff, branch drafts and native Pi retain fork-specific delivery semantics. |
 | Codex context occupancy, partial ACP usage, and fresh model catalogs | `0.7.13` (`a09c7e37`, `0c7a9582`) | Never substitute a cumulative token count for occupancy or an ACP-advertised Antigravity window for native effective context. Preserve per-turn statistics, the fork picker/explicit options and the separate native quota probe (quiet invocation: `07e070ed`). |
 | Live Antigravity subagent linking | `0.7.12` ([`7cf1b51`](https://github.com/EveningStudy/verre/commit/7cf1b518b627c7b3d565f5c655b4519fb356b812)) | Only real spawns can claim a child. With a known parent, a matching prompt outranks a workspace/time coincidence; unresolved ties stay parent-only. A late tool link refreshes the open parent even with an unchanged child count. Keep fork ACP role titles, Codex spawn aliases/structured activity and Pi CLI eligibility. |

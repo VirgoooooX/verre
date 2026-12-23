@@ -39,7 +39,7 @@ import { ariaShortcut, formatShortcut, useBinding } from "~/lib/keyboard";
 import { cn, copyText } from "~/lib/utils";
 import { RpcFailure } from "~/api/protocol";
 import { type SidebarScope, setSidebarGroupOpen, setSidebarScope, setSidebarProject, THREAD_SOURCES, usePrefs } from "~/state/prefs";
-import { actions, compareActive, hasUnseenFailure, hiddenProjectKeys, isActiveRootThread, isCatalogStub, needsThreadAttention, useCanManageHost, useIsLocalDesktop, useStore } from "~/state/store";
+import { actions, compareActive, hasUnseenFailure, hiddenProjectKeys, isActiveRootThread, isCatalogStub, needsThreadAttention, threadAttention, useCanManageHost, useIsLocalDesktop, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
 import { ProjectIcon, ProjectIconDialog } from "~/ext/project/ProjectIcon";
@@ -49,7 +49,7 @@ import { FolderBrowser } from "../FolderBrowser";
 import { useNow } from "../hooks";
 import { RenameDialog } from "../RenameDialog";
 import { projectActivityAt } from "../chat/ProjectPicker";
-import { ThreadCopyMarkdownMenuItem, ThreadDeleteMenuItem, ThreadResumeMenuItem, toggleThreadArchive } from "../ThreadMenuActions";
+import { ThreadCopyMarkdownMenuItem, ThreadDeleteMenuItem, ThreadResumeMenuItem, ThreadUnreadMenuItem, toggleThreadArchive } from "../ThreadMenuActions";
 import { Button } from "../ui/button";
 import { OverlayScrollArea } from "~/ext/ui/OverlayScrollArea";
 import {
@@ -80,19 +80,19 @@ const QUICK_KEY = "\u0000quick";
 const rowBase =
   "group/sidebar-row relative flex w-full cursor-pointer select-none items-center gap-2.5 overflow-hidden rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
 
+const ATTENTION = {
+  running: { Icon: LoaderCircleIcon, className: "text-info-foreground", spin: true, label: "status.running" },
+  input: { Icon: MessageCircleQuestionIcon, className: "text-warning-foreground", spin: false, label: "status.awaiting_input" },
+  error: { Icon: CircleAlertIcon, className: "text-error-foreground", spin: false, label: "status.error" },
+} as const;
+
 /** The word appears only when the row has room to spare, so a status never squeezes the title. */
 function StatusLabel({ thread, iconOnly }: { thread: ThreadSummary; iconOnly?: boolean }) {
   const t = useT();
-  const status =
-    thread.status === "running"
-      ? { Icon: LoaderCircleIcon, className: "text-info-foreground", spin: true }
-      : thread.status === "awaiting_input"
-        ? { Icon: MessageCircleQuestionIcon, className: "text-warning-foreground", spin: false }
-        : hasUnseenFailure(thread)
-          ? { Icon: CircleAlertIcon, className: "text-error-foreground", spin: false }
-          : null;
-  if (!status || thread.status === "idle") return null;
-  const label = t(`status.${thread.status}`);
+  const attention = threadAttention(thread);
+  if (!attention) return null;
+  const status = ATTENTION[attention];
+  const label = t(status.label);
   return (
     <span className={cn("inline-flex items-center gap-1 text-xs font-medium", status.className)} title={label}>
       <status.Icon className={cn("size-3.5", status.spin && "animate-spin")} aria-label={label} />
@@ -208,6 +208,7 @@ function ThreadMenuItems({ thread }: { thread: ThreadSummary }) {
         {thread.pinned ? <PinOffIcon /> : <PinIcon />}
         {thread.pinned ? t("thread.unpin") : t("thread.pin")}
       </MenuItem>
+      <ThreadUnreadMenuItem thread={thread} />
       <MenuItem onClick={() => toggleThreadArchive(thread, t)}>
         {thread.archived ? <ArchiveRestoreIcon /> : <ArchiveIcon />}
         {thread.archived ? t("thread.unarchive") : t("thread.archive")}
@@ -1151,7 +1152,9 @@ export function SidebarContent() {
       for(const id of group.members)if(id!==group.anchor)hiddenMembers.add(id);
       const current=threads[group.active];
       if(current)projected[group.anchor]={...root,agentId:current.agentId,model:current.model,resumable:current.resumable,
-        live:current.live,status:current.status,updatedAt:Math.max(root.updatedAt,current.updatedAt)};
+        live:current.live,status:current.status,
+        openQuestion: group.members.some((id) => threads[id]?.openQuestion && !threads[id]?.archived && !threads[id]?.internal),
+        updatedAt:Math.max(root.updatedAt,current.updatedAt)};
     }
     const all = Object.values(projected)
       .filter((thread) => !thread.parent && !hiddenMembers.has(thread.id) && (!projectPath||normalize(thread.cwd)===normalize(projectPath)))
@@ -1380,7 +1383,7 @@ export function SidebarContent() {
       const collapsed = !(explicit(project.path) ?? defaultExpanded);
       const attention = !collapsed
         ? null
-        : list.some((thread) => thread.status === "awaiting_input")
+        : list.some((thread) => threadAttention(thread) === "input")
           ? "bg-warning"
           : list.some(hasUnseenFailure)
             ? "bg-destructive"
@@ -1394,6 +1397,7 @@ export function SidebarContent() {
           (thread.status === "idle" || thread.status === "error") &&
           !thread.archived &&
           !thread.pinned &&
+          !thread.openQuestion &&
           !thread.internal,
       ).length;
       out.push({ kind: "project", key: `p:${project.path}`, project, suffix, count: list.length, archivable, collapsed, attention });
