@@ -1,6 +1,8 @@
+import { acquireImage } from "./inlineImageResource";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { base64Image, IMAGE_BYTES, isImageAddress, networkImage, publicImageUrl, rasterType, sourceFor, workspaceTarget } from "./imageSource";
 
+vi.mock("~/api/client", () => ({ client: () => ({}) }));
 const projects = [{path:"L:/Web/demo"}, {path:"C:/Users/Example/Desktop/Exports"}];
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 afterEach(() => vi.unstubAllGlobals());
@@ -33,6 +35,21 @@ describe("assistant image sources", () => {
     expect(() => base64Image("data:image/png;base64,"+"A".repeat(4*Math.ceil(IMAGE_BYTES/3)+4))).toThrow();
     expect(rasterType(Uint8Array.from([0,0,0,24,...new TextEncoder().encode("ftypmif1"),0,0,0,0,...new TextEncoder().encode("mif1avif")]))).toBe("image/avif");
     expect(rasterType(new TextEncoder().encode("RIFF1234WAVE"))).toBeNull();
+  });
+  it("coalesces a near-immediate remount of the same asset, then revokes its URL", async () => {
+    const url = "https://images.example.org/once.png";
+    const bytes = Uint8Array.from(atob(png), c => c.charCodeAt(0));
+    const fetcher = vi.fn().mockImplementation(() => Promise.resolve(new Response(bytes, {headers:{"content-type":"image/png"}})));
+    vi.stubGlobal("fetch", fetcher);
+    const revoke = vi.spyOn(URL, "revokeObjectURL");
+    vi.useFakeTimers();
+    try {
+      const a = acquireImage({kind:"network",url}); const first = await a.ready; a.release();
+      await vi.advanceTimersByTimeAsync(130);
+      const b = acquireImage({kind:"network",url}); expect((await b.ready).url).toBe(first.url);
+      expect(fetcher).toHaveBeenCalledTimes(1); b.release();
+      await vi.advanceTimersByTimeAsync(351); expect(revoke).toHaveBeenCalledWith(first.url);
+    } finally { vi.useRealTimers(); revoke.mockRestore(); }
   });
   it("uses CORS, no cookies/referrer, no redirects or disk cache; stops oversized streams", async () => {
     const signal = new AbortController().signal;

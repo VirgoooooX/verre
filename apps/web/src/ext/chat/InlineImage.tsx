@@ -1,64 +1,8 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
-import { client } from "~/api/client";
+import { type ReactNode, useEffect, useEffectEvent, useRef, useState } from "react";
 import { useT } from "~/i18n";
 import { actions } from "~/state/store";
-import { base64Image, IMAGE_BYTES, type ImageSource, networkImage } from "./imageSource";
-
-type Ready = { blob: Blob; url: string };
-interface Entry { users: number; abort: AbortController; ready: Promise<Ready> }
-const active = new Map<string, Entry>();
-const pending = new Set<() => void>();
-let running = 0;
-async function bounded<T>(signal: AbortSignal, work: () => Promise<T>) {
-  if (running >= 3) await new Promise<void>((resolve, reject) => {
-    const start = () => { signal.removeEventListener("abort", cancel); resolve(); };
-    const cancel = () => { pending.delete(start); reject(Error("Cancelled")); };
-    pending.add(start);
-    signal.addEventListener("abort", cancel, {once: true});
-  });
-  running++;
-  try {
-    if (signal.aborted) throw Error("Cancelled");
-    return await work();
-  } finally {
-    running--;
-    const next = pending.values().next().value;
-    if (next) { pending.delete(next); next(); }
-  }
-}
-function acquire(key: string, source: ImageSource) {
-  let entry = active.get(key);
-  if (!entry) {
-    const abort = new AbortController();
-    const ready = bounded(abort.signal, async () => {
-      let blob: Blob;
-      if (source.kind === "local") {
-        const {content, sizeBytes} = await client().request("workspace.readFile", { cwd: source.cwd, path: source.path, workspaceOnly: true });
-        if (content.kind !== "image" || sizeBytes > IMAGE_BYTES || abort.signal.aborted) throw Error("Unavailable");
-        blob = base64Image("data:" + content.mimeType + ";base64," + content.base64);
-        if (sizeBytes !== blob.size) throw Error("Incomplete image");
-      } else if (source.kind === "data") {
-        blob = base64Image(source.value);
-      } else {
-        const timeout = setTimeout(() => abort.abort(), 20000);
-        try { blob = await networkImage(source.url, abort.signal); }
-        finally { clearTimeout(timeout); }
-      }
-      if (abort.signal.aborted) throw Error("Cancelled");
-      return { blob, url: URL.createObjectURL(blob) };
-    });
-    entry = { users: 0, ready, abort };
-    active.set(key, entry);
-  }
-  const held = entry;
-  held.users++;
-  return { ready: held.ready, release() {
-    if (--held.users) return;
-    active.delete(key);
-    held.abort.abort();
-    void held.ready.then(({url}) => URL.revokeObjectURL(url), () => {});
-  }};
-}
+import type { ImageSource } from "./imageSource";
+import { acquireImage, imageKey, type Ready } from "./inlineImageResource";
 
 export function InlineImage({ source, alt, name, streaming, caption }: {
   source: ImageSource | null; alt: string; name: string; streaming: boolean; caption: ReactNode;
@@ -68,6 +12,8 @@ export function InlineImage({ source, alt, name, streaming, caption }: {
   const [near, setNear] = useState(false);
   const [result, setResult] = useState<Ready | "error" | null>(null);
   const [height, setHeight] = useState(0);
+  const key = imageKey(source);
+  const acquireCurrent = useEffectEvent(() => source && acquireImage(source));
   // Timeline deliberately disables the browser's scroll anchoring. If a late thumbnail grows
   // wholly above the reader, compensate that change only; never drag a visible image or
   // interfere with Timeline's follow-bottom behavior.
@@ -90,23 +36,23 @@ export function InlineImage({ source, alt, name, streaming, caption }: {
   }, []);
   useEffect(() => {
     const node = host.current;
-    if (!node || !source || streaming) { setNear(false); return; }
+    if (!node || !key || streaming) { setNear(false); return; }
     if (typeof IntersectionObserver === "undefined") return; // No eager scan of restored history.
     const observer = new IntersectionObserver(([entry]) => setNear(!!entry?.isIntersecting),
       { root: node.closest(".overflow-y-auto"), rootMargin: near ? "900px" : "260px" });
     observer.observe(node);
     // Avoid repeatedly evicting/reloading a nearby image as its neighbors acquire dimensions.
     return () => observer.disconnect();
-  }, [source, streaming, near]);
+  }, [key, streaming, near]);
   useEffect(() => {
     setResult(null);
-    if (!near || !source || streaming) return;
+    if (!near || !key || streaming) return;
     let current = true;
-    const key = source.kind === "local" ? JSON.stringify([source.cwd, source.path]) : source.kind === "data" ? source.value : source.url;
-    const handle = acquire(key, source);
+    const handle = acquireCurrent();
+    if (!handle) return;
     void handle.ready.then(value => { if (current) setResult(value); }, () => { if (current) setResult("error"); });
     return () => { current = false; handle.release(); };
-  }, [near, source, streaming]);
+  }, [near, key, streaming]);
   const image = result && result !== "error" ? result : null;
   return <span ref={host} className="my-2 block min-w-0 max-w-full" data-inline-image="">
     {image ? <button type="button" className="block max-w-full cursor-zoom-in rounded-lg text-start focus-visible:ring-2 focus-visible:ring-ring"
