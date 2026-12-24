@@ -50,7 +50,9 @@ let testError;
 let remoteProxy;
 
 async function startRemoteProxy(endpoint) {
-  const host = "verre-proxy.test";
+  // Some isolated browsers reserve .test before applying host-resolver-rules. Both options
+  // use an ephemeral, pinned TLS certificate and exercise ordinary remote pairing.
+  const host = process.env.VERRE_SMOKE_LOOPBACK_DNS === "1" ? "verre-proxy.localhost" : "verre-proxy.test";
   const key = join(profile, "proxy.key");
   const cert = join(profile, "proxy.crt");
   const config = join(profile, "proxy.cnf");
@@ -612,15 +614,19 @@ try {
     await evaluate(`document.querySelector('[data-inline-image]')?.scrollIntoView({block:"center"})`);
     await waitFor(() => evaluate(`document.querySelector('${imageSelector}')?.naturalWidth > 0`), "rendered workspace image");
     assert.equal(await evaluate(`document.querySelectorAll('[data-inline-image]').length`), 2, "two distinct images, no duplicate of the linked image");
-    const dimensions = (alt) => evaluate(`(() => {
-      const img = document.querySelector('[data-inline-image] img[alt="' + ${JSON.stringify(alt)} + '"]');
+    const dimensions = (alt, index) => evaluate(`(() => {
+      const host = document.querySelectorAll('[data-inline-image]')[${index}];
+      const box = host?.closest(".overflow-y-auto")?.getBoundingClientRect();
+      const region = host?.getBoundingClientRect();
+      if (box && region && (region.top > box.bottom - 10 || region.bottom < box.top + 10)) host.scrollIntoView({block:"center",behavior:"instant"});
+      const img = host?.querySelector('img[alt="' + ${JSON.stringify(alt)} + '"]');
       if (!img?.naturalWidth) return false;
       const r = img.getBoundingClientRect();
       return r.width > 1 && r.width <= innerWidth && r.height <= 401 && Math.abs((r.width-2)/(r.height-2) - img.naturalWidth/img.naturalHeight) < 0.8;
     })()`);
-    await waitFor(() => dimensions("Design options"), "long screenshot fits without distorting");
+    await waitFor(() => dimensions("Design options",0), "long screenshot fits without distorting");
     await evaluate(`[...document.querySelectorAll('[data-inline-image]')].at(-1)?.scrollIntoView({block:"center"})`);
-    await waitFor(() => dimensions("Wide figure"), "wide figure fits without horizontal overflow");
+    await waitFor(() => dimensions("Wide figure",1), "wide figure fits without horizontal overflow");
     const activate = mobile ? tap : click;
     await activate('button[aria-label="View full image: Design options"]');
     await waitFor(() => evaluate(`document.querySelector('[role="dialog"] img[alt="Design options"]')?.naturalWidth > 0`), "lightbox opens with a decoded image");

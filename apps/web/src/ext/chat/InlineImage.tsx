@@ -90,13 +90,14 @@ export function InlineImage({ source, alt, name, streaming, caption }: {
   }, []);
   useEffect(() => {
     const node = host.current;
-    if (!node || !source || streaming) return;
+    if (!node || !source || streaming) { setNear(false); return; }
     if (typeof IntersectionObserver === "undefined") return; // No eager scan of restored history.
     const observer = new IntersectionObserver(([entry]) => setNear(!!entry?.isIntersecting),
-      { root: node.closest(".overflow-y-auto"), rootMargin: "260px" });
+      { root: node.closest(".overflow-y-auto"), rootMargin: near ? "900px" : "260px" });
     observer.observe(node);
-    return () => { observer.disconnect(); setNear(false); };
-  }, [source, streaming]);
+    // Avoid repeatedly evicting/reloading a nearby image as its neighbors acquire dimensions.
+    return () => observer.disconnect();
+  }, [source, streaming, near]);
   useEffect(() => {
     setResult(null);
     if (!near || !source || streaming) return;
