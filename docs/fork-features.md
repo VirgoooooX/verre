@@ -1,6 +1,6 @@
 # Verre X active fork features and optimizations
 
-This document is the current-state inventory of Verre X `0.8.6` features, optimizations, and regression invariants relative to the selectively synced [upstream v0.8.6 commit](https://github.com/EveningStudy/verre/commit/6c143272082faeb1ea7d0711ed8b1ab9a7ff9d6e) (`6c143272`).
+This document is the current-state inventory of Verre X `0.8.7-x.3` features, optimizations, and regression invariants relative to the selectively synced [upstream v0.8.6 commit](https://github.com/EveningStudy/verre/commit/6c143272082faeb1ea7d0711ed8b1ab9a7ff9d6e) (`6c143272`).
 
 - **Sync decision policy:**
   - Preserve every active fork optimization and regression invariant below.
