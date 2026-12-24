@@ -1065,6 +1065,8 @@ try {
     await textOnScreen("Approved image folders");
     await click("button", "Revoke");
     await textOnScreen("No approved image folders");
+    await send("Page.navigate", {url:new URL("/settings/remote?lang=en", endpoint).href});
+    await textOnScreen(origin);
     sessionId = remoteSession;
     await send("Page.bringToFront");
     await waitFor(() => evaluate(`!document.querySelector('[data-inline-image] img[alt="External design"]') &&
