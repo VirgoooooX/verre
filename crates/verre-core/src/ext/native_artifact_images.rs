@@ -225,7 +225,7 @@ mod tests {
         fs::create_dir_all(&project).unwrap();
         // The second native session has a now-missing project directory.
         let codex = user.join(".codex-custom");
-        let agy = user.join(".gemini/antigravity-cli");
+        let agy = user.join(".gemini").join("antigravity-cli");
         let registry = Registry::default()
             .watch_history("codex", vec![codex.clone()])
             .watch_history("antigravity", vec![agy.clone()]);
@@ -351,14 +351,33 @@ mod tests {
         }
         #[cfg(windows)]
         {
-            let nested = agy.join("brain").join(A).join("alias");
-            let status = std::process::Command::new("cmd")
+            // mklink treats a forward slash inside an unquoted mixed-separator
+            // path as an option. Resolve both existing directories to native
+            // Windows paths before asking it to create a real junction.
+            let nested = fs::canonicalize(agy.join("brain").join(A))
+                .map(files::display_path)
+                .unwrap()
+                .join("alias");
+            let target = fs::canonicalize(agy.join("brain").join(B))
+                .map(files::display_path)
+                .unwrap();
+            let result = std::process::Command::new("cmd")
                 .args(["/D", "/C", "mklink", "/J"])
                 .arg(&nested)
-                .arg(agy.join("brain").join(B))
-                .status()
+                .arg(&target)
+                .output()
                 .unwrap();
-            assert!(status.success(), "junction fixture setup");
+            assert!(
+                result.status.success(),
+                "junction fixture setup: {} {}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert!(files::is_link_or_reparse(&nested).unwrap());
+            assert_eq!(
+                fs::read(nested.join("other.png")).unwrap(),
+                fs::read(target.join("other.png")).unwrap()
+            );
             assert!(core
                 .read_native_artifact_image(read(&agy_thread.id, &nested.join("other.png")), true)
                 .await
