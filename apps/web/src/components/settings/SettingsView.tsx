@@ -1,3 +1,4 @@
+import { ArtifactGrantList } from "~/ext/chat/ArtifactGrantControls";
 import {
   BellIcon,
   BotIcon,
@@ -2223,6 +2224,7 @@ function StorageSection() {
           open={local}
         />
       </Group>
+      <ArtifactGrantList />
       {indexError ? (
         <p role="alert" className="mt-3 text-xs text-destructive-foreground [overflow-wrap:anywhere]">
           {t("storage.indexUnavailable")} {indexError}

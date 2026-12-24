@@ -626,7 +626,7 @@ fn preview_relative(path: &Path) -> String {
         .join("/")
 }
 
-fn valid_preview_path(path: &Path) -> bool {
+pub(crate) fn valid_preview_path(path: &Path) -> bool {
     !path.as_os_str().is_empty()
         && !has_git_component(path)
         && path.components().all(|part| match part {

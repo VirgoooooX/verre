@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("./highlight", () => ({ useHighlighter: () => null }));
+vi.mock("~/lib/desktopChrome", () => ({ canPickSystemFolder: () => false, pickSystemFolder: async () => null }));
 vi.mock("~/api/client", () => ({ isMock: false, client: () => ({}) }));
 vi.mock("~/state/prefs", () => ({
   usePrefs: Object.assign(() => false, { subscribe: () => () => {}, getState: () => ({ language: "en" }) }),

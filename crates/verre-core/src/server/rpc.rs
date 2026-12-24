@@ -637,6 +637,16 @@ async fn call(
             let cwd = workspace_cwd(state, client, &params.cwd)?;
             output(core.git_diff(&cwd, &params.path, client.remote()).await?)
         }
+        "artifactImages.list" => output(core.artifact_image_grants(client.remote())?),
+        "artifactImages.grant" => {
+            client.desktop()?;
+            output(core.grant_artifact_images(parse(params)?)?)
+        }
+        "artifactImages.revoke" => {
+            client.desktop()?;
+            output(core.revoke_artifact_images(parse(params)?)?)
+        }
+        "artifactImages.read" => output(core.read_artifact_image(parse(params)?).await?),
         "workspace.readFile" => output(
             core.read_workspace_file(parse(params)?, client.remote())
                 .await?,

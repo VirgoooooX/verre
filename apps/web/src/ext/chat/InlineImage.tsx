@@ -4,8 +4,8 @@ import { actions } from "~/state/store";
 import type { ImageSource } from "./imageSource";
 import { acquireImage, imageKey, type Ready } from "./inlineImageResource";
 
-export function InlineImage({ source, alt, name, streaming, caption }: {
-  source: ImageSource | null; alt: string; name: string; streaming: boolean; caption: ReactNode;
+export function InlineImage({ source, alt, name, streaming, caption, failureAction }: {
+  source: ImageSource | null; alt: string; name: string; streaming: boolean; caption: ReactNode; failureAction?: ReactNode;
 }) {
   const t = useT();
   const host = useRef<HTMLSpanElement>(null);
@@ -53,7 +53,7 @@ export function InlineImage({ source, alt, name, streaming, caption }: {
     void handle.ready.then(value => { if (current) setResult(value); }, () => { if (current) setResult("error"); });
     return () => { current = false; handle.release(); };
   }, [near, key, streaming]);
-  const image = result && result !== "error" ? result : null;
+  const image = source && result && result !== "error" ? result : null;
   return <span ref={host} className="my-2 block min-w-0 max-w-full" data-inline-image="">
     {image ? <button type="button" className="block max-w-full cursor-zoom-in rounded-lg text-start focus-visible:ring-2 focus-visible:ring-ring"
       aria-label={t("image.expand") + ": " + (alt || name)} onClick={() => actions.openLightbox({
@@ -64,6 +64,7 @@ export function InlineImage({ source, alt, name, streaming, caption }: {
         className="block h-auto max-h-[min(400px,62vh)] w-auto max-w-full rounded-lg border object-contain" />
     </button> : <span className="block text-xs text-muted-foreground" style={height ? { height } : undefined}>
       {!source || result === "error" || typeof IntersectionObserver === "undefined" ? t("inlineImage.failed") : t("common.loading")}
+      {!source ? failureAction : null}
     </span>}
     <span className="mt-1 block max-w-full text-xs break-words text-muted-foreground [overflow-wrap:anywhere]">{caption}</span>
   </span>;

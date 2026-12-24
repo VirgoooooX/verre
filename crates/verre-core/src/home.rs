@@ -47,6 +47,8 @@ pub(crate) struct State {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub handoff_deliveries: BTreeMap<String, crate::ext::handoff::Delivery>,
     pub projects: BTreeMap<String, ProjectOverlay>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub artifact_image_grants: Vec<crate::ext::artifact_images::Grant>,
     pub options: BTreeMap<String, AgentOptionsResult>,
     pub prefs: BTreeMap<String, serde_json::Value>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]

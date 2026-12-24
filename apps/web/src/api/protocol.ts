@@ -83,6 +83,7 @@ import type { WorkspacePathParams } from "./bindings/WorkspacePathParams";
 import type { WorktreesResult } from "./bindings/WorktreesResult";
 
 export const PROTOCOL_VERSION = 1;
+export type ArtifactImageGrant = { project: string; directory: string };
 export type HandoffMarkerOrder = {
   stats?: { entries: number; sessions: number; activities: number; tokens: number; omitted: number; excerpts: number };
   deliveredAt?: number; after?: [string, string][] };
@@ -176,6 +177,10 @@ export interface Methods {
   "fs.find": [FsFindParams, FsFindResult];
   "workspace.gitStatus": [WorkspacePathParams, GitStatusResult];
   "workspace.gitDiff": [GitDiffParams, GitDiffResult];
+  "artifactImages.list": [Empty, ArtifactImageGrant[]];
+  "artifactImages.grant": [ArtifactImageGrant, ArtifactImageGrant[]];
+  "artifactImages.revoke": [ArtifactImageGrant, ArtifactImageGrant[]];
+  "artifactImages.read": [{ project: string; path: string }, WorkspaceFileResult];
   "workspace.readFile": [WorkspaceFileParams, WorkspaceFileResult];
   "workspace.worktrees": [WorkspacePathParams, WorktreesResult];
   "workspace.openExternal": [OpenExternalParams, Empty];

@@ -1,5 +1,6 @@
 import { addAttachment, attachmentBlock, AttachmentError, readAttachment, removeAttachment } from "~/api/attachments";
 import { create } from "zustand";
+import { clearArtifactGrants, refreshArtifactGrants } from "~/ext/chat/artifactAccess";
 import { authApi, client } from "~/api/client";
 import { type AgentUpdateInfo, type ConnectionStatus, type HandoffGroup, RpcFailure } from "~/api/protocol";
 import { getSession, pairedDraftStorageKey } from "~/api/session";
@@ -758,6 +759,7 @@ function handleEvent(event: ServerEvent) {
     }
     case "projects.updated":
       set({ projects: event.data.projects });
+      void refreshArtifactGrants();
       break;
     case "remote.updated":
       set({ remote: event.data.status });
@@ -778,6 +780,7 @@ function handleEvent(event: ServerEvent) {
     case "index.progress":
       break;
     case "app.resync":
+      void refreshArtifactGrants();
       void loadLists().catch((error) => toast.error(errorMessage(error)));
       for (const id of Object.keys(get().open)) void actions.openThread(id, true).catch(() => undefined);
       break;
@@ -1143,7 +1146,8 @@ export function startSync() {
         })
         .catch(() => undefined);
     }
-    if (status !== "open") return;
+    if (status !== "open") { clearArtifactGrants(); return; }
+    void refreshArtifactGrants();
     reportPresence();
     if (info?.remoteClient) void syncPush(resolvedLanguage(usePrefs.getState().language)).catch(() => undefined);
     lastBadgeCount = null;

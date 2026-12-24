@@ -1,6 +1,15 @@
 import type { ExtMessageKey } from "./en";
 
 export const es: Record<ExtMessageKey, string> = {
+  "artifactImages.title": "Carpetas de imágenes autorizadas",
+  "artifactImages.allow": "Autorizar carpeta de imágenes",
+  "artifactImages.project": "Proyecto",
+  "artifactImages.folder": "Carpeta de salida",
+  "artifactImages.explain": "Solo se mostrarán en este proyecto las imágenes de esta carpeta y sus subcarpetas, incluso en dispositivos vinculados. Elige una carpeta de salida, no todo el escritorio ni la carpeta personal. Puedes revocarla en Ajustes → Almacenamiento.",
+  "artifactImages.hostOnly": "Autoriza esta carpeta de imágenes en el equipo anfitrión.",
+  "artifactImages.allowed": "Carpeta de imágenes autorizada",
+  "artifactImages.none": "Sin carpetas de imágenes autorizadas",
+  "artifactImages.revoke": "Revocar",
   "preview.htmlNeedsScript": "No hay contenido estático. Los scripts no se ejecutan. Guarda el original solo si confías en él.",
   "inlineImage.failed": "Vista previa de imagen no disponible",
   "preview.staticHtml": "Vista previa segura de HTML. Los scripts, la navegación y los recursos externos están desactivados.",

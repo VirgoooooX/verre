@@ -1,6 +1,15 @@
 import type { ExtMessageKey } from "./en";
 
 export const zhHant: Record<ExtMessageKey, string> = {
+  "artifactImages.title": "已授權圖片目錄",
+  "artifactImages.allow": "授權圖片目錄",
+  "artifactImages.project": "專案",
+  "artifactImages.folder": "圖片產物目錄",
+  "artifactImages.explain": "僅允許此專案讀取指定目錄及其子目錄中的圖片，已配對的裝置也可查看。請選擇具體的產物目錄，而非整個桌面或使用者目錄。可在設定 → 儲存空間撤銷。",
+  "artifactImages.hostOnly": "請在主機電腦上授權此圖片目錄後查看。",
+  "artifactImages.allowed": "圖片目錄已授權",
+  "artifactImages.none": "尚無已授權圖片目錄",
+  "artifactImages.revoke": "撤銷",
   "preview.htmlNeedsScript": "此頁面沒有可靜態顯示的內容。Verre 不執行頁面指令碼；僅在信任來源時儲存原檔並於外部檢視。",
   "inlineImage.failed": "圖片暫時無法預覽",
   "preview.staticHtml": "HTML 安全預覽：保留靜態版面，已停用指令碼、跳轉及外部資源。",

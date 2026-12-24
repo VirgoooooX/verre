@@ -1,4 +1,13 @@
 export const en = {
+  "artifactImages.title": "Approved image folders",
+  "artifactImages.allow": "Allow image folder",
+  "artifactImages.project": "Project",
+  "artifactImages.folder": "Output folder",
+  "artifactImages.explain": "Only images in this specific folder and its subfolders will be available to this project, including on paired devices. Choose an output folder, not your whole Desktop or home. Revoke access in Settings → Storage.",
+  "artifactImages.hostOnly": "Allow this folder on the host computer to see the image here.",
+  "artifactImages.allowed": "Image folder approved",
+  "artifactImages.none": "No approved image folders",
+  "artifactImages.revoke": "Revoke",
   "preview.htmlNeedsScript": "This page has no static content to preview. Verre does not execute its scripts. Save the original only if you trust it.",
   "inlineImage.failed": "Image preview unavailable",
   "preview.staticHtml": "Safe HTML preview. Scripts, navigation and external resources are disabled.",

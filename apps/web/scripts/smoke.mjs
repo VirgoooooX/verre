@@ -613,7 +613,7 @@ try {
     await delay(150);
     await evaluate(`document.querySelector('[data-inline-image]')?.scrollIntoView({block:"center"})`);
     await waitFor(() => evaluate(`document.querySelector('${imageSelector}')?.naturalWidth > 0`), "rendered workspace image");
-    assert.equal(await evaluate(`document.querySelectorAll('[data-inline-image]').length`), 2, "two distinct images, no duplicate of the linked image");
+    assert.equal(await evaluate(`document.querySelectorAll('[data-inline-image]').length`), 3, "three distinct images, no duplicate of the linked image");
     const dimensions = (alt, index) => evaluate(`(() => {
       const host = document.querySelectorAll('[data-inline-image]')[${index}];
       const box = host?.closest(".overflow-y-auto")?.getBoundingClientRect();
@@ -625,9 +625,21 @@ try {
       return r.width > 1 && r.width <= innerWidth && r.height <= 401 && Math.abs((r.width-2)/(r.height-2) - img.naturalWidth/img.naturalHeight) < 0.8;
     })()`);
     await waitFor(() => dimensions("Design options",0), "long screenshot fits without distorting");
-    await evaluate(`[...document.querySelectorAll('[data-inline-image]')].at(-1)?.scrollIntoView({block:"center"})`);
+    await evaluate(`document.querySelectorAll('[data-inline-image]')[1]?.scrollIntoView({block:"center"})`);
     await waitFor(() => dimensions("Wide figure",1), "wide figure fits without horizontal overflow");
     const activate = mobile ? tap : click;
+    await evaluate(`document.querySelectorAll('[data-inline-image]')[2]?.scrollIntoView({block:"center"})`);
+    if (!mobile) {
+      await textOnScreen("Image preview unavailable");
+      await activate('button', "Allow image folder");
+      await waitFor(() => evaluate(`document.querySelector('[role="dialog"] input[data-artifact-directory]')?.value.endsWith("Atmosphere 设置设计")`), "explicit folder confirmation");
+      await activate('[role="dialog"] button', "Allow image folder");
+    }
+    await waitFor(() => evaluate(`document.querySelector('[data-inline-image] img[alt="External design"]')?.naturalWidth > 0`), "approved external raster renders in current project");
+    if (mobile) assert(!await evaluate(`[...document.querySelectorAll('button')].some(b => b.textContent === "Allow image folder")`), "phone cannot grant host access");
+    await activate('button[aria-label="View full image: External design"]');
+    await waitFor(() => evaluate(`document.querySelector('[role="dialog"] img[alt="External design"]')?.naturalWidth > 0`), "approved image opens lightbox");
+    await activate('[role="dialog"] button[aria-label="Close"]');
     await activate('button[aria-label="View full image: Design options"]');
     await waitFor(() => evaluate(`document.querySelector('[role="dialog"] img[alt="Design options"]')?.naturalWidth > 0`), "lightbox opens with a decoded image");
     await activate('[role="dialog"] button[aria-label="Actual size"]');
@@ -1046,6 +1058,17 @@ try {
     await send("Page.navigate", { url: `${origin}/t/fake%3Ahistory?lang=en` });
     await textOnScreen("Compare designs");
     await checkImages(true);
+    // The host revokes the specific grant while the paired touch client keeps the thread open.
+    sessionId = hostSession;
+    await send("Page.bringToFront");
+    await send("Page.navigate", {url:new URL("/settings/storage?lang=en", endpoint).href});
+    await textOnScreen("Approved image folders");
+    await click("button", "Revoke");
+    await textOnScreen("No approved image folders");
+    sessionId = remoteSession;
+    await send("Page.bringToFront");
+    await waitFor(() => evaluate(`!document.querySelector('[data-inline-image] img[alt="External design"]') &&
+      document.body.innerText.includes("Allow this folder on the host computer")`), "paired client observes host revocation without reload");
     await send("Emulation.setEmulatedMedia", { features: [] });
     await send("Emulation.setTouchEmulationEnabled", {enabled:false});
     await send("Page.navigate", { url: `${origin}/t/fake%3Alive?lang=en` });

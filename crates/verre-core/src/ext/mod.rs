@@ -1,4 +1,5 @@
 pub(crate) mod agent_updates;
+pub(crate) mod artifact_images;
 pub(crate) mod handoff;
 #[cfg(feature = "pi")]
 pub(crate) mod pi;

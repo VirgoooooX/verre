@@ -1,3 +1,5 @@
+import type { ArtifactImageGrant } from "~/api/protocol";
+
 const EXT = /\.(?:png|jpe?g|webp|gif|bmp|avif)$/i;
 const MIME = /^(?:image\/(?:png|jpeg|webp|gif|bmp|avif))$/;
 export const IMAGE_BYTES = 4 * 1024 * 1024;
@@ -73,11 +75,38 @@ export function publicImageUrl(raw: string): string | null {
   return u.href;
 }
 
+export function imageArtifactCandidate(path: string, cwd: string | null, projects: readonly {path: string}[]) {
+  const full = slash(path);
+  const base = slash(cwd ?? "").replace(/\/+$/, "");
+  const windows = /^[a-z]:/i.test(base);
+  if (!localAbsolute(full) || !localAbsolute(base) || !EXT.test(full) || full.length > MAX_URL ||
+      INVALID.test(full) || full.replace(/^[a-z]:\//i, "").split("/").some(p =>
+        p.startsWith(".") || /[:*?"<>|]/.test(p) || /[. ]$/.test(p))) return null;
+  const project = projects.filter(p => inside(base, slash(p.path).replace(/\/+$/, ""), windows))
+    .sort((a, b) => b.path.length - a.path.length)[0]?.path;
+  if (!project || workspaceTarget(path, cwd, projects)) return null;
+  const parent = full.slice(0, full.lastIndexOf("/"));
+  // A named folder immediately under Desktop/Downloads/Documents/Pictures is usually
+  // the output collection, not a single iteration. Still show the exact scope for approval.
+  const container = /\/(?:desktop|downloads|documents|pictures)\/[^/]+/i.exec(parent);
+  const directory = container ? parent.slice(0, container.index + container[0].length) : parent;
+  return { project, path: full, directory };
+}
+
+export function approvedImageArtifact(path: string, cwd: string | null, projects: readonly {path: string}[], grants: readonly ArtifactImageGrant[]) {
+  const target = imageArtifactCandidate(path, cwd, projects);
+  if (!target) return null;
+  const windows = /^[a-z]:/i.test(target.path);
+  return grants.some(g => g.project === target.project && inside(target.path, slash(g.directory).replace(/\/+$/, ""), windows))
+    ? { kind: "artifact" as const, project: target.project, path: target.path } : null;
+}
+
 export type ImageSource =
+  | { kind: "artifact"; project: string; path: string }
   | { kind: "local"; cwd: string; path: string }
   | { kind: "network"; url: string }
   | { kind: "data"; value: string };
-export function sourceFor(raw: string, localPath: string | null, cwd: string | null, projects: readonly {path: string}[]): ImageSource | null {
+export function sourceFor(raw: string, localPath: string | null, cwd: string | null, projects: readonly {path: string}[], grants: readonly ArtifactImageGrant[] = []): ImageSource | null {
   if (/^data:/i.test(raw)) return raw.length <= Math.ceil(IMAGE_BYTES / 3) * 4 + 48 && DATA_HEADER.test(raw) ? { kind: "data", value: raw } : null;
   if (/^https?:/i.test(raw)) {
     const url = publicImageUrl(raw);
@@ -86,7 +115,7 @@ export function sourceFor(raw: string, localPath: string | null, cwd: string | n
   }
   if (!localPath || !EXT.test(localPath)) return null;
   const target = workspaceTarget(localPath, cwd, projects);
-  return target && { kind: "local", ...target };
+  return target ? { kind: "local", ...target } : approvedImageArtifact(localPath, cwd, projects, grants);
 }
 
 function mimeName(type: string) { return type.toLowerCase().replace(/^image\/jpg$/, "image/jpeg"); }

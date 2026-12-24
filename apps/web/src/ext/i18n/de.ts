@@ -1,6 +1,15 @@
 import type { ExtMessageKey } from "./en";
 
 export const de: Record<ExtMessageKey, string> = {
+  "artifactImages.title": "Freigegebene Bildordner",
+  "artifactImages.allow": "Bildordner freigeben",
+  "artifactImages.project": "Projekt",
+  "artifactImages.folder": "Ausgabeordner",
+  "artifactImages.explain": "Nur Bilder in diesem Ordner und seinen Unterordnern werden für dieses Projekt und gekoppelte Geräte freigegeben. Wählen Sie einen Ausgabeordner, nicht den gesamten Desktop oder persönlichen Ordner. Widerruf unter Einstellungen → Speicher möglich.",
+  "artifactImages.hostOnly": "Geben Sie den Bildordner am Host frei.",
+  "artifactImages.allowed": "Bildordner freigegeben",
+  "artifactImages.none": "Keine freigegebenen Bildordner",
+  "artifactImages.revoke": "Widerrufen",
   "preview.htmlNeedsScript": "Kein statischer Inhalt. Skripte werden nicht ausgeführt. Speichere nur vertrauenswürdige Originale.",
   "inlineImage.failed": "Bildvorschau nicht verfügbar",
   "preview.staticHtml": "Sichere HTML-Vorschau. Skripte, Navigation und externe Ressourcen sind deaktiviert.",

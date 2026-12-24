@@ -2213,6 +2213,10 @@ impl Core {
                 .is_some_and(|overlay| overlay.added)
             {
                 state.projects.remove(&path);
+                crate::ext::artifact_images::forget_project(
+                    &mut state.artifact_image_grants,
+                    &path,
+                );
                 true
             } else {
                 false

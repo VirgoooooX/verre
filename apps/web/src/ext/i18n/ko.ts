@@ -1,6 +1,15 @@
 import type { ExtMessageKey } from "./en";
 
 export const ko: Record<ExtMessageKey, string> = {
+  "artifactImages.title": "허용된 이미지 폴더",
+  "artifactImages.allow": "이미지 폴더 허용",
+  "artifactImages.project": "프로젝트",
+  "artifactImages.folder": "출력 폴더",
+  "artifactImages.explain": "이 프로젝트에서 지정 폴더와 하위 폴더의 이미지만 볼 수 있습니다. 연결된 기기에도 적용됩니다. 전체 바탕 화면이나 홈이 아닌 출력 폴더를 선택하세요. 설정 → 저장소에서 취소할 수 있습니다.",
+  "artifactImages.hostOnly": "호스트 컴퓨터에서 이 이미지 폴더를 허용하세요.",
+  "artifactImages.allowed": "이미지 폴더가 허용되었습니다",
+  "artifactImages.none": "허용된 이미지 폴더 없음",
+  "artifactImages.revoke": "취소",
   "preview.htmlNeedsScript": "표시할 정적 콘텐츠가 없습니다. 스크립트는 실행되지 않습니다. 신뢰할 수 있는 원본만 저장하세요.",
   "inlineImage.failed": "이미지를 미리 볼 수 없습니다",
   "preview.staticHtml": "안전 HTML 미리보기: 스크립트, 탐색 및 외부 리소스는 비활성화됩니다.",

@@ -1,6 +1,15 @@
 import type { ExtMessageKey } from "./en";
 
 export const fr: Record<ExtMessageKey, string> = {
+  "artifactImages.title": "Dossiers d’images autorisés",
+  "artifactImages.allow": "Autoriser le dossier d’images",
+  "artifactImages.project": "Projet",
+  "artifactImages.folder": "Dossier de sortie",
+  "artifactImages.explain": "Seules les images de ce dossier et de ses sous-dossiers sont accessibles pour ce projet, y compris sur les appareils associés. Choisissez un dossier de sortie, pas tout le bureau ni le dossier personnel. Révocation dans Paramètres → Stockage.",
+  "artifactImages.hostOnly": "Autorisez ce dossier d’images sur l’ordinateur hôte.",
+  "artifactImages.allowed": "Dossier d’images autorisé",
+  "artifactImages.none": "Aucun dossier d’images autorisé",
+  "artifactImages.revoke": "Révoquer",
   "preview.htmlNeedsScript": "Aucun contenu statique. Les scripts sont désactivés. N’enregistrez l’original que si vous lui faites confiance.",
   "inlineImage.failed": "Aperçu de l’image indisponible",
   "preview.staticHtml": "Aperçu HTML sécurisé. Les scripts, la navigation et les ressources externes sont désactivés.",

@@ -1,6 +1,15 @@
 import type { ExtMessageKey } from "./en";
 
 export const ja: Record<ExtMessageKey, string> = {
+  "artifactImages.title": "許可した画像フォルダー",
+  "artifactImages.allow": "画像フォルダーを許可",
+  "artifactImages.project": "プロジェクト",
+  "artifactImages.folder": "出力フォルダー",
+  "artifactImages.explain": "このプロジェクトには指定フォルダーとサブフォルダーの画像だけを許可します。ペアリング済み端末でも表示できます。デスクトップやホーム全体ではなく出力先を選択してください。設定 → ストレージで解除できます。",
+  "artifactImages.hostOnly": "ホストで画像フォルダーを許可してください。",
+  "artifactImages.allowed": "画像フォルダーを許可しました",
+  "artifactImages.none": "許可済みフォルダーはありません",
+  "artifactImages.revoke": "解除",
   "preview.htmlNeedsScript": "静的に表示できる内容がありません。スクリプトは実行されません。信頼できる場合のみ原本を保存してください。",
   "inlineImage.failed": "画像をプレビューできません",
   "preview.staticHtml": "安全な HTML プレビュー。スクリプト、移動、外部リソースは無効です。",

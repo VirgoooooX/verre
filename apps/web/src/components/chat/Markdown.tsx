@@ -1,7 +1,10 @@
 import { CheckIcon, CodeIcon, CopyIcon, ExternalLinkIcon, EyeIcon, FolderOpenIcon, WrapTextIcon } from "lucide-react";
 import { type Token, type Tokens, walkTokens } from "marked";
 import { InlineImage } from "~/ext/chat/InlineImage";
-import { decoded, isImageAddress, sourceFor, workspaceTarget } from "~/ext/chat/imageSource";
+import { ArtifactGrantControl } from "~/ext/chat/ArtifactGrantControls";
+import { useArtifactGrants } from "~/ext/chat/artifactAccess";
+import { acquireImage } from "~/ext/chat/inlineImageResource";
+import { approvedImageArtifact, decoded, imageArtifactCandidate, isImageAddress, sourceFor, workspaceTarget } from "~/ext/chat/imageSource";
 import { createContext, Fragment, memo, type MouseEvent, type ReactNode, use, useMemo, useRef, useState } from "react";
 import { useT } from "~/i18n";
 import { type TableCopyFormat, copyTable } from "~/lib/markdownClipboard";
@@ -310,6 +313,7 @@ function ActiveFileRef({ target, variant, children }: { target: FileTarget; vari
   const cwd = useThreadCwd();
   const home = useStore((s) => s.app?.homeDir);
   const projects = useStore((s) => s.projects) ?? noProjects;
+  const grants = useArtifactGrants();
   const label = target.line ? `${target.path}:${target.line}` : target.path;
   const className = cn("chat-file-ref", variant === "link" && "chat-file-ref-link");
   const copy = () => void copyText(target.path).then(() => toast.success(t("common.copied")));
@@ -319,12 +323,21 @@ function ActiveFileRef({ target, variant, children }: { target: FileTarget; vari
     const registered = mediaLink && previewable ? workspaceTarget(resolveHome(target.path, home), cwd, projects, true) : null;
     const relativePath = !registered && cwd && previewable ? relativeToWorkspace(target.path, cwd, home) : null;
     const artifactPath = !registered && !relativePath && previewable ? remoteArtifactPath(target.path, home) : null;
+    const approved = mediaLink && !registered ? approvedImageArtifact(target.path, cwd, projects, grants) : null;
+    const openApproved = () => {
+      if (!approved) return;
+      const handle = acquireImage(approved);
+      void handle.ready.then(({blob}) => actions.openLightbox({src: URL.createObjectURL(blob),
+        alt: label, filename: target.path.split(/[\\/]/).pop() || label, revokeOnClose: true}),
+        () => toast.info(t("inlineImage.failed"), { label: t("open.copyFilePath"), onClick: copy })).finally(handle.release);
+    };
     const openRemote =
+      approved ? openApproved :
       registered ? () => actions.openPreviewDrawer(registered.cwd, registered.path, target.line)
         : relativePath && cwd ? () => actions.openPreviewDrawer(cwd, relativePath, target.line)
         : artifactPath
           ? () => actions.openPreviewDrawer("", artifactPath, target.line)
-          : mediaLink ? () => toast.info(t("preview.outsideProjects"), { label: t("open.copyFilePath"), onClick: copy }) : copy;
+          : mediaLink ? () => toast.info(t(isImageAddress(target.path) ? "artifactImages.hostOnly" : "preview.outsideProjects"), { label: t("open.copyFilePath"), onClick: copy }) : copy;
     return (
       <button type="button" title={label} className={className} onClick={openRemote}>
         {children}
@@ -426,8 +439,9 @@ function ImageRef({ href, alt, original, explicit = false }: { href: string; alt
   const t = useT();
   const data = /^data:/i.test(href);
   const target = useMemo(() => data ? null : linkPath(href, !!cwd), [cwd, data, href]);
+  const grants = useArtifactGrants();
   const enabled = !!policy;
-  const source = useMemo(() => enabled ? sourceFor(href, target?.path ?? null, cwd, projects) : null, [enabled, href, target, cwd, projects]);
+  const source = useMemo(() => enabled ? sourceFor(href, target?.path ?? null, cwd, projects, grants) : null, [enabled, href, target, cwd, projects, grants]);
   if (!policy || (!explicit && policy.explicit.has(href))) return original ?? <span className="text-muted-foreground">[{alt || (data ? t("item.image") : href)}]</span>;
   const url = !data && /^https?:\/\//i.test(href) ? (() => { try { return new URL(href); } catch { return null; } })() : null;
   const filename = (target?.path ?? (url ? decoded(url.pathname) : "")).split(/[\\/]/).pop() || t("item.image");
@@ -438,7 +452,8 @@ function ImageRef({ href, alt, original, explicit = false }: { href: string; alt
       url ? <WebLink href={url.href}>{filename}</WebLink> :
       <button type="button" className="cursor-pointer underline" onClick={copy}>{t("open.copyLink")}</button>}
   </>;
-  return <InlineImage source={source} alt={alt} name={filename} streaming={policy.streaming} caption={caption} />;
+  const candidate = !source && !policy.streaming && target ? imageArtifactCandidate(target.path, cwd, projects) : null;
+  return <InlineImage source={source} alt={alt} name={filename} streaming={policy.streaming} caption={caption} failureAction={candidate ? <ArtifactGrantControl candidate={candidate} /> : undefined} />;
 }
 
 function InlineCode({ text }: { text: string }) {

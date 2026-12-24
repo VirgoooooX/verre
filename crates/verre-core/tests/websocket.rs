@@ -55,7 +55,15 @@ fn main() {
         fake_tailscale(port.to_str().unwrap());
         return;
     }
-    let temp = tempfile::tempdir().unwrap();
+    let browser = std::env::args().nth(1).as_deref() == Some("--browser-fixture");
+    let temp = if browser {
+        tempfile::Builder::new()
+            .prefix("verre-browser-")
+            .tempdir_in(std::env::current_dir().unwrap())
+            .unwrap()
+    } else {
+        tempfile::tempdir().unwrap()
+    };
     // Temp paths can be spelled through a symlink (macOS) or an 8.3 short name (Windows).
     let canonical = temp.path().canonicalize().unwrap();
     let resolved = match canonical
@@ -83,7 +91,6 @@ fn main() {
         fs::create_dir(path.join(agent_dir)).unwrap();
         fs::write(path.join(agent_dir).join("sentinel"), agent_dir).unwrap();
     }
-    let browser = std::env::args().nth(1).as_deref() == Some("--browser-fixture");
     // The browser smoke scrolls a history longer than one page back to its first item.
     let transcript = if browser {
         let mut transcript: String = (1..=450)
@@ -132,6 +139,24 @@ fn main() {
         let figure_line = "[Open layout](./design.html) [Script-built design](./shell.html) [Unshared file](C:/Unshared/example.html) [Compare designs](./%E5%9B%BE%20example.PNG) ![Design options](./%E5%9B%BE%20example.PNG) ![Wide figure](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAABkAAAACgAQAAAAB8452yAAAANklEQVR42u3BAQ0AAADCoPdPbQ43oAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA+DH2gAAFhmH1ZAAAAAElFTkSuQmCC)";
         transcript.push_str(figure_line);
         transcript.push('\n');
+        let output = path
+            .join("Desktop")
+            .join("Atmosphere 设置设计")
+            .join("晴空第二版");
+        fs::create_dir_all(&output).unwrap();
+        let file = output.join("01 我的壁纸.png");
+        fs::write(
+            &file,
+            base64::engine::general_purpose::STANDARD
+                .decode(picture)
+                .unwrap(),
+        )
+        .unwrap();
+        let href = file
+            .to_string_lossy()
+            .replace('\\', "/")
+            .replace(' ', "%20");
+        transcript.push_str(&format!("![External design]({href})\n"));
         let marker = |file: &Path| {
             let args = json!({"path": file.to_string_lossy().replace('\\', "/"), "mode": "wide"});
             format!("\u{e200}visualize\u{e202}{args}\u{e201}")
@@ -635,6 +660,14 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
         ("agents.authenticate", json!({})),
         ("projects.add", json!({"path": cwd})),
         (
+            "artifactImages.grant",
+            json!({"project": cwd, "directory": path}),
+        ),
+        (
+            "artifactImages.revoke",
+            json!({"project": cwd, "directory": path}),
+        ),
+        (
             "threads.start",
             json!({"agentId": "fake", "cwd": path, "content": [], "options": {}}),
         ),
@@ -644,6 +677,69 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
             "unauthorized"
         );
     }
+    let output_temp = tempfile::Builder::new()
+        .prefix("artifact-rpc-")
+        .tempdir_in(std::env::current_dir().unwrap())
+        .unwrap();
+    let output = output_temp.path().canonicalize().unwrap();
+    let output = output
+        .to_str()
+        .unwrap()
+        .strip_prefix(r"\\?\")
+        .map(std::path::PathBuf::from)
+        .unwrap_or(output);
+    let image = output.join("图 preview.png");
+    fs::write(&image, b"\x89PNG\r\n\x1a\nimage").unwrap();
+    let grant = json!({"project": cwd, "directory": output});
+    let image_request = json!({"project": cwd, "path": image});
+    assert_eq!(
+        remote
+            .request("artifactImages.read", image_request.clone())
+            .await["error"]["code"],
+        "unauthorized"
+    );
+    assert_eq!(
+        remote.request("artifactImages.grant", grant.clone()).await["error"]["code"],
+        "unauthorized"
+    );
+    assert_eq!(
+        first
+            .call("artifactImages.grant", grant.clone())
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        remote
+            .call("artifactImages.read", image_request.clone())
+            .await["content"]["kind"],
+        "image"
+    );
+    assert_eq!(
+        remote
+            .request(
+                "workspace.readFile",
+                json!({"cwd":cwd,"path":image,"workspaceOnly":true})
+            )
+            .await["error"]["code"],
+        "bad_request"
+    );
+    assert_eq!(
+        remote.request("artifactImages.revoke", grant.clone()).await["error"]["code"],
+        "unauthorized"
+    );
+    assert!(first
+        .call("artifactImages.revoke", grant)
+        .await
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        remote.request("artifactImages.read", image_request).await["error"]["code"],
+        "unauthorized"
+    );
     let encode_q = |text: &str| -> String {
         text.bytes()
             .map(|b| match b {

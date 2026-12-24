@@ -1,6 +1,6 @@
 import { acquireImage } from "./inlineImageResource";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { base64Image, IMAGE_BYTES, isImageAddress, networkImage, publicImageUrl, rasterType, sourceFor, workspaceTarget } from "./imageSource";
+import { base64Image, imageArtifactCandidate, IMAGE_BYTES, isImageAddress, networkImage, publicImageUrl, rasterType, sourceFor, workspaceTarget } from "./imageSource";
 
 vi.mock("~/api/client", () => ({ client: () => ({}) }));
 const projects = [{path:"L:/Web/demo"}, {path:"C:/Users/Example/Desktop/Exports"}];
@@ -17,6 +17,20 @@ describe("assistant image sources", () => {
     expect(workspaceTarget(off,"L:/Web/demo",projects,true)).toEqual({cwd:projects[1]!.path,path:"local.png"});
     for (const path of ["//server/s/p.png","\\\\server\\s\\p.png","C:/private.png","C:foo.png",".git/p.png",".cache/a.png","thing.png:alt","N:\\d\\p.png"])
       expect(workspaceTarget(path,"L:/Web/demo",projects)).toBeNull();
+  });
+  it("limits output-folder images to the owning registered project, including nested output paths", () => {
+    const folder = "C:/Users/Example/Desktop/Atmosphere 设置设计";
+    const grants = [{project: projects[0]!.path, directory:folder}];
+    const path = folder + "/晴空第二版字体优化/01 我的壁纸.PNG";
+    expect(imageArtifactCandidate(path, projects[0]!.path, projects)?.directory).toBe(folder);
+    expect(sourceFor(path,path,projects[0]!.path,projects,grants)).toEqual({kind:"artifact",project:projects[0]!.path,path});
+    expect(sourceFor(path,path,projects[0]!.path,projects,[])).toBeNull();
+    expect(sourceFor(path,path,"L:/Web/other",[...projects,{path:"L:/Web/other"}],grants)).toBeNull();
+    expect(sourceFor(path,path,"L:/Web/demo/sub",[...projects,{path:"L:/Web/demo/sub"}],grants)).toBeNull();
+    for (const bad of [folder + "-other/1.png", folder + "/../private.png", folder + "/.ssh/p.png",
+      folder + "/foo.png:stream", folder + "/foo.svg", "//host/share/foo.png"])
+      expect(sourceFor(bad,bad,projects[0]!.path,projects,grants)).toBeNull();
+    expect(sourceFor(path,path,"L:/Web/demo/src",projects,grants)?.kind).toBe("artifact");
   });
   it("identifies explicit raster links, query parameters and data without treating documents as images", () => {
     expect(isImageAddress("https://images.example.com/hello%20file.JpEg?x=y#photo")).toBe(true);
