@@ -220,9 +220,17 @@ fn main() {
                 .await
                 .unwrap();
             #[cfg(feature = "codex")]
-            tokio::time::timeout(Duration::from_secs(30), codex::exercise())
-                .await
-                .unwrap();
+            {
+                tokio::time::timeout(Duration::from_secs(30), codex::exercise())
+                    .await
+                    .unwrap();
+                tokio::time::timeout(Duration::from_secs(30), codex::exercise_quota())
+                    .await
+                    .unwrap();
+                tokio::time::timeout(Duration::from_secs(30), codex::exercise_native_artifacts())
+                    .await
+                    .unwrap();
+            }
         });
     assert_eq!(before, tree(path));
     assert!(path.join(".verre/config.json").exists());

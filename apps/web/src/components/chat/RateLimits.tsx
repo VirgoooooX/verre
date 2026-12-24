@@ -1,6 +1,6 @@
 import { GaugeIcon } from "lucide-react";
 import { Fragment } from "react";
-import type { AgentInfo, RateLimit, ThreadUsage } from "~/api/types";
+import type { RateLimit } from "~/api/types";
 import { pacedLimitLevel } from "~/ext/model-picker/rateLimitTone";
 import { type Translate, useT } from "~/i18n";
 import { cn } from "~/lib/utils";
@@ -10,23 +10,8 @@ import { AgentIcon } from "../AgentIcon";
 import { useNow } from "../hooks";
 import { Popover, PopoverPopup, PopoverTrigger, Tip } from "../ui/overlay";
 
-export interface RateLimitSource {
-  limits: RateLimit[];
-  /** Set when the limits come from the agent's stored snapshot rather than the live thread. */
-  updatedAt: number | null;
-  provider: string | null;
-  source: string | null;
-}
-
-/** The core decides between the agent's own reading and the external feed. When the agent's own
- * reading won, the live thread's copy of it is fresher than the stored snapshot. */
-export function rateLimitSource(usage: ThreadUsage | null | undefined, agent: AgentInfo | null | undefined): RateLimitSource {
-  const external = Boolean(agent?.rateLimitsExternal);
-  const provider = external ? null : (agent?.auth.provider ?? null);
-  const source = external ? (agent?.rateLimitsSource ?? null) : null;
-  if (!external && usage?.rateLimits && usage.rateLimits.length > 0) return { limits: usage.rateLimits, updatedAt: null, provider, source };
-  return { limits: agent?.rateLimits ?? [], updatedAt: agent?.rateLimitsUpdatedAt ?? null, provider, source };
-}
+export { rateLimitSource, quotaAwaitingRefresh } from "~/ext/model-picker/quotaReading";
+import { rateLimitSource, quotaAwaitingRefresh, type RateLimitSource } from "~/ext/model-picker/quotaReading";
 
 const clampPercent = (value: number) => Math.max(0, Math.min(100, Math.round(value)));
 
@@ -65,7 +50,8 @@ export function formatSpan(ms: number, t: Translate) {
   return t("time.days", { n: Math.round(hours / 24) });
 }
 
-export function resetLabel(limit: RateLimit, now: number, t: Translate) {
+export function resetLabel(limit: RateLimit, now: number, t: Translate, pending = false) {
+  if (pending) return t("usage.refreshPending");
   if (limit.resetsAt == null) return null;
   if (limit.resetsAt <= now) return t("usage.reset");
   return t("usage.resetsIn", { time: formatSpan(limit.resetsAt - now, t) });
@@ -152,21 +138,22 @@ export function RateLimitBadge({ source }: { source: RateLimitSource }) {
   const primaryKey = display === "used" ? "usage.used" : "usage.remaining";
   const secondaryKey = display === "used" ? "usage.remaining" : "usage.used";
   const labels = source.limits.map((limit) => limit.label);
-  const summary = shown.map((limit) => `${shortLimitLabel(limit.label, labels)} ${t(primaryKey, { n: shownPercent(limit, display) })}`).join(", ");
+  const summary = shown.map((limit) => `${shortLimitLabel(limit.label, labels)} ${quotaAwaitingRefresh(source, limit, now) ? t("usage.refreshPending") : t(primaryKey, { n: shownPercent(limit, display) })}`).join(", ");
   const details = (
     <div className="flex min-w-0 flex-col gap-1.5 py-0.5">
       <span className="font-medium text-foreground">{t("usage.limits")}</span>
       <div className="grid grid-cols-[auto_2.5rem_auto_auto_auto] items-center gap-x-2.5 gap-y-1 tabular-nums">
         {source.limits.map((limit) => {
-          const tone = limitLevel(limit, now);
-          const reset = resetLabel(limit, now, t);
+          const pending = quotaAwaitingRefresh(source, limit, now);
+          const tone = pending ? null : limitLevel(limit, now);
+          const reset = resetLabel(limit, now, t, pending);
           const other = display === "used" ? remainingPercent(limit) : usedPercent(limit);
           return (
             <Fragment key={limit.label}>
               <span className="max-w-36 truncate text-muted-foreground">{limit.label}</span>
-              <UsageHairline fill={shownPercent(limit, display)} tone={tone} className="w-full" />
-              <span className={usageValueClass(tone)}>{t(primaryKey, { n: shownPercent(limit, display) })}</span>
-              <span className="text-muted-foreground">{t(secondaryKey, { n: other })}</span>
+              <UsageHairline fill={pending ? 0 : shownPercent(limit, display)} tone={tone} className="w-full" />
+              <span className={usageValueClass(tone)}>{pending ? "—" : t(primaryKey, { n: shownPercent(limit, display) })}</span>
+              <span className="text-muted-foreground">{pending ? "—" : t(secondaryKey, { n: other })}</span>
               <span className="text-muted-foreground">{reset ?? ""}</span>
               {limit.detail ? <span className="col-span-5 -mt-0.5 text-[11px] text-muted-foreground/80">{limit.detail}</span> : null}
             </Fragment>
@@ -186,13 +173,14 @@ export function RateLimitBadge({ source }: { source: RateLimitSource }) {
     <Tip label={details} className="max-w-[min(28rem,calc(100vw-2rem))] px-2.5 py-1.5">
       <span role="img" tabIndex={0} aria-label={`${t("usage.limits")}: ${summary}`} className={cn(usageChipClass, "gap-2.5")}>
         {shown.map((limit) => {
-          const tone = limitLevel(limit, now);
+          const pending = quotaAwaitingRefresh(source, limit, now);
+          const tone = pending ? null : limitLevel(limit, now);
           const percent = shownPercent(limit, display);
           return (
             <span key={limit.label} className="inline-flex items-center gap-1.5">
               <span className="text-muted-foreground">{shortLimitLabel(limit.label, labels)}</span>
-              <UsageHairline fill={percent} tone={tone} className="w-5" />
-              <span className={usageValueClass(tone)}>{percent}%</span>
+              <UsageHairline fill={pending ? 0 : percent} tone={tone} className="w-5" />
+              <span className={usageValueClass(tone)}>{pending ? "—" : `${percent}%`}</span>
             </span>
           );
         })}
@@ -231,7 +219,8 @@ export function UsageOverviewButton() {
         </div>
         <div className="max-h-[min(32rem,70vh)] divide-y divide-border/50 overflow-y-auto">
           {entries.map((agent) => {
-            const { limits, updatedAt, provider, source } = rateLimitSource(null, agent);
+            const reading = rateLimitSource(null, agent);
+            const { limits, updatedAt, provider, source } = reading;
             const age = snapshotAge(updatedAt, now, t);
             const meta = [source ?? (provider ? t("usage.viaLocal", { provider }) : null), age]
               .filter(Boolean)
@@ -247,17 +236,18 @@ export function UsageOverviewButton() {
                 </div>
                 <div className="flex flex-col gap-1">
                   {limits.map((limit) => {
-                    const tone = limitLevel(limit, now);
+                    const pending = quotaAwaitingRefresh(reading, limit, now);
+                    const tone = pending ? null : limitLevel(limit, now);
                     const percent = shownPercent(limit, display);
-                    const reset = resetLabel(limit, now, t);
+                    const reset = resetLabel(limit, now, t, pending);
                     return (
                       <div key={limit.label} className="flex flex-col gap-0.5">
                         <div className="flex items-center gap-2 text-xs tabular-nums">
                           <span className="min-w-0 flex-1 truncate text-muted-foreground" title={limit.label}>
                             {limit.label}
                           </span>
-                          <UsageHairline fill={percent} tone={tone} className="w-12" />
-                          <span className={cn("w-16 shrink-0 text-right", usageValueClass(tone))}>{t(primaryKey, { n: percent })}</span>
+                          <UsageHairline fill={pending ? 0 : percent} tone={tone} className="w-12" />
+                          <span className={cn("w-16 shrink-0 text-right", usageValueClass(tone))}>{pending ? "—" : t(primaryKey, { n: percent })}</span>
                           <span className="w-24 shrink-0 truncate text-right text-[11px] text-muted-foreground/80">{reset ?? ""}</span>
                         </div>
                         {limit.detail ? <div className="truncate text-[11px] text-muted-foreground/75">{limit.detail}</div> : null}

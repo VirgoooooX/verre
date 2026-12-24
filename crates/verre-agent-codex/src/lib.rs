@@ -315,11 +315,10 @@ impl Agent for CodexAgent {
         }
     }
 
-    async fn codex_usage_limits(&self) -> Result<Vec<RateLimit>> {
+    async fn codex_usage_limits(&self) -> Result<(Vec<RateLimit>, i64)> {
         let app = self.app().await?;
         app.refresh_limits()
             .await
-            .map(|(limits, _)| limits)
             .ok_or_else(|| unavailable("Codex did not return a fresh usage-limit snapshot"))
     }
 
@@ -764,12 +763,21 @@ struct AppState {
     child_parents: HashMap<String, String>,
     limits: BTreeMap<String, Value>,
     limits_revision: u64,
+    limits_observed_at: Option<i64>,
 }
 
 struct App {
     peer: Peer,
     version: OnceLock<String>,
     state: Mutex<AppState>,
+    limit_read: AsyncMutex<()>,
+}
+
+fn quota_observed_at() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
 }
 
 fn account_info(response: Option<&Value>, config_reply: Option<&Value>) -> AgentAuth {
@@ -915,6 +923,7 @@ impl App {
             peer,
             version: OnceLock::new(),
             state: Mutex::default(),
+            limit_read: AsyncMutex::default(),
         });
         tokio::spawn(Self::dispatch(Arc::downgrade(&app), incoming));
         let result = app.call("initialize", json!({
@@ -1033,6 +1042,7 @@ impl App {
     }
 
     async fn refresh_limits(&self) -> Option<(Vec<RateLimit>, i64)> {
+        let _read = self.limit_read.lock().await;
         let revision = self.state.lock().unwrap().limits_revision;
         let mut response = self.call("account/rateLimits/read", json!({})).await.ok()?;
         let response = response.as_object_mut()?;
@@ -1048,18 +1058,16 @@ impl App {
         if limits.is_empty() || state.closed || state.limits_revision != revision {
             return None;
         }
-        let observed_at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as i64;
+        let observed_at = quota_observed_at();
         state.limits = buckets;
+        state.limits_observed_at = Some(observed_at);
         Self::publish_limits(&state, &limits);
         Some((limits, observed_at))
     }
 
     fn publish_limits(state: &AppState, limits: &[RateLimit]) {
         for live in state.threads.values().filter_map(Weak::upgrade) {
-            live.limits(limits);
+            live.limits(limits, state.limits_observed_at);
         }
     }
 
@@ -1169,10 +1177,18 @@ impl App {
                                 bucket[key] = value.clone();
                             }
                         }
-                        Self::publish_limits(&state, &mapping::rate_limits(&state.limits));
+                        if ["primary", "secondary"].iter().any(|key| {
+                            new[*key]["usedPercent"]
+                                .as_f64()
+                                .is_some_and(f64::is_finite)
+                        }) {
+                            state.limits_observed_at = Some(quota_observed_at());
+                            Self::publish_limits(&state, &mapping::rate_limits(&state.limits));
+                        }
                     } else if method == "account/updated" {
                         state.limits_revision += 1;
                         state.limits.clear();
+                        state.limits_observed_at = None;
                         Self::publish_limits(&state, &[]);
                         let app = Arc::clone(&app);
                         tokio::spawn(async move {

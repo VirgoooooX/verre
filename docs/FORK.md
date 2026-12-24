@@ -22,6 +22,8 @@ For the complete current-state inventory of active Verre X features, regression 
 
 ## Fork-owned code
 
+Codex quota reset handling is isolated in [codex_quota.rs](../crates/verre-core/src/ext/codex_quota.rs) and [quotaReading.ts](../apps/web/src/ext/model-picker/quotaReading.ts): elapsed reset timestamps are not evidence of a replenished percentage. Retain the authoritative native timestamp, one visible-client host refresh with backoff, and independent windows during upstream merges.
+
 The fork-owned [inline image and passive HTML views](../apps/web/src/ext/chat/) hook into shared Markdown, the existing preview drawer and ImageLightbox. Preserve the difference between automatic workspace-only reads and manually opened shared projects/artifacts. Project-specific host-approved external raster directories are owned by [artifact_images.rs](../crates/verre-core/src/ext/artifact_images.rs) and [artifactAccess.ts](../apps/web/src/ext/chat/artifactAccess.ts); revoke them from Storage. Do not route grant reads through the generic file or HTML APIs. The existing authenticated document stream may deliver large HTML **as an attachment, never as an executable same-origin document**. Keep unchanged Android shell inputs on the standalone v0.8.7-x.2 patch; the upstream merge baseline remains v0.8.6.
 
 Keep fork-specific behavior in the nearest `ext/` directory. Put code that both native and Handoff views use at their shared entry point, with adapters for details that only Handoff needs. Keep native protocol mapping and history decoding in the owning adapter or store crate.

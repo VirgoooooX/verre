@@ -12,7 +12,7 @@ import { Button } from "../ui/button";
 import { Dialog, DialogDescription, DialogPopup, DialogTitle } from "../ui/overlay";
 import { OverlayScrollArea } from "~/ext/ui/OverlayScrollArea";
 import { Spinner } from "../ui/primitives";
-import { ThreadCwdContext, UnobservedCallsContext } from "./threadContext";
+import { NativeImageThreadContext, ThreadCwdContext, UnobservedCallsContext } from "./threadContext";
 import { AnswerFooter, AgentMessage, CompactionProgressRow, CompactionRow, NoticeRow, PlanCard, Reasoning, RequestItem, ToolCallRow, TurnEnd, UserMessage } from "./Items";
 import { OutgoingMessage } from "./OutgoingMessage";
 import { SelectionActions } from "./SelectionActions";
@@ -698,6 +698,7 @@ function TimelineRows({ rows, model, items, threadId, source }: {
           const previous = segments[index - 1];
           const origin = source?.origin(first(current).id);
           const rowThreadId = origin?.threadId ?? threadId;
+          const imageThread = source ? origin?.threadId ?? null : threadId;
           const header = source?.rowHeader(first(current), previous ? last(previous) : undefined);
           const before = model.unobservedByThread?.get(rowThreadId) ?? unobservedBefore;
           if (current.kind !== "item") {
@@ -715,7 +716,7 @@ function TimelineRows({ rows, model, items, threadId, source }: {
                   className={spacing(previous, current)}
               >
                   {header}
-                  <ThreadCwdContext value={origin?.cwd ?? cwd}>
+                  <NativeImageThreadContext value={imageThread}><ThreadCwdContext value={origin?.cwd ?? cwd}>
                     <UnobservedCallsContext value={before}>
                       <WorkGroup
                         items={current.items}
@@ -727,7 +728,7 @@ function TimelineRows({ rows, model, items, threadId, source }: {
                         reply={reply}
                       />
                     </UnobservedCallsContext>
-                  </ThreadCwdContext>
+                  </ThreadCwdContext></NativeImageThreadContext>
               </div>
             );
           }
@@ -758,11 +759,11 @@ function TimelineRows({ rows, model, items, threadId, source }: {
           return (
             <div key={item.id} data-item-id={item.id} data-row-id={item.id} className={spacing(previous, current)}>
               {header}
-              <ThreadCwdContext value={origin?.cwd ?? cwd}>
+              <NativeImageThreadContext value={imageThread}><ThreadCwdContext value={origin?.cwd ?? cwd}>
                 <UnobservedCallsContext value={before}>
                   {current === activityTail ? <ActivitySpace rows={2}>{view}{waiting}</ActivitySpace> : view}
                 </UnobservedCallsContext>
-              </ThreadCwdContext>
+              </ThreadCwdContext></NativeImageThreadContext>
               {item.type === "agent_message" && answers.fallbacks.has(item.id) ? (
                 <div className="mt-1.5">
                   <AnswerFooter answerText={answers.fallbacks.get(item.id)!} onFork={rowActions.onFork} forkLabel={rowActions.forkLabel} />

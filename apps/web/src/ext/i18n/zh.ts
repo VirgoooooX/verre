@@ -1,6 +1,8 @@
 import type { ExtMessageKey } from "./en";
 
 export const zh: Record<ExtMessageKey, string> = {
+  "usage.refreshPending": "待刷新",
+  "artifactImages.moveToWorkspace": "请将图片放入当前项目或已授权的产物目录。",
   "artifactImages.title": "已授权图片目录",
   "artifactImages.allow": "授权图片目录",
   "artifactImages.project": "项目",

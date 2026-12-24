@@ -110,7 +110,7 @@ import { FolderBrowser } from "../FolderBrowser";
 import { CustomAgents } from "./CustomAgents";
 import { SignInMethods } from "../SignIn";
 import { Markdown } from "../chat/Markdown";
-import { limitBarTone, limitTone, rateLimitSource, resetLabel, shortLimitLabel, shownPercent, snapshotAge } from "../chat/RateLimits";
+import { limitBarTone, limitTone, rateLimitSource, quotaAwaitingRefresh, resetLabel, shortLimitLabel, shownPercent, snapshotAge } from "../chat/RateLimits";
 import { QrCodeSvg } from "../QrCode";
 import { MobileSidebarButton } from "../Shell";
 import { useHeaderChromeClass, useWindowDragProps } from "../WindowChrome";
@@ -703,14 +703,16 @@ function AgentRateLimits({ agent }: { agent: AgentInfo }) {
   const t = useT();
   const display = usePrefs((s) => s.usageDisplay);
   const now = useNow(30_000);
-  const { limits, updatedAt, provider, source } = rateLimitSource(null, agent);
+  const reading = rateLimitSource(null, agent);
+  const { limits, updatedAt, provider, source } = reading;
   const labels = limits.map((limit) => limit.label);
   const age = snapshotAge(updatedAt, now, t);
   return (
     <div className="flex flex-col gap-1.5 px-4 py-2.5">
       {limits.map((limit) => {
-        const percent = shownPercent(limit, display);
-        const reset = resetLabel(limit, now, t);
+        const pending = quotaAwaitingRefresh(reading, limit, now);
+        const percent = pending ? 0 : shownPercent(limit, display);
+        const reset = resetLabel(limit, now, t, pending);
         return (
           <div key={limit.label} className="flex flex-col gap-0.5">
             <div className="flex items-center gap-3 text-xs tabular-nums">
@@ -718,10 +720,10 @@ function AgentRateLimits({ agent }: { agent: AgentInfo }) {
                 {shortLimitLabel(limit.label, labels)}
               </span>
               <div className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-muted">
-                <div className={cn("h-full rounded-full", limitBarTone(limit, now))} style={{ width: `${percent}%` }} />
+                <div className={cn("h-full rounded-full", pending ? "bg-muted" : limitBarTone(limit, now))} style={{ width: `${percent}%` }} />
               </div>
-              <span className={cn("w-20 shrink-0 text-right", limitTone(limit, now))}>
-                {t(display === "used" ? "usage.used" : "usage.remaining", { n: percent })}
+              <span className={cn("w-20 shrink-0 text-right", pending ? "text-muted-foreground" : limitTone(limit, now))}>
+                {pending ? "—" : t(display === "used" ? "usage.used" : "usage.remaining", { n: percent })}
               </span>
               <span className="w-28 min-w-0 truncate text-right text-muted-foreground/80">{reset ?? ""}</span>
             </div>

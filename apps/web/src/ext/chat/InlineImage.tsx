@@ -64,7 +64,7 @@ export function InlineImage({ source, alt, name, streaming, caption, failureActi
         className="block h-auto max-h-[min(400px,62vh)] w-auto max-w-full rounded-lg border object-contain" />
     </button> : <span className="block text-xs text-muted-foreground" style={height ? { height } : undefined}>
       {!source || result === "error" || typeof IntersectionObserver === "undefined" ? t("inlineImage.failed") : t("common.loading")}
-      {!source ? failureAction : null}
+      {!source || result === "error" ? failureAction : null}
     </span>}
     <span className="mt-1 block max-w-full text-xs break-words text-muted-foreground [overflow-wrap:anywhere]">{caption}</span>
   </span>;

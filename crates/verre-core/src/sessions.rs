@@ -1431,8 +1431,17 @@ impl Thread {
                 state.commands.clone_from(&commands);
                 Some(ThreadEvent::Commands { commands })
             }
+            SessionEvent::AccountRateLimits {
+                limits,
+                observed_at,
+            } => {
+                core.record_agent_rate_limits_at(&state.summary.agent_id, limits, observed_at);
+                None
+            }
             SessionEvent::Usage(usage) => {
-                if !usage.rate_limits.is_empty() {
+                // Codex timestamps only explicit native account observations, not token-usage
+                // reports which carry the preceding balance.
+                if state.summary.agent_id != "codex" && !usage.rate_limits.is_empty() {
                     core.record_agent_rate_limits(
                         &state.summary.agent_id,
                         usage.rate_limits.clone(),

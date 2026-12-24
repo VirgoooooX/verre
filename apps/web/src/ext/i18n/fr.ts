@@ -1,6 +1,8 @@
 import type { ExtMessageKey } from "./en";
 
 export const fr: Record<ExtMessageKey, string> = {
+  "usage.refreshPending": "Mise à jour attendue",
+  "artifactImages.moveToWorkspace": "Déplacez l’image dans ce projet ou un dossier de sortie autorisé.",
   "artifactImages.title": "Dossiers d’images autorisés",
   "artifactImages.allow": "Autoriser le dossier d’images",
   "artifactImages.project": "Projet",

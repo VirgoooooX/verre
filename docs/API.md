@@ -88,6 +88,7 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `artifactImages.list` | `{}` | `{project: string, directory: string}[]` | Known-project output folder grants; local host additionally sees stale grants for revocation. |
 | `artifactImages.grant` / `artifactImages.revoke` | `{project, directory}` | Grant list | Local authentication only. Explicit user-approved output directories; bounded persistent state. No generic file or project permission change. |
 | `artifactImages.read` | `{project, path}` | `WorkspaceFileResult` | Read-only raster images in an approved folder for an exact known project; canonical, no-link, sensitive-path, regular-file and 4 MiB/magic validation. Never returns other file types. |
+| `artifactImages.native` | `{threadId, path}` | `WorkspaceFileResult` | Only a known live/indexed native thread and matching provider output namespace in its registered runtime profile. Paired clients require a registered project cwd. No arbitrary hidden path, cross-session lookup, or non-raster access. |
 | `workspace.worktrees` | `WorkspacePathParams` | `WorktreesResult` | Read-only list of registered Git worktrees. Remote clients are limited to known project roots for the requested checkout. |
 | `workspace.openExternal` | `OpenExternalParams` | `Empty` | Desktop local client only. Opens a workspace folder, terminal, or file in the user's configured external app. |
 | `app.notify` | `NotifyParams` | `Empty` | Desktop local client only. Requests a native OS desktop notification when enabled in settings. |

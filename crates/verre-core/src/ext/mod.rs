@@ -1,6 +1,8 @@
 pub(crate) mod agent_updates;
 pub(crate) mod artifact_images;
+pub(crate) mod codex_quota;
 pub(crate) mod handoff;
+pub(crate) mod native_artifact_images;
 #[cfg(feature = "pi")]
 pub(crate) mod pi;
 pub(crate) mod project_icons;

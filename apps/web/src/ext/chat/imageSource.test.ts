@@ -1,6 +1,6 @@
 import { acquireImage } from "./inlineImageResource";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { base64Image, imageArtifactCandidate, IMAGE_BYTES, isImageAddress, networkImage, publicImageUrl, rasterType, sourceFor, workspaceTarget } from "./imageSource";
+import { base64Image, imageArtifactCandidate, IMAGE_BYTES, isImageAddress, nativeImageCandidate, networkImage, publicImageUrl, rasterType, sourceFor, workspaceTarget } from "./imageSource";
 
 vi.mock("~/api/client", () => ({ client: () => ({}) }));
 const projects = [{path:"L:/Web/demo"}, {path:"C:/Users/Example/Desktop/Exports"}];
@@ -31,6 +31,21 @@ describe("assistant image sources", () => {
       folder + "/foo.png:stream", folder + "/foo.svg", "//host/share/foo.png"])
       expect(sourceFor(bad,bad,projects[0]!.path,projects,grants)).toBeNull();
     expect(sourceFor(path,path,"L:/Web/demo/src",projects,grants)?.kind).toBe("artifact");
+  });
+  it("passes only a real row identity to the host native resolver, with workspace and grants taking precedence", () => {
+    const thread = "codex:e9b7199b-593a-49f4-9739-dd841583c31d";
+    const path = "C:/Users/Example/.codex/generated_images/e9b7199b-593a-49f4-9739-dd841583c31d/exec-5314eab6-d6a2-4675-88ea-9dbefddc7fc4.png";
+    expect(sourceFor(path,path,projects[0]!.path,projects,[],thread)).toEqual({kind:"native",threadId:thread,path});
+    expect(sourceFor(path,path,projects[0]!.path,projects,[])).toBeNull();
+    // The web candidate does not invent permission based on an image path; the host decides.
+    const pi = "pi:one";
+    expect(sourceFor(path,path,projects[0]!.path,projects,[],pi)).toEqual({kind:"native",threadId:pi,path});
+    expect(sourceFor("./out/a.png","./out/a.png",projects[0]!.path,projects,[],pi)?.kind).toBe("local");
+    const output = "C:/Users/Example/Desktop/Exports/local.png";
+    expect(sourceFor(output,output,projects[0]!.path,projects,[{project:projects[0]!.path,directory:projects[1]!.path}],pi)?.kind).toBe("artifact");
+    for (const bad of ["//host/share/p.png","C:/a/../private.png","C:/p.png:stream", "C:/p.svg", "./outside.png"])
+      expect(nativeImageCandidate(bad,thread)).toBeNull();
+    expect(nativeImageCandidate("/home/example/.codex-custom/generated_images/e9b7199b-593a-49f4-9739-dd841583c31d/exec-5314eab6-d6a2-4675-88ea-9dbefddc7fc4.png",thread)?.kind).toBe("native");
   });
   it("identifies explicit raster links, query parameters and data without treating documents as images", () => {
     expect(isImageAddress("https://images.example.com/hello%20file.JpEg?x=y#photo")).toBe(true);
