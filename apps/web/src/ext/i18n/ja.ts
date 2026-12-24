@@ -1,6 +1,7 @@
 import type { ExtMessageKey } from "./en";
 
 export const ja: Record<ExtMessageKey, string> = {
+  "usage.refreshPending": "更新待ち",
   "artifactImages.title": "許可した画像フォルダー",
   "artifactImages.allow": "画像フォルダーを許可",
   "artifactImages.project": "プロジェクト",

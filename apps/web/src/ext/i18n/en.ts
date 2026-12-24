@@ -1,4 +1,5 @@
 export const en = {
+  "usage.refreshPending": "Awaiting update",
   "artifactImages.title": "Approved image folders",
   "artifactImages.allow": "Allow image folder",
   "artifactImages.project": "Project",

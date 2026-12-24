@@ -545,6 +545,7 @@ impl Core {
         let mut last_check = std::time::Instant::now();
         let started = std::time::Instant::now();
         let mut last_upkeep = None::<std::time::Instant>;
+        let mut codex_quota = crate::ext::codex_quota::ResetRefresh::default();
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
             let minutes = self.home.settings().idle_release_minutes;
@@ -554,6 +555,7 @@ impl Core {
                 .release_idle(|id| self.sessions.has_live(id), idle)
                 .await;
             self.log_native_drift();
+            codex_quota.tick(&self).await;
             if last_check.elapsed() >= Duration::from_secs(60) {
                 last_check = std::time::Instant::now();
                 self.refresh_binary_presence().await;
@@ -875,11 +877,55 @@ impl Core {
         }
     }
 
+    pub(crate) fn codex_expired_windows(&self, at: i64) -> Vec<(String, i64)> {
+        if self.is_shutting_down() || self.check_agent_enabled("codex").is_err() {
+            return Vec::new();
+        }
+        let detection = self.detection.read().unwrap();
+        detection
+            .agents
+            .iter()
+            .flatten()
+            .find(|agent| {
+                agent.id == "codex"
+                    && agent.installed
+                    && agent.auth.state != AuthState::Required
+                    && !agent.rate_limits_external
+            })
+            .map_or_else(Vec::new, |agent| {
+                crate::ext::codex_quota::expired_windows(&agent.rate_limits, at)
+            })
+    }
+
+    /// One account read through the native adapter, also recorded when no thread is attached.
+    pub(crate) async fn refresh_codex_usage_limits(
+        &self,
+        user_action: bool,
+    ) -> Result<Vec<RateLimit>> {
+        self.check_agent_enabled("codex")?;
+        if self.is_shutting_down() {
+            return Err(bad_request("Verre is shutting down"));
+        }
+        let epoch = self.agent_config_epoch("codex");
+        let registry = self.registry();
+        let agent = registry.get("codex")?;
+        let _guard = registry.enter("codex", user_action).await?;
+        let (limits, observed_at) = agent.codex_usage_limits().await?;
+        let epochs = self.agent_config_epochs.lock().unwrap();
+        if self.is_shutting_down() || epochs.get("codex").copied().unwrap_or(0) != epoch {
+            return Err(bad_request(
+                "Codex configuration changed during quota refresh",
+            ));
+        }
+        self.record_agent_rate_limits_at("codex", limits.clone(), observed_at);
+        Ok(limits)
+    }
+
     pub(crate) fn record_agent_rate_limits(&self, agent_id: &str, limits: Vec<RateLimit>) {
         self.record_agent_rate_limits_at(agent_id, limits, now());
     }
 
-    fn record_agent_rate_limits_at(
+    pub(crate) fn record_agent_rate_limits_at(
         &self,
         agent_id: &str,
         limits: Vec<RateLimit>,
@@ -889,15 +935,15 @@ impl Core {
             return;
         }
         let mut detection = self.detection.write().unwrap();
-        let cached_at = self.home.read_state(|state| {
-            state
-                .agents
-                .get(agent_id)
-                .and_then(|state| state.rate_limits_updated_at)
+        let superseded = self.home.read_state(|state| {
+            state.agents.get(agent_id).is_some_and(|saved| {
+                saved.rate_limits_updated_at.is_some_and(|at| {
+                    at > observed_at
+                        || (agent_id == "codex" && at == observed_at && saved.rate_limits == limits)
+                })
+            })
         });
-        if cached_at.is_some_and(|at| at > observed_at)
-            || !self.save_agent_rate_limits(agent_id, &limits, observed_at)
-        {
+        if superseded || !self.save_agent_rate_limits(agent_id, &limits, observed_at) {
             return;
         }
         let detection = &mut *detection;

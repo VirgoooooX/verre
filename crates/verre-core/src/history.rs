@@ -2298,6 +2298,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn codex_token_usage_cannot_restamp_or_replace_a_native_account_observation() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::open(root.path().join(".verre"), root.path().into()).unwrap();
+        let stale = RateLimit {
+            label: "codex (5h)".into(),
+            used_percent: 75.,
+            resets_at: Some(now() - 1000),
+            detail: None,
+        };
+        let fresh = RateLimit {
+            used_percent: 2.,
+            resets_at: Some(now() + 18_000_000),
+            ..stale.clone()
+        };
+        let agent = Arc::new(InventoryAgent {
+            id: "codex",
+            auth: Mutex::new(None),
+            listing: Mutex::new(Ok(SessionPage::default())),
+            initial_usage: Some(ThreadUsage {
+                rate_limits: vec![stale.clone()],
+                ..Default::default()
+            }),
+        });
+        let core = Core::new(home, Registry::new([agent as Arc<dyn Agent>]).unwrap());
+        let _ = core.agent_info("codex").await.unwrap();
+        let observed = now() - 500;
+        core.record_agent_rate_limits_at("codex", vec![fresh.clone()], observed);
+        let (_, thread) = core
+            .start(
+                ThreadStartParams {
+                    agent_id: "codex".into(),
+                    cwd: root.path().to_string_lossy().into_owned(),
+                    options: BTreeMap::new(),
+                    content: Vec::new(),
+                    client_message_id: None,
+                    recover_only: None,
+                },
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while thread.snapshot(None, false).usage.rate_limits != vec![stale.clone()] {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        core.record_agent_rate_limits_at("codex", vec![stale], observed - 1000);
+        let account = core.agent_info("codex").await.unwrap();
+        assert_eq!(account.rate_limits, vec![fresh]);
+        assert_eq!(account.rate_limits_updated_at, Some(observed));
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn external_rate_limits_feed_overrides_reloads_and_falls_back() {
         let root = tempfile::tempdir().unwrap();
         let app_dir = root.path().join(".verre");

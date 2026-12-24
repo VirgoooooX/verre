@@ -1,6 +1,7 @@
 import type { ExtMessageKey } from "./en";
 
 export const ko: Record<ExtMessageKey, string> = {
+  "usage.refreshPending": "갱신 대기",
   "artifactImages.title": "허용된 이미지 폴더",
   "artifactImages.allow": "이미지 폴더 허용",
   "artifactImages.project": "프로젝트",

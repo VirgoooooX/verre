@@ -1,6 +1,7 @@
 import type { ExtMessageKey } from "./en";
 
 export const zhHant: Record<ExtMessageKey, string> = {
+  "usage.refreshPending": "待更新",
   "artifactImages.title": "已授權圖片目錄",
   "artifactImages.allow": "授權圖片目錄",
   "artifactImages.project": "專案",

@@ -402,6 +402,11 @@ pub enum SessionEvent {
     Options(Vec<ConfigOption>),
     Commands(Vec<SlashCommand>),
     Usage(ThreadUsage),
+    /// A native account observation, separate from token usage carrying an older quota copy.
+    AccountRateLimits {
+        limits: Vec<verre_proto::RateLimit>,
+        observed_at: i64,
+    },
     ContextUsage(Option<(u64, u64)>),
     /// Full replacement of the messages the agent itself holds in its native queue.
     Queue(Vec<QueuedMessage>),
@@ -658,7 +663,7 @@ pub trait Agent: Send + Sync + 'static {
             "Agent does not support conversation rollback",
         ))
     }
-    async fn codex_usage_limits(&self) -> Result<Vec<verre_proto::RateLimit>> {
+    async fn codex_usage_limits(&self) -> Result<(Vec<verre_proto::RateLimit>, i64)> {
         Err(AgentError::new(
             ErrorCode::BadRequest,
             "Codex usage limits are not available for this agent",

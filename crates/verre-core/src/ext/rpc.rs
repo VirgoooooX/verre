@@ -48,10 +48,7 @@ async fn handoff_branch_context(core: &Arc<Core>, params: Value) -> Result<ExtRe
 }
 
 async fn codex_usage_limits(core: &Arc<Core>) -> Result<ExtReply> {
-    core.check_agent_enabled("codex")?;
-    let registry = core.registry();
-    let agent = registry.get("codex")?;
-    reply(agent.codex_usage_limits().await?)
+    reply(core.refresh_codex_usage_limits(true).await?)
 }
 
 async fn agents_check_updates(core: &Arc<Core>, params: Value) -> Result<ExtReply> {

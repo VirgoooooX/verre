@@ -225,6 +225,125 @@ pub async fn exercise() {
     println!("Codex rollback WebSocket fixture passed");
 }
 
+pub async fn exercise_quota() {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    let temp = tempfile::tempdir().unwrap();
+    let quota = temp.path().join("quota.json");
+    let reads = temp.path().join("quota-reads");
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let response = |used: u32, reset: u64| {
+        json!({"rateLimits":{
+            "limitId":"codex",
+            "primary":{"usedPercent":used,"windowDurationMins":300,"resetsAt":reset},
+            "secondary":{"usedPercent":64,"windowDurationMins":10080,"resetsAt":timestamp+172800}
+        }})
+    };
+    fs::write(&quota, response(75, timestamp - 60).to_string()).unwrap();
+    let mut spec = SpawnSpec::new(env::current_exe().unwrap());
+    spec.env.insert(
+        "VERRE_FAKE_CODEX_REMAINING".into(),
+        temp.path().join("remaining").into_os_string(),
+    );
+    spec.env.insert(
+        "VERRE_FAKE_CODEX_QUOTA".into(),
+        quota.clone().into_os_string(),
+    );
+    spec.env.insert(
+        "VERRE_FAKE_CODEX_QUOTA_READS".into(),
+        reads.clone().into_os_string(),
+    );
+    let registry =
+        Registry::new([Arc::new(CodexAgent::from_spec(Some(spec))) as Arc<dyn Agent>]).unwrap();
+    let home = Home::open(temp.path().join(".verre"), temp.path().to_owned()).unwrap();
+    let token = home.local_token();
+    let server = Server::bind(Core::new(home, registry), Some(0))
+        .await
+        .unwrap();
+    let addr = server.address();
+    let origin = format!("http://{addr}");
+    let (stop, shutdown) = oneshot::channel();
+    let serving = tokio::spawn(server.serve(async {
+        let _ = shutdown.await;
+    }));
+    let auth = http(
+        addr,
+        "POST",
+        "/api/auth/local",
+        &[("Origin", &origin)],
+        Some(json!({"token":token})),
+    )
+    .await;
+    assert_eq!(auth.status, 200);
+    let session = auth.body["session"].as_str().unwrap();
+    let mut client = Client::connect(addr, session, &origin).await;
+    client.call("app.hello", hello()).await;
+    client.call("app.presence", json!({"visible":false})).await;
+    let initial = client.call("agents.list", json!({})).await;
+    let initial = &initial["agents"][0];
+    assert_eq!(initial["rateLimits"][0]["usedPercent"], 75.0);
+    assert_eq!(initial["rateLimits"][1]["usedPercent"], 64.0);
+    assert_eq!(
+        initial["rateLimits"][0]["resetsAt"],
+        (timestamp - 60) * 1000
+    );
+    let observed = initial["rateLimitsUpdatedAt"].as_i64().unwrap();
+    let count = || {
+        fs::read_to_string(&reads)
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    let before = count();
+    fs::write(&quota, response(2, timestamp + 18_000).to_string()).unwrap();
+    tokio::time::sleep(Duration::from_millis(5_200)).await;
+    assert_eq!(count(), before, "hidden clients must not poll quota");
+    client.call("app.presence", json!({"visible":true})).await;
+    let fresh = tokio::time::timeout(Duration::from_secs(12), async {
+        loop {
+            let listed = client.call("agents.list", json!({})).await;
+            if listed["agents"][0]["rateLimits"][0]["usedPercent"] == 2.0 {
+                break listed["agents"][0].clone();
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+    })
+    .await
+    .expect("background native quota refresh");
+    assert_eq!(count(), before + 1, "one host read for a reset boundary");
+    assert_eq!(
+        fresh["rateLimits"][0]["resetsAt"],
+        (timestamp + 18_000) * 1000
+    );
+    assert_eq!(fresh["rateLimits"][1]["usedPercent"], 64.0);
+    assert_eq!(
+        fresh["rateLimits"][1]["resetsAt"],
+        (timestamp + 172800) * 1000
+    );
+    let newer = fresh["rateLimitsUpdatedAt"].as_i64().unwrap();
+    assert!(newer > observed);
+
+    // A failed native read must not turn previous percentages into a fabricated reset.
+    fs::write(&quota, "{}").unwrap();
+    let failure = client.request("agents.codexUsageLimits", json!({})).await;
+    assert!(failure.get("error").is_some());
+    let retained = client.call("agents.list", json!({})).await;
+    assert_eq!(retained["agents"][0]["rateLimits"], fresh["rateLimits"]);
+    assert_eq!(retained["agents"][0]["rateLimitsUpdatedAt"], newer);
+
+    fs::write(&quota, response(3, timestamp + 18_000).to_string()).unwrap();
+    let manual = client.call("agents.codexUsageLimits", json!({})).await;
+    assert_eq!(manual[0]["usedPercent"], 3.0);
+    let saved = client.call("agents.list", json!({})).await;
+    assert_eq!(saved["agents"][0]["rateLimits"], manual);
+    drop(client);
+    let _ = stop.send(());
+    serving.await.unwrap().unwrap();
+    println!("Codex native quota reset WebSocket fixture passed");
+}
+
 pub fn fake() {
     let saved = env::var_os("VERRE_FAKE_CODEX_REMAINING").unwrap();
     let mut remaining = fs::read_to_string(&saved).map_or(2, |value| value.parse().unwrap());
@@ -242,7 +361,22 @@ pub fn fake() {
             "initialize" => json!({"userAgent": "verre/0.169.0"}),
             "initialized" => continue,
             "account/read" => json!({"account": {"type": "chatgpt"}}),
-            "account/rateLimits/read" | "configRequirements/read" | "config/read" => json!({}),
+            "account/rateLimits/read" => {
+                if let Some(path) = env::var_os("VERRE_FAKE_CODEX_QUOTA") {
+                    if let Some(reads) = env::var_os("VERRE_FAKE_CODEX_QUOTA_READS") {
+                        let mut log = fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(reads)
+                            .unwrap();
+                        writeln!(log, "read").unwrap();
+                    }
+                    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+                } else {
+                    json!({})
+                }
+            }
+            "configRequirements/read" | "config/read" => json!({}),
             "thread/goal/get" => json!({"goal": null}),
             "thread/list"
             | "model/list"

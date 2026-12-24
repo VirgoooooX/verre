@@ -6,7 +6,7 @@ import { usePrefs } from "~/state/prefs";
 import { useNow } from "~/components/hooks";
 import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/overlay";
 import { composerControlClass } from "~/components/chat/OptionPicker";
-import { rateLimitSource, limitLevel, resetLabel, shortLimitLabel, shownPercent, snapshotAge, remainingPercent, usedPercent, UsageHairline, usageValueClass } from "~/components/chat/RateLimits";
+import { rateLimitSource, quotaAwaitingRefresh, limitLevel, resetLabel, shortLimitLabel, shownPercent, snapshotAge, remainingPercent, usedPercent, UsageHairline, usageValueClass } from "~/components/chat/RateLimits";
 
 function splitLimitLabel(label: string): { group: string | null; window: string } {
   const match = /^(.+?)\s*\(([^)]+)\)$/.exec(label.trim());
@@ -51,6 +51,8 @@ export function ComposerUsage({ agent, usage, modelId }: { agent?: AgentInfo | n
   const ratio=showContext && used!==null && window!==null && window>0 ? Math.max(0,Math.min(1,used/window)) : null;
   const source=rateLimitSource(usage,agent);
   const limits=showLimits?source.limits:[];
+  const pending = (limit: RateLimit) => quotaAwaitingRefresh(source, limit, now);
+  const quotaTone = (limit: RateLimit) => pending(limit) ? null : limitLevel(limit, now);
   const labels=limits.map((limit) => limit.label);
   const inlineLimits=selectModelPoolLimits(limits, modelId);
   const shortWindow = inlineLimits.find((limit) => limitWindowLabel(limit.label) === "5h");
@@ -68,7 +70,7 @@ export function ComposerUsage({ agent, usage, modelId }: { agent?: AgentInfo | n
     <PopoverTrigger data-composer-usage aria-label={[
       agent?.name,
       ratio !== null ? t("composer.contextUsed", { n: percent }) : null,
-      ...shown.map((limit) => `${limitWindowLabel(limit.label)} ${t(primaryKey, { n: shownPercent(limit, display) })}`),
+      ...shown.map((limit) => `${limitWindowLabel(limit.label)} ${pending(limit) ? t("usage.refreshPending") : t(primaryKey, { n: shownPercent(limit, display) })}`),
     ].filter(Boolean).join(" · ")}
       className={`${composerControlClass} px-1.5 font-normal tabular-nums max-sm:px-1 max-sm:text-xs`}>
       {ratio!==null?<span className={`inline-flex items-center gap-1 ${shown.length ? "max-sm:hidden" : ""}`}>
@@ -80,9 +82,9 @@ export function ComposerUsage({ agent, usage, modelId }: { agent?: AgentInfo | n
       </span>:null}
       {shown.length ? <span className="inline-flex items-center gap-1.5 max-[380px]:grid max-[380px]:gap-0 max-[380px]:leading-[13px]">
         <GaugeIcon className="size-3.5 shrink-0 max-sm:hidden" aria-hidden/>
-        {shown.map((limit) => <span key={limit.label} className={`inline-flex items-baseline justify-between gap-1 ${usageValueClass(limitLevel(limit, now))}`}>
+        {shown.map((limit) => <span key={limit.label} className={`inline-flex items-baseline justify-between gap-1 ${usageValueClass(quotaTone(limit))}`}>
           <span className="max-sm:max-w-[4ch] max-sm:truncate">{limitWindowLabel(limit.label)}</span>
-          <span>{shownPercent(limit, display)}%</span>
+          <span>{pending(limit) ? "—" : `${shownPercent(limit, display)}%`}</span>
         </span>)}
       </span> : null}
     </PopoverTrigger>
@@ -95,9 +97,9 @@ export function ComposerUsage({ agent, usage, modelId }: { agent?: AgentInfo | n
       {limits.length?<div className="flex flex-col gap-2 text-xs">
         <span className="font-medium">{t("usage.limits")}</span>
         {limits.map(limit=><div key={limit.label} className="flex flex-col gap-1">
-          <div className="flex items-center justify-between gap-2"><span title={limit.label}>{shortLimitLabel(limit.label, labels)}</span><span className={usageValueClass(limitLevel(limit, now))}>{t(primaryKey,{n:shownPercent(limit,display)})}</span></div>
-          <UsageHairline fill={shownPercent(limit,display)} tone={limitLevel(limit, now)} className="w-full"/>
-          <div className="flex justify-between gap-2 text-muted-foreground"><span>{t(secondaryKey,{n:display==="used"?remainingPercent(limit):usedPercent(limit)})}</span><span>{resetLabel(limit,now,t)}</span></div>
+          <div className="flex items-center justify-between gap-2"><span title={limit.label}>{shortLimitLabel(limit.label, labels)}</span><span className={usageValueClass(quotaTone(limit))}>{pending(limit) ? "—" : t(primaryKey,{n:shownPercent(limit,display)})}</span></div>
+          <UsageHairline fill={pending(limit) ? 0 : shownPercent(limit,display)} tone={quotaTone(limit)} className="w-full"/>
+          <div className="flex justify-between gap-2 text-muted-foreground"><span>{pending(limit) ? "—" : t(secondaryKey,{n:display==="used"?remainingPercent(limit):usedPercent(limit)})}</span><span>{resetLabel(limit,now,t,pending(limit))}</span></div>
         </div>)}
         {age?<span className="text-muted-foreground">{age}</span>:null}
         {source.provider?<span className="text-muted-foreground">{t("usage.routed",{provider:source.provider})}</span>:null}

@@ -105,7 +105,10 @@ impl Live {
             }
             state.threads.insert(id, Arc::downgrade(&live));
             if !state.limits.is_empty() {
-                live.limits(&mapping::rate_limits(&state.limits));
+                live.limits(
+                    &mapping::rate_limits(&state.limits),
+                    state.limits_observed_at,
+                );
             }
         }
         let app = Arc::downgrade(&app);
@@ -385,9 +388,18 @@ impl Live {
         let _ = self.sink.send(event);
     }
 
-    pub(crate) fn limits(&self, limits: &[RateLimit]) {
+    pub(crate) fn limits(&self, limits: &[RateLimit], observed_at: Option<i64>) {
         let mut state = self.state.lock().unwrap();
-        if !state.closed && state.usage.rate_limits != limits {
+        if state.closed {
+            return;
+        }
+        if let Some(observed_at) = observed_at.filter(|_| !limits.is_empty()) {
+            self.emit(SessionEvent::AccountRateLimits {
+                limits: limits.to_vec(),
+                observed_at,
+            });
+        }
+        if state.usage.rate_limits != limits {
             state.usage.rate_limits = limits.to_vec();
             self.emit(SessionEvent::Usage(state.usage.clone()));
         }
