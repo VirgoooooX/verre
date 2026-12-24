@@ -1128,7 +1128,7 @@ try {
     await evaluate('window.dropRequestFor = "threads.start"');
     await sendPrompt(undelivered);
     await waitFor(() => evaluate("window.droppedRequest === true"), "lost start request");
-    await textOnScreen("Verre could not confirm delivery.");
+    await textOnScreen("Verre X could not confirm delivery.");
     await waitFor(() => evaluate(`document.querySelector("textarea")?.value === ${JSON.stringify(undelivered)}`),
       "unconfirmed message returned to the composer");
     await send("Page.reload");
@@ -1151,7 +1151,7 @@ try {
     await evaluate('window.droppedRequest = false; window.dropRequestFor = "threads.send"');
     await sendPrompt(verbatimResend);
     await waitFor(() => evaluate("window.droppedRequest === true"), "lost follow-up request");
-    await textOnScreen("Verre could not confirm delivery.");
+    await textOnScreen("Verre X could not confirm delivery.");
     await send("Page.reload");
     await waitFor(() => evaluate(`document.querySelector("textarea")?.value === ${JSON.stringify(verbatimResend)}`),
       "unconfirmed follow-up draft restored after reload");
