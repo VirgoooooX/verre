@@ -110,7 +110,8 @@ struct StoredContext {
 struct Turn {
     id: String,
     since: Instant,
-    pending: usize,
+    // Prompt IDs and whether auth recovery may still retry each one.
+    pending: HashMap<String, bool>,
     autonomous: bool,
     reply_closed: bool,
     settle_gen: u64,
@@ -281,7 +282,7 @@ impl AcpSession {
     async fn submit_prompt(
         self: &Arc<Self>,
         params: Value,
-        turn_id: String,
+        prompt_id: String,
         retry: bool,
     ) -> Result<()> {
         let session = Arc::downgrade(self);
@@ -296,32 +297,35 @@ impl AcpSession {
                     if error.code == -32000 {
                         session.connection.observe_auth("session/prompt", &reply);
                         tokio::spawn(async move {
-                            if session.has_turn(&turn_id)
+                            if session.awaits_prompt(&prompt_id)
                                 && matches!(session.connection.recover_auth(None).await, Ok(true))
-                                && session.has_turn(&turn_id)
-                                && session
-                                    .submit_prompt_once(params, turn_id.clone())
-                                    .await
-                                    .is_ok()
                             {
-                                return;
+                                let _outbound = session.outbound.lock().await;
+                                if session.awaits_prompt(&prompt_id)
+                                    && session
+                                        .submit_prompt_once(params, prompt_id.clone())
+                                        .await
+                                        .is_ok()
+                                {
+                                    return;
+                                }
                             }
-                            session.complete_prompt(&turn_id, reply);
+                            session.complete_prompt(&prompt_id, reply);
                         });
                         return;
                     }
                 }
-                session.complete_prompt(&turn_id, reply);
+                session.complete_prompt(&prompt_id, reply);
             })
             .await
     }
 
-    async fn submit_prompt_once(self: &Arc<Self>, params: Value, turn_id: String) -> Result<()> {
+    async fn submit_prompt_once(self: &Arc<Self>, params: Value, prompt_id: String) -> Result<()> {
         let session = Arc::downgrade(self);
         self.connection
             .submit("session/prompt", params, move |reply| {
                 if let Some(session) = session.upgrade() {
-                    session.complete_prompt(&turn_id, reply);
+                    session.complete_prompt(&prompt_id, reply);
                 }
             })
             .await
@@ -583,7 +587,7 @@ impl AcpSession {
                 && state.turn.as_ref().is_some_and(|turn| {
                     turn.id == turn_id
                         && turn.autonomous
-                        && turn.pending == 0
+                        && turn.pending.is_empty()
                         && turn.settle_gen == expected_gen
                         && turn.active_tools.is_empty()
                 })
@@ -596,30 +600,27 @@ impl AcpSession {
         });
     }
 
-    fn has_turn(&self, turn_id: &str) -> bool {
+    fn awaits_prompt(&self, prompt_id: &str) -> bool {
         self.state
             .lock()
             .unwrap()
             .turn
             .as_ref()
-            .is_some_and(|turn| turn.id == turn_id)
+            .is_some_and(|turn| turn.pending.get(prompt_id) == Some(&true))
     }
 
-    fn complete_prompt(self: &Arc<Self>, turn_id: &str, reply: Reply) {
+    fn complete_prompt(self: &Arc<Self>, prompt_id: &str, reply: Reply) {
         self.connection.observe_auth("session/prompt", &reply);
         let mut state = self.state.lock().unwrap();
-        if state.turn.as_ref().is_none_or(|turn| turn.id != turn_id) {
+        if !state
+            .turn
+            .as_mut()
+            .is_some_and(|turn| turn.pending.remove(prompt_id).is_some())
+        {
             return;
         }
         if matches!(&reply, Err(Error::Remote(error)) if error.code == -32000) {
             state.emit(SessionEvent::AuthRequired);
-        }
-        let Some(turn) = state.turn.as_mut() else {
-            return;
-        };
-        turn.pending -= 1;
-        if turn.pending > 0 {
-            return;
         }
         let reason = match &reply {
             Ok(value) => match value["stopReason"].as_str() {
@@ -645,6 +646,13 @@ impl AcpSession {
                 );
                 state.upsert(draft);
             }
+        }
+        if state
+            .turn
+            .as_ref()
+            .is_none_or(|turn| !turn.pending.is_empty())
+        {
+            return;
         }
         let confirmed = reply
             .as_ref()
@@ -935,13 +943,13 @@ impl Session for AcpSession {
             .connection
             .session(&self.id)
             .ok_or_else(|| agent_error(Error::Closed))?;
-        let (turn_id, steering) = {
+        let (id, steering) = {
             let mut state = self.state.lock().unwrap();
             state.ensure_open()?;
             state.awaiting_first_prompt = false;
             if state.interactions.is_empty()
                 && state.turn.as_ref().is_some_and(|turn| {
-                    turn.autonomous && turn.pending == 0 && turn.active_tools.is_empty()
+                    turn.autonomous && turn.pending.is_empty() && turn.active_tools.is_empty()
                 })
             {
                 Self::finish_prompt(&mut state, StopReason::EndTurn, None);
@@ -971,8 +979,9 @@ impl Session for AcpSession {
                 }
                 state.flush_user();
                 state.end_message();
+                let prompt_id = state.id("prompt");
                 if let Some(turn) = state.turn.as_mut() {
-                    turn.pending += 1;
+                    turn.pending.insert(prompt_id.clone(), true);
                     turn.user = Some(content);
                     turn.user_item_id = None;
                     turn.fork_point = None;
@@ -984,7 +993,7 @@ impl Session for AcpSession {
                     state.turn = Some(Turn {
                         id: state.id("turn"),
                         since: Instant::now(),
-                        pending: 1,
+                        pending: HashMap::from([(prompt_id.clone(), true)]),
                         autonomous: false,
                         reply_closed: false,
                         settle_gen: 0,
@@ -999,54 +1008,66 @@ impl Session for AcpSession {
                 state.flush_user();
                 state.start_compaction_command();
                 state.status_after_input(false);
-                (state.turn.as_ref().unwrap().id.clone(), None)
+                (prompt_id, None)
             }
         };
         if let Some(message) = steering {
-            return session.steer(turn_id, message).await;
+            return session.steer(id, message).await;
         }
         session
-            .submit_prompt(
-                json!({ "sessionId": self.id, "prompt": prompt }),
-                turn_id,
-                true,
-            )
+            .submit_prompt(json!({ "sessionId": self.id, "prompt": prompt }), id, true)
             .await
     }
 
     async fn interrupt(&self) -> Result<()> {
         let _outbound = self.outbound.lock().await;
-        let (turn_id, autonomous) = {
+        let (autonomous, stopped) = {
             let state = self.state.lock().unwrap();
             state.ensure_open()?;
+            let turn = state.turn.as_ref();
             (
-                state.turn.as_ref().map(|turn| turn.id.clone()),
-                state
-                    .turn
-                    .as_ref()
-                    .is_some_and(|turn| turn.autonomous && turn.pending == 0),
+                turn.filter(|turn| turn.autonomous && turn.pending.is_empty())
+                    .map(|turn| turn.id.clone()),
+                turn.map(|turn| turn.pending.keys().cloned().collect::<HashSet<_>>())
+                    .unwrap_or_default(),
             )
         };
         self.connection
             .notify("session/cancel", json!({ "sessionId": self.id }))
             .await?;
-        if autonomous {
-            if let Some(ref expected) = turn_id {
-                let mut state = self.state.lock().unwrap();
-                if state.turn.as_ref().is_some_and(|turn| {
-                    turn.id == *expected && turn.autonomous && turn.pending == 0
-                }) {
-                    Self::finish_prompt(&mut state, StopReason::Cancelled, None);
+        if let Some(turn) = self.state.lock().unwrap().turn.as_mut() {
+            for (prompt, retry) in &mut turn.pending {
+                if stopped.contains(prompt) {
+                    *retry = false;
                 }
             }
-        } else if let (Some(turn_id), Some(session)) = (turn_id, self.connection.session(&self.id))
+        }
+        if let Some(expected) = autonomous {
+            let mut state = self.state.lock().unwrap();
+            if state.turn.as_ref().is_some_and(|turn| {
+                turn.id == expected && turn.autonomous && turn.pending.is_empty()
+            }) {
+                Self::finish_prompt(&mut state, StopReason::Cancelled, None);
+            }
+        } else if let Some(session) = self
+            .connection
+            .session(&self.id)
+            .filter(|_| !stopped.is_empty())
         {
             let session = Arc::downgrade(&session);
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 if let Some(session) = session.upgrade() {
                     let mut state = session.state.lock().unwrap();
-                    if state.turn.as_ref().is_some_and(|turn| turn.id == turn_id) {
+                    let Some(turn) = state
+                        .turn
+                        .as_mut()
+                        .filter(|turn| turn.pending.keys().any(|prompt| stopped.contains(prompt)))
+                    else {
+                        return;
+                    };
+                    turn.pending.retain(|prompt, _| !stopped.contains(prompt));
+                    if turn.pending.is_empty() {
                         Self::finish_prompt(&mut state, StopReason::Cancelled, None);
                     }
                 }
@@ -1268,13 +1289,14 @@ impl State {
     }
 
     fn start_autonomous_turn(&mut self) {
-        if self.turn.is_some() || self.replay.is_some() || self.closed {
+        // Without a sink the session is still loading, and its updates are replayed history.
+        if self.turn.is_some() || self.replay.is_some() || self.closed || self.sink.is_none() {
             return;
         }
         self.turn = Some(Turn {
             id: self.id("turn"),
             since: Instant::now(),
-            pending: 0,
+            pending: HashMap::new(),
             autonomous: true,
             reply_closed: false,
             settle_gen: 0,
@@ -1299,7 +1321,7 @@ impl State {
             let turn = self
                 .turn
                 .as_mut()
-                .filter(|turn| turn.autonomous && turn.pending == 0)?;
+                .filter(|turn| turn.autonomous && turn.pending.is_empty())?;
             match update {
                 Some(
                     "agent_message_chunk"

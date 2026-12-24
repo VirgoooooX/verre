@@ -526,7 +526,7 @@ function resolutionLabel(item: ItemOf<"request">, t: Translate) {
   return t("request.chosen", { label: option?.label ?? resolution.optionId });
 }
 
-export const RequestItem = memo(function RequestItem({ item, threadId }: { item: ItemOf<"request">; threadId: string }) {
+export const RequestItem = memo(function RequestItem({ item, threadId, nativeItemId }: { item: ItemOf<"request">; threadId: string; nativeItemId?: string }) {
   const t = useT();
   if (item.resolution) {
     const rejected =
@@ -548,7 +548,10 @@ export const RequestItem = memo(function RequestItem({ item, threadId }: { item:
       />
     );
   }
-  if (item.body.type === "questions") return <QuestionPanel key={JSON.stringify([threadId, item.requestId, questionIdentity(item.body.questions)])} item={item} threadId={threadId} />;
+  if (item.body.type === "questions") {
+    const progressId = nativeItemId ?? item.id;
+    return <QuestionPanel key={JSON.stringify([threadId, progressId, questionIdentity(item.body.questions)])} item={item} threadId={threadId} progressId={progressId} />;
+  }
   const body = item.body;
   const primary = body.options.findIndex((option) => option.kind === "allow_once");
   const select = (optionId: string) => void actions.respond(threadId, item.requestId, { type: "selected", optionId });
@@ -717,8 +720,8 @@ export const TurnEnd = memo(function TurnEnd({
       : null;
   const { model, effort, thinkingMs } = item.run ?? {};
   const setup = [
-    model && recordedLabel(options?.find((option) => option.category === "model"), model),
-    effort && recordedLabel(options?.find((option) => option.category === "thought_level"), effort),
+    model && recordedLabel(options?.find((option) => option.category === "model"), model, t),
+    effort && recordedLabel(options?.find((option) => option.category === "thought_level"), effort, t),
   ].filter(Boolean).join(" · ");
   const started = turn?.startedAt != null ? t("item.turnStarted", { time: startTime(turn.startedAt, htmlLangTag(lang)) }) : null;
   const details = [

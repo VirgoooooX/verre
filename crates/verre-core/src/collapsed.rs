@@ -69,8 +69,14 @@ fn line_counts(old: Option<&str>, new: &str, unified: Option<&str>) -> (u32, u32
             return (unified.split('\n').count() as u32, 0);
         }
         let mut counts = (0, 0);
+        let mut in_hunk = false;
         for line in unified.split('\n') {
-            if line.starts_with("--- ") || line.starts_with("+++ ") {
+            if line.starts_with("@@") {
+                in_hunk = true;
+            } else if line.starts_with("diff --git") {
+                in_hunk = false;
+            }
+            if !in_hunk && (line.starts_with("--- ") || line.starts_with("+++ ")) {
                 continue;
             }
             match line.as_bytes().first() {
@@ -145,6 +151,8 @@ mod tests {
             ),
             (2, 1)
         );
+        let comments = "diff --git a/f b/f\nindex 1..2 100644\n--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n--- old note\n+-- new note\n ctx\n@@ -9 +9 @@\n--- i;\n+++ i;\n";
+        assert_eq!(line_counts(None, "", Some(comments)), (2, 2));
         let long = "line\n".repeat(2500);
         assert_eq!(line_counts(Some(&long), &long, None), (0, 0));
         let changed = format!(

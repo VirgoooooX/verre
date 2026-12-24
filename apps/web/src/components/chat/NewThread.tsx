@@ -256,7 +256,7 @@ export function NewThread({ projectPath, agentId: routeAgent, draftId }: {
             onChange={selectCwd}
             onAddFolder={() => setBrowsing(true)}
           />
-          {effectiveCwd && !missingFolder && worktrees?.isRepo && worktrees.worktrees.length > 1 ? (
+          {effectiveCwd && !missingFolder && worktrees?.isRepo && worktrees.worktrees.filter((wt) => wt.exists !== false).length > 1 ? (
             <WorktreePicker result={worktrees} cwd={effectiveCwd} home={home} onChange={selectCwd} />
           ) : null}
         </div>
@@ -392,7 +392,7 @@ function WorktreePicker({
   onChange: (path: string) => void;
 }) {
   const t = useT();
-  const list = result.worktrees;
+  const list = result.worktrees.filter((wt) => wt.exists !== false);
   const current = list.find((wt) => samePath(wt.path, cwd)) ?? list.find((wt) => wt.isCurrent);
   const label = (wt: WorktreeInfo) => wt.branch ?? (wt.detached && wt.head ? wt.head.slice(0, 7) : basename(wt.path));
   return (

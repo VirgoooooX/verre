@@ -100,4 +100,6 @@ export const ja: Record<ExtMessageKey, string> = {
   "settings.agentUpdateLatest": "最新 {version}",
   "settings.agentUpdateManualHint": "新バージョン {version} があります · インストール元不明のため手動で更新してください",
   "composer.refreshModels": "モデル一覧を更新",
+  "composer.queuedUnknown": "送信状態不明",
+  "composer.queuedUnknownHint": "この下書きを取り戻す前にネイティブの会話を確認してください。",
 };

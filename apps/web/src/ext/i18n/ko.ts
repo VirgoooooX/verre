@@ -100,4 +100,6 @@ export const ko: Record<ExtMessageKey, string> = {
   "settings.agentUpdateLatest": "최신 {version}",
   "settings.agentUpdateManualHint": "새 버전 {version} 있음 · 설치 경로를 식별할 수 없어 수동으로 업데이트하세요",
   "composer.refreshModels": "모델 목록 새로고침",
+  "composer.queuedUnknown": "전송 상태 불명",
+  "composer.queuedUnknownHint": "이 초안을 되돌리기 전에 네이티브 대화를 확인하세요。",
 };

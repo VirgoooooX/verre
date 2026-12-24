@@ -108,6 +108,7 @@ import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
 import { FolderBrowser } from "../FolderBrowser";
 import { CustomAgents } from "./CustomAgents";
+import { parseEnv, useAgentDraft } from "./agentDraft";
 import { SignInMethods } from "../SignIn";
 import { Markdown } from "../chat/Markdown";
 import { limitBarTone, limitTone, rateLimitSource, quotaAwaitingRefresh, resetLabel, shortLimitLabel, shownPercent, snapshotAge } from "../chat/RateLimits";
@@ -507,15 +508,7 @@ function AgentCard({
   const [open, setOpen] = useState(false);
   const canManage = useCanManageHost();
   const current: AgentSettings = settings ?? { enabled: true, binaryPath: null, extraArgs: [], env: {} };
-  const [binary, setBinary] = useState(current.binaryPath ?? "");
-  const [args, setArgs] = useState(current.extraArgs.join("\n"));
-  const [env, setEnv] = useState(Object.entries(current.env).map(([k, v]) => `${k}=${v}`).join("\n"));
-
-  useEffect(() => {
-    setBinary(current.binaryPath ?? "");
-    setArgs(current.extraArgs.join("\n"));
-    setEnv(Object.entries(current.env).map(([k, v]) => `${k}=${v}`).join("\n"));
-  }, [settings]);
+  const { binary, setBinary, args, setArgs, env, setEnv } = useAgentDraft(current);
 
   const provider = agent.auth.provider;
   const authBadge = provider && agent.auth.state !== "required" ? (
@@ -530,18 +523,13 @@ function AgentCard({
     ) : null;
 
   const save = () => {
-    const envMap: Record<string, string> = {};
-    for (const line of env.split("\n")) {
-      const index = line.indexOf("=");
-      if (index > 0) envMap[line.slice(0, index).trim()] = line.slice(index + 1);
-    }
     void onSave({
       agents: {
         [agent.id]: {
           enabled: current.enabled,
           binaryPath: binary.trim() || null,
           extraArgs: args.split("\n").map((a) => a.trim()).filter(Boolean),
-          env: envMap,
+          env: parseEnv(env),
         },
       },
     });
@@ -1463,9 +1451,10 @@ function GeneralSection() {
   const { embeddedCore } = useDesktopChrome();
   const canManage = useCanManageHost();
   const [idle, setIdle] = useState<string>("");
+  const savedIdle = settings?.idleReleaseMinutes;
   useEffect(() => {
-    if (settings) setIdle(String(settings.idleReleaseMinutes));
-  }, [settings]);
+    if (savedIdle !== undefined) setIdle(String(savedIdle));
+  }, [savedIdle]);
   return (
     <section>
       <SectionTitle title={t("settings.general")} />

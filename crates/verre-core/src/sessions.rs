@@ -30,6 +30,11 @@ const SIDE_ANSWER_BYTES: usize = 256 * 1024;
 /// Soft uncompressed JSON byte cap for one page of timeline items (`threads.open` / `threads.items`).
 /// At least one item is always returned so pagination always makes progress even on oversized items.
 const PAGE_BYTE_BUDGET: usize = 512 * 1024;
+/// A running tool call is sent whole each time its output grows, so updates wait this long after
+/// the last one, and longer the larger the call is: about 1 MiB per second at most.
+const TOOL_UPDATE_INTERVAL: Duration = Duration::from_millis(200);
+const TOOL_UPDATE_BYTES_PER_MS: usize = 1024;
+const TOOL_UPDATE_SIZE_CAP: usize = 2 * 1024 * 1024;
 const IDLE_OPTIONS_RETRY: Duration = Duration::from_secs(60);
 const IDLE_OPTIONS_RETRY_MAX: Duration = Duration::from_secs(30 * 60);
 
@@ -91,7 +96,12 @@ struct Timeline {
     answering: HashSet<String>,
     compactions: HashSet<String>,
     queue: VecDeque<QueuedMessage>,
+    // Uncertain delivery must be manually recovered, never dispatched again.
+    uncertain_queue: VecDeque<QueuedMessage>,
     native_queue: Vec<QueuedMessage>,
+    /// The session ended or refused a queued message, so the queue waits for the user's next
+    /// message instead of starting a turn by itself.
+    queue_held: bool,
     queue_seq: u64,
     accepted_sends: VecDeque<(String, String)>,
     options: Vec<ConfigOption>,
@@ -139,6 +149,14 @@ struct Timeline {
     side_answers: Vec<SideAnswer>,
     /// A live session added items since the timeline was last built from stored history.
     session_items: bool,
+    /// Running tool calls that were sent as updates, by item ID.
+    tool_updates: HashMap<String, ToolUpdates>,
+}
+
+struct ToolUpdates {
+    next: tokio::time::Instant,
+    /// `items` holds a newer state than the clients were sent.
+    held: bool,
 }
 
 impl Sessions {
@@ -164,7 +182,7 @@ impl Sessions {
             .filter(|(_, thread)| Arc::strong_count(thread) == 1)
             .filter_map(|(id, thread)| {
                 let state = thread.state.lock().unwrap();
-                (state.session.is_none() && state.questions.is_empty())
+                (state.session.is_none() && state.questions.is_empty() && !state.has_queued())
                     .then(|| (state.last_access.max(state.last_activity), id.clone()))
             })
             .collect();
@@ -1273,7 +1291,42 @@ impl Thread {
     ) {
         let thread = Arc::downgrade(self);
         tokio::spawn(async move {
-            while let Some(event) = events.recv().await {
+            loop {
+                let held_until = {
+                    let Some(thread) = thread.upgrade() else {
+                        return;
+                    };
+                    let Some(core) = thread.core.upgrade() else {
+                        return;
+                    };
+                    let mut state = thread.state.lock().unwrap();
+                    if state.generation != generation {
+                        return;
+                    }
+                    state.send_due_tools(&core);
+                    state.held_until()
+                };
+                let event = match held_until {
+                    None => events.recv().await,
+                    Some(due) => match tokio::time::timeout_at(due, events.recv()).await {
+                        Ok(event) => event,
+                        Err(_) => {
+                            if let Some(thread) = thread.upgrade() {
+                                if let Some(core) = thread.core.upgrade() {
+                                    let mut state = thread.state.lock().unwrap();
+                                    if state.generation != generation {
+                                        return;
+                                    }
+                                    state.send_due_tools(&core);
+                                }
+                            }
+                            continue;
+                        }
+                    },
+                };
+                let Some(event) = event else {
+                    break;
+                };
                 let Some(thread) = thread.upgrade() else {
                     return;
                 };
@@ -1335,9 +1388,15 @@ impl Thread {
                 return true;
             }
             SessionEvent::Item(mut draft) => {
-                if let ItemKind::TurnEnd { run, .. } = &mut draft.kind {
+                if let ItemKind::TurnEnd {
+                    run, stop_reason, ..
+                } = &mut draft.kind
+                {
                     if let Some(shown) = state.turn_run.take() {
                         run.fill(&shown);
+                    }
+                    if *stop_reason == StopReason::Error {
+                        state.hold_queue(&core, false);
                     }
                 }
                 state.session_items = true;
@@ -1386,6 +1445,9 @@ impl Thread {
                 None
             }
             SessionEvent::Status(status) => {
+                if status == ThreadStatus::Error {
+                    state.hold_queue(&core, false);
+                }
                 if status == ThreadStatus::Running && state.turn_run.is_none() {
                     state.turn_run = Some(shown_run(&state.options));
                 }
@@ -1464,11 +1526,12 @@ impl Thread {
             SessionEvent::Closed { error } => {
                 let was_active = state.active() || state.has_queued();
                 let shutting_down = core.is_shutting_down();
+                state.send_held_tools(&core);
                 closed_session = state.session.take();
                 state.turn_run = None;
                 state.summary.live = false;
                 state.generation += 1;
-                state.clear_queues(&core);
+                state.hold_queue(&core, true);
                 state.cancel_pending(&core, |_| true);
                 state.clear_compactions(&core);
                 if error.is_some() && was_active && !shutting_down {
@@ -1485,7 +1548,7 @@ impl Thread {
                 }
             }
         };
-        if let Some(event) = event {
+        if let Some(event) = event.and_then(|event| state.pace(event)) {
             state.emit(&core, event);
         }
         if state.usage != usage_before {
@@ -1767,6 +1830,13 @@ impl Thread {
             .await?
             .capabilities
             .mid_turn_input;
+        let held = {
+            let state = self.state.lock().unwrap();
+            state.queue_held && !state.queue.is_empty()
+        };
+        if held {
+            gate.unless_cancelled(self.attach(None)).await?;
+        }
         {
             let mut state = self.state.lock().unwrap();
             let awaiting_input = !state.pending.is_empty();
@@ -1777,7 +1847,7 @@ impl Thread {
                         && !(steer && session.can_send_during_turn(&content, awaiting_input)))
             });
             if queue {
-                if state.queue.len() >= 32 {
+                if state.queue.len() + state.uncertain_queue.len() >= 32 {
                     return Err(AgentError::new(
                         ErrorCode::Busy,
                         "Thread input queue is full",
@@ -1787,9 +1857,14 @@ impl Thread {
                 state.queue_seq += 1;
                 let id = format!("q:{}", state.queue_seq);
                 state.queue.push_back(QueuedMessage { id, content });
+                state.queue_held = false;
                 state.record_send(attempt);
                 let messages = state.queued_messages();
                 state.emit(&core, ThreadEvent::Queue { messages });
+                if !state.active() {
+                    let thread = self.clone();
+                    tokio::spawn(async move { thread.send_queued().await });
+                }
                 return Ok(true);
             }
         }
@@ -1887,7 +1962,11 @@ impl Thread {
 
     fn ready_to_send(&self) -> bool {
         let state = self.state.lock().unwrap();
-        state.session.is_some() && !state.active() && !state.queue.is_empty()
+        state.session.is_some()
+            && !state.active()
+            && !state.queue.is_empty()
+            && !state.queue_held
+            && state.native_queue.is_empty()
     }
 
     async fn send_queued(&self) {
@@ -1895,31 +1974,57 @@ impl Thread {
         let Some(core) = self.core.upgrade() else {
             return;
         };
-        loop {
-            let (session, content) = {
-                let mut state = self.state.lock().unwrap();
-                if state.active() || state.queue.is_empty() {
-                    return;
-                }
-                let Some(session) = state.session.clone() else {
-                    return;
-                };
-                let queued = state.queue.pop_front().unwrap();
-                let messages = state.queued_messages();
-                state.emit(&core, ThreadEvent::Queue { messages });
-                (session, queued.content)
-            };
-            if self.send_now(&core, session, content).await.is_ok() {
+        let (session, mut queued) = {
+            let mut state = self.state.lock().unwrap();
+            if state.active() || state.queue_held || !state.native_queue.is_empty() {
                 return;
             }
+            let Some(session) = state.session.clone() else {
+                return;
+            };
+            let Some(queued) = state.queue.pop_front() else {
+                return;
+            };
+            let messages = state.queued_messages();
+            state.emit(&core, ThreadEvent::Queue { messages });
+            (session, queued)
+        };
+        if let Err(error) = self.send_now(&core, session, queued.content.clone()).await {
+            let mut state = self.state.lock().unwrap();
+            // A transport failure may happen after native acceptance. Do not replay that
+            // prompt on reconnect, even when the next message releases the remaining queue.
+            if matches!(
+                error.code,
+                ErrorCode::Busy
+                    | ErrorCode::BadRequest
+                    | ErrorCode::NotResumable
+                    | ErrorCode::AuthRequired
+            ) {
+                state.queue.push_front(queued);
+            } else {
+                queued.id = format!("q-uncertain:{}", queued.id.trim_start_matches("q:"));
+                state.uncertain_queue.push_back(queued);
+                let notice = state.notice(
+                    "A queued message may have reached the agent. Check the native conversation before manually restoring it.".into(),
+                );
+                state.emit(&core, notice);
+            }
+            state.queue_held = true;
+            let messages = state.queued_messages();
+            state.emit(&core, ThreadEvent::Queue { messages });
         }
     }
 
     pub(crate) fn cancel_queued(&self, queue_id: &str) -> Option<QueuedMessage> {
         let core = self.core();
         let mut state = self.state.lock().unwrap();
-        let index = state.queue.iter().position(|entry| entry.id == queue_id)?;
-        let cancelled = state.queue.remove(index)?;
+        let pending = if queue_id.starts_with("q-uncertain:") {
+            &mut state.uncertain_queue
+        } else {
+            &mut state.queue
+        };
+        let index = pending.iter().position(|entry| entry.id == queue_id)?;
+        let cancelled = pending.remove(index)?;
         let messages = state.queued_messages();
         state.emit(&core, ThreadEvent::Queue { messages });
         Some(cancelled)
@@ -1930,7 +2035,7 @@ impl Thread {
         let core = self.core();
         let session = {
             let mut state = self.state.lock().unwrap();
-            state.clear_queues(&core);
+            state.hold_queue(&core, false);
             state.session.clone()
         };
         if let Some(session) = session {
@@ -2673,8 +2778,9 @@ impl Thread {
             let Some(session) = state.session.take() else {
                 return Ok(());
             };
+            state.send_held_tools(&core);
             state.generation += 1;
-            state.clear_queues(&core);
+            state.hold_queue(&core, true);
             state.cancel_pending(&core, |_| true);
             state.clear_compactions(&core);
             state.summary.live = false;
@@ -2863,7 +2969,9 @@ impl Timeline {
             questions: HashMap::new(),
             answering: HashSet::new(),
             queue: VecDeque::new(),
+            uncertain_queue: VecDeque::new(),
             native_queue: Vec::new(),
+            queue_held: false,
             queue_seq: 0,
             compactions: HashSet::new(),
             accepted_sends: VecDeque::new(),
@@ -2892,6 +3000,7 @@ impl Timeline {
             side_questions: 0,
             side_answers: Vec::new(),
             session_items: false,
+            tool_updates: HashMap::new(),
         }
     }
 
@@ -2924,27 +3033,25 @@ impl Timeline {
     }
 
     fn has_queued(&self) -> bool {
-        !self.queue.is_empty() || !self.native_queue.is_empty()
+        !self.queue.is_empty() || !self.uncertain_queue.is_empty() || !self.native_queue.is_empty()
     }
 
     fn queued_messages(&self) -> Vec<QueuedMessage> {
         self.native_queue
             .iter()
+            .chain(&self.uncertain_queue)
             .chain(&self.queue)
             .cloned()
             .collect()
     }
 
-    fn clear_queues(&mut self, core: &Core) {
-        if self.has_queued() {
-            self.queue.clear();
+    fn hold_queue(&mut self, core: &Core, detached: bool) {
+        self.queue_held = true;
+        if detached && !self.native_queue.is_empty() {
+            // Native queued messages are owned by the agent, not replayable host drafts.
             self.native_queue.clear();
-            self.emit(
-                core,
-                ThreadEvent::Queue {
-                    messages: Vec::new(),
-                },
-            );
+            let messages = self.queued_messages();
+            self.emit(core, ThreadEvent::Queue { messages });
         }
     }
 
@@ -3002,7 +3109,8 @@ impl Timeline {
 
     fn can_release_idle(&self, idle: Duration) -> bool {
         !self.active()
-            && !self.has_queued()
+            && (self.queue.is_empty() || self.queue_held)
+            && self.native_queue.is_empty()
             && self.side_questions == 0
             && self.last_activity.elapsed() >= idle
     }
@@ -3030,6 +3138,7 @@ impl Timeline {
     fn clear_items(&mut self) {
         self.items.clear();
         self.by_id.clear();
+        self.tool_updates.clear();
         self.pending.clear();
         self.questions.clear();
         self.native_children.clear();
@@ -3739,6 +3848,75 @@ impl Timeline {
         self.update_status();
     }
 
+    /// Holds back an update of a running tool call that follows the last one too closely. The
+    /// first update and every change of status go out at once.
+    fn pace(&mut self, event: ThreadEvent) -> Option<ThreadEvent> {
+        let ThreadEvent::ItemUpdated { item } = &event else {
+            return Some(event);
+        };
+        let ItemKind::ToolCall(tool) = &item.kind else {
+            return Some(event);
+        };
+        if tool.status != ToolStatus::InProgress {
+            self.tool_updates.remove(&item.id);
+            return Some(event);
+        }
+        let now = tokio::time::Instant::now();
+        if let Some(updates) = self.tool_updates.get_mut(&item.id) {
+            if now < updates.next {
+                updates.held = true;
+                return None;
+            }
+        }
+        self.tool_updates.insert(
+            item.id.clone(),
+            ToolUpdates {
+                next: now + tool_update_interval(item),
+                held: false,
+            },
+        );
+        Some(event)
+    }
+
+    /// When the next held update is due.
+    fn held_until(&self) -> Option<tokio::time::Instant> {
+        self.tool_updates
+            .values()
+            .filter(|updates| updates.held)
+            .map(|updates| updates.next)
+            .min()
+    }
+
+    fn send_due_tools(&mut self, core: &Core) {
+        let now = tokio::time::Instant::now();
+        if self.held_until().is_some_and(|due| due <= now) {
+            self.send_tools(core, |updates| updates.next <= now);
+        }
+    }
+
+    /// Sends what a session that is ending leaves held.
+    fn send_held_tools(&mut self, core: &Core) {
+        self.send_tools(core, |_| true);
+        self.tool_updates.clear();
+    }
+
+    fn send_tools(&mut self, core: &Core, due: impl Fn(&ToolUpdates) -> bool) {
+        let now = tokio::time::Instant::now();
+        let mut items = Vec::new();
+        for (id, updates) in &mut self.tool_updates {
+            if updates.held && due(updates) {
+                let item = self.items[self.by_id[id]].clone();
+                updates.next = now + tool_update_interval(&item);
+                updates.held = false;
+                items.push(item);
+            }
+        }
+        items.sort_unstable_by_key(|item| item.ordinal);
+        for item in items {
+            self.emit(core, ThreadEvent::ItemUpdated { item });
+        }
+    }
+
     fn emit(&mut self, core: &Core, event: ThreadEvent) {
         self.seq += 1;
         let event = Arc::new(ServerEvent::Thread {
@@ -3985,6 +4163,11 @@ fn page_item_bytes(item: &Item, collapsed: bool) -> usize {
         }
         _ => bytes,
     }
+}
+
+fn tool_update_interval(item: &Item) -> Duration {
+    let bytes = estimated_item_bytes(item, TOOL_UPDATE_SIZE_CAP);
+    TOOL_UPDATE_INTERVAL + Duration::from_millis((bytes / TOOL_UPDATE_BYTES_PER_MS) as u64)
 }
 
 fn estimated_item_bytes(item: &Item, cap: usize) -> usize {
@@ -4954,6 +5137,7 @@ mod tests {
     struct Asker {
         sent: Mutex<Vec<String>>,
         refuse: std::sync::atomic::AtomicBool,
+        ambiguous: std::sync::atomic::AtomicBool,
         thread: Mutex<Option<(std::sync::Weak<Thread>, u64)>>,
     }
 
@@ -4964,7 +5148,10 @@ mod tests {
         }
         async fn send(&self, content: Vec<ContentBlock>) -> Result<()> {
             if self.refuse.load(Ordering::Relaxed) {
-                return Err(internal("refused"));
+                return Err(AgentError::new(ErrorCode::Busy, "refused"));
+            }
+            if self.ambiguous.load(Ordering::Relaxed) {
+                return Err(AgentError::new(ErrorCode::DeliveryUnknown, "unknown"));
             }
             let [ContentBlock::Text { text }] = content.as_slice() else {
                 panic!("expected one text block");
@@ -5201,6 +5388,113 @@ mod tests {
         assert_eq!(status(&thread), ThreadStatus::Running);
     }
 
+    fn command(id: &str, status: ToolStatus, output: &str) -> SessionEvent {
+        SessionEvent::Item(ItemDraft {
+            id: id.into(),
+            ts: None,
+            turn_id: Some("t1".into()),
+            kind: ItemKind::ToolCall(ToolCall {
+                call_id: id.into(),
+                name: None,
+                kind: ToolKind::Execute,
+                title: "build".into(),
+                status,
+                input: None,
+                output: None,
+                content: vec![ToolContent::Terminal {
+                    command: None,
+                    cwd: None,
+                    output: output.into(),
+                    exit_code: None,
+                }],
+                locations: Vec::new(),
+                child_thread_ids: Vec::new(),
+            }),
+        })
+    }
+
+    /// The status and output length of each update sent for a command, in order.
+    fn command_updates(thread: &Thread, id: &str) -> Vec<(ToolStatus, usize)> {
+        let state = thread.state.lock().unwrap();
+        state
+            .events
+            .iter()
+            .filter_map(|event| match &**event {
+                ServerEvent::Thread {
+                    event: ThreadEvent::ItemUpdated { item },
+                    ..
+                } if item.id == id => match &item.kind {
+                    ItemKind::ToolCall(tool) => match &tool.content[0] {
+                        ToolContent::Terminal { output, .. } => Some((tool.status, output.len())),
+                        _ => None,
+                    },
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn growing_command_output_is_not_resent_for_every_piece() {
+        const LINES: usize = 2000;
+        let (_root, _core, thread, _) = asking(&[]);
+        let (sink, events) = mpsc::unbounded_channel();
+        thread.listen(0, events);
+        let mut output = String::new();
+        sink.send(command("c", ToolStatus::InProgress, &output))
+            .unwrap();
+        for _ in 0..LINES {
+            output.push_str(&"x".repeat(80));
+            sink.send(command("c", ToolStatus::InProgress, &output))
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let sent = command_updates(&thread, "c");
+        assert!(sent.len() > 20, "the output still moves: {}", sent.len());
+        assert!(sent.len() < 60, "sent {} times", sent.len());
+        let bytes: usize = sent.iter().map(|(_, bytes)| bytes).sum();
+        assert!(bytes < 25 * output.len(), "sent {bytes} bytes");
+
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(
+            command_updates(&thread, "c").last(),
+            Some(&(ToolStatus::InProgress, output.len())),
+            "a pause shows everything printed so far"
+        );
+        let settled = command_updates(&thread, "c").len();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!(command_updates(&thread, "c").len(), settled);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_command_that_ends_is_shown_at_once() {
+        let (_root, _core, thread, _) = asking(&[]);
+        thread.handle(0, command("c", ToolStatus::InProgress, ""));
+        thread.handle(0, command("c", ToolStatus::InProgress, "a"));
+        thread.handle(0, command("c", ToolStatus::InProgress, "ab"));
+        assert!(thread.state.lock().unwrap().held_until().is_some());
+        thread.handle(0, command("c", ToolStatus::Completed, "abc"));
+        assert_eq!(
+            command_updates(&thread, "c"),
+            [(ToolStatus::InProgress, 1), (ToolStatus::Completed, 3)]
+        );
+        assert!(thread.state.lock().unwrap().held_until().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_that_closes_leaves_no_output_held() {
+        let (_root, _core, thread, _) = asking(&[]);
+        for output in ["", "a", "ab"] {
+            thread.handle(0, command("c", ToolStatus::InProgress, output));
+        }
+        thread.handle(0, SessionEvent::Closed { error: None });
+        assert_eq!(
+            command_updates(&thread, "c"),
+            [(ToolStatus::InProgress, 1), (ToolStatus::InProgress, 2)]
+        );
+    }
+
     #[tokio::test]
     async fn an_open_question_outlives_its_turn_without_keeping_the_thread_busy() {
         let (_root, _core, thread, session) = asking(&["a"]);
@@ -5288,6 +5582,166 @@ mod tests {
         assert!(state.questions.contains_key("b"));
         assert!(state.summary.open_question);
         assert!(session.sent.lock().unwrap().is_empty());
+    }
+
+    /// Queues messages behind the running turn, as for an agent that takes none meanwhile.
+    fn queue(thread: &Thread, texts: &[&str]) {
+        let mut state = thread.state.lock().unwrap();
+        for text in texts {
+            state.queue_seq += 1;
+            let id = format!("q:{}", state.queue_seq);
+            state.queue.push_back(QueuedMessage {
+                id,
+                content: vec![ContentBlock::Text {
+                    text: (*text).into(),
+                }],
+            });
+        }
+    }
+
+    fn queued(thread: &Thread) -> Vec<String> {
+        thread
+            .snapshot(None, false)
+            .queue
+            .into_iter()
+            .map(|message| match message.content.into_iter().next() {
+                Some(ContentBlock::Text { text }) => text,
+                other => panic!("expected text, got {other:?}"),
+            })
+            .collect()
+    }
+
+    async fn settle() {
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_queue_outlives_the_session_and_goes_out_after_the_next_message() {
+        let (_root, core, thread, session) = asking(&[]);
+        core.sessions.insert(thread.clone());
+        queue(&thread, &["first", "second"]);
+        thread.handle(
+            0,
+            SessionEvent::Closed {
+                error: Some("crashed".into()),
+            },
+        );
+        assert_eq!(status(&thread), ThreadStatus::Error);
+        assert_eq!(queued(&thread), ["first", "second"]);
+        assert!(
+            core.sessions.has_active_work(),
+            "an update must not drop them"
+        );
+
+        {
+            let mut state = thread.state.lock().unwrap();
+            state.session = Some(session.clone());
+            let generation = state.generation;
+            *session.thread.lock().unwrap() = Some((Arc::downgrade(&thread), generation));
+        }
+        assert!(!thread.ready_to_send(), "resuming alone sends nothing");
+        thread.send_queued().await;
+        assert!(session.sent.lock().unwrap().is_empty());
+
+        let content = vec![ContentBlock::Text {
+            text: "third".into(),
+        }];
+        thread
+            .send(content, None, SendGate::default())
+            .await
+            .unwrap();
+        settle().await;
+        assert_eq!(*session.sent.lock().unwrap(), ["first"]);
+        assert_eq!(queued(&thread), ["second", "third"]);
+        for _ in 0..2 {
+            thread.state.lock().unwrap().status = ThreadStatus::Idle;
+            assert!(thread.ready_to_send());
+            thread.send_queued().await;
+        }
+        assert_eq!(*session.sent.lock().unwrap(), ["first", "second", "third"]);
+        assert!(queued(&thread).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_refused_queued_message_stays_queued_with_those_behind_it() {
+        let (_root, _core, thread, session) = asking(&[]);
+        queue(&thread, &["first", "second"]);
+        thread.state.lock().unwrap().status = ThreadStatus::Idle;
+        session.refuse.store(true, Ordering::Relaxed);
+        thread.send_queued().await;
+        assert_eq!(status(&thread), ThreadStatus::Error);
+        assert_eq!(queued(&thread), ["first", "second"]);
+        assert!(!thread.ready_to_send(), "it is not retried by itself");
+
+        assert!(thread.cancel_queued("q:1").is_some());
+        thread.release(Release::Idle(Duration::ZERO)).await.unwrap();
+        assert!(!thread.state.lock().unwrap().summary.live);
+        assert_eq!(queued(&thread), ["second"]);
+    }
+
+    #[tokio::test]
+    async fn an_ambiguous_queued_send_is_not_replayed() {
+        let (_root, _core, thread, session) = asking(&[]);
+        queue(&thread, &["may have reached agent", "still queued"]);
+        thread.state.lock().unwrap().status = ThreadStatus::Idle;
+        session.ambiguous.store(true, Ordering::Relaxed);
+        thread.send_queued().await;
+        assert_eq!(queued(&thread), ["may have reached agent", "still queued"]);
+        assert!(!thread.ready_to_send());
+        assert!(thread.snapshot(None, false).items.iter().any(|item| matches!(
+            &item.kind, ItemKind::Notice { text, .. } if text.contains("may have reached the agent")
+        )));
+        assert!(thread.cancel_queued("q:1").is_none());
+        session.ambiguous.store(false, Ordering::Relaxed);
+        // A new explicit send releases only ordinary queued work.
+        thread
+            .send(
+                vec![ContentBlock::Text { text: "new".into() }],
+                None,
+                SendGate::default(),
+            )
+            .await
+            .unwrap();
+        settle().await;
+        assert_eq!(*session.sent.lock().unwrap(), ["still queued"]);
+        thread.state.lock().unwrap().status = ThreadStatus::Idle;
+        thread.send_queued().await;
+        assert_eq!(*session.sent.lock().unwrap(), ["still queued", "new"]);
+        assert_eq!(queued(&thread), ["may have reached agent"]);
+        assert!(!thread.ready_to_send());
+        thread.interrupt().await.unwrap();
+        thread.handle(0, SessionEvent::Closed { error: None });
+        assert_eq!(queued(&thread), ["may have reached agent"]);
+        let restored = thread.cancel_queued("q-uncertain:1").unwrap();
+        assert!(matches!(&restored.content[..],
+            [ContentBlock::Text { text }] if text == "may have reached agent"));
+        assert!(thread.cancel_queued("q-uncertain:1").is_none());
+    }
+
+    #[tokio::test]
+    async fn stop_preserves_unrecovered_host_queue_and_native_ownership() {
+        let (_root, _core, thread, session) = asking(&[]);
+        queue(&thread, &["restored", "unrecovered"]);
+        let native = QueuedMessage {
+            id: "native:steer".into(),
+            content: vec![ContentBlock::Text {
+                text: "native".into(),
+            }],
+        };
+        thread.handle(0, SessionEvent::Queue(vec![native.clone()]));
+        assert!(thread.cancel_queued("q:1").is_some());
+        assert!(thread.cancel_queued(&native.id).is_none());
+        thread.interrupt().await.unwrap();
+        thread.handle(0, SessionEvent::Status(ThreadStatus::Idle));
+        assert_eq!(queued(&thread), ["native", "unrecovered"]);
+        assert!(!thread.ready_to_send());
+        thread.send_queued().await;
+        assert!(session.sent.lock().unwrap().is_empty());
+        thread.handle(0, SessionEvent::Closed { error: None });
+        assert_eq!(queued(&thread), ["unrecovered"]);
+        assert!(thread.cancel_queued("q:2").is_some());
     }
 
     #[test]

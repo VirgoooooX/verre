@@ -235,6 +235,7 @@ interface State {
   unreadCompleted: Record<string, boolean>;
   /** Read-only Git summary per working directory, fetched when a thread opens or a turn ends. */
   gitStatus: Record<string, GitStatusResult>;
+  gitStatusErrors: Record<string, string>;
   /** Read-only list of Git worktrees per working directory. */
   worktrees: Record<string, WorktreesResult>;
   updateCheck: UpdateCheckResult | null;
@@ -460,6 +461,7 @@ export const useStore = create<State>(() => ({
   loadingMore: false,
   unreadCompleted: getStoredUnreadCompleted(),
   gitStatus: {},
+  gitStatusErrors: {},
   worktrees: {},
   updateCheck: null,
   updateChecking: false,
@@ -493,6 +495,24 @@ const HISTORY_PAGE = 500;
 const MAX_LOADED = 4000;
 const MAX_WINDOW = MAX_LOADED - HISTORY_PAGE;
 
+/** Tool bodies read at once. The core refuses every request past its limit per connection, so a file
+ * edited hundreds of times must not use it up. */
+const TOOL_BODY_READS = 4;
+let activeToolBodyReads = 0;
+const waitingToolBodyReads: (() => void)[] = [];
+function readToolBodyBounded<T>(read: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const start = () => {
+      activeToolBodyReads++;
+      void read().then(resolve, reject).finally(() => {
+        activeToolBodyReads--;
+        waitingToolBodyReads.shift()?.();
+      });
+    };
+    if (activeToolBodyReads < TOOL_BODY_READS) start();
+    else waitingToolBodyReads.push(start);
+  });
+}
 const toolBodies = new Map<string, Promise<void>>();
 
 function patchOpen(threadId: string, patch: (thread: OpenThread) => Partial<OpenThread>) {
@@ -631,7 +651,7 @@ function applyThreadEvent(threadId: string, event: ThreadEvent) {
     case "item_added":
     case "item_updated":
       patchOpen(threadId, (thread) => ({ items: upsertItem(thread.items, event.item) }));
-      if (event.item.type === "request" && event.item.resolution) forgetQuestionProgress(threadId, event.item.requestId);
+      if (event.item.type === "request" && event.item.resolution) forgetQuestionProgress(threadId, event.item.id);
       if (event.item.type === "tool_call" && event.item.childThreadIds.length > 0) {
         syncMissingChildren(threadId, [event.item]);
       }
@@ -689,7 +709,9 @@ function handleEvent(event: ServerEvent) {
       const thread = get().open[threadId];
       if (!thread || seq <= thread.seq) return;
       if (seq !== thread.seq + 1) {
-        void actions.openThread(threadId, true);
+        // The core replays what followed its snapshot, so an open under way already covers this
+        // event. Another one would discard that answer, again for every event of a streaming reply.
+        if (!opening.has(threadId)) void actions.openThread(threadId, true).catch(() => undefined);
         return;
       }
       patchOpen(threadId, () => ({ seq }));
@@ -1711,7 +1733,20 @@ if (typeof history.state?.verreNav !== "number") {
   setNavMax(navIndex);
 }
 
-const cancellingQueue = new Set<string>();
+const takingBack = new Map<string, Promise<ContentBlock[]>>();
+
+/** Removes a queued message from the core and returns its content, or nothing once the agent has it. */
+function takeQueued(threadId: string, queueId: string): Promise<ContentBlock[]> {
+  const key = `${threadId}\n${queueId}`;
+  const inflight = takingBack.get(key);
+  if (inflight) return inflight.then(() => []);
+  const taken = client()
+    .request("threads.cancelQueued", { threadId, queueId })
+    .then(({ cancelled }) => cancelled?.content ?? [])
+    .finally(() => takingBack.delete(key));
+  takingBack.set(key, taken);
+  return taken;
+}
 
 function applyNavigatedRoute(route: Route) {
   set(routePatch(route));
@@ -2010,13 +2045,13 @@ export const actions = {
 
   /** Reads one tool call in full and puts it in place of the collapsed one. */
   loadToolBody(threadId: string, itemId: string): Promise<void> {
-    const key = `${threadId}\n${itemId}`;
     const generation = generations.get(threadId);
+    const key = `${threadId}\n${itemId}\n${generation ?? 0}`;
     const pending = toolBodies.get(key);
     if (pending) return pending;
-    const request = client()
-      .request("threads.item", { threadId, itemId })
-      .then(({ item }) => {
+    const request = readToolBodyBounded(async () => {
+      if (generations.get(threadId) !== generation) return;
+      const { item } = await client().request("threads.item", { threadId, itemId });
         if (generations.get(threadId) !== generation || item.id !== itemId) return;
         const fill = (items: Item[]) =>
           items.some((current) => current.id === itemId && omittedBody(current))
@@ -2030,6 +2065,10 @@ export const actions = {
       .finally(() => toolBodies.delete(key));
     toolBodies.set(key, request);
     return request;
+  },
+
+  loadToolBodies(threadId: string, itemIds: string[]): Promise<unknown> {
+    return Promise.all(itemIds.slice(0, TOOL_BODY_READS).map((itemId) => actions.loadToolBody(threadId, itemId)));
   },
 
   followLatest(threadId: string) {
@@ -2268,25 +2307,19 @@ export const actions = {
   },
 
   async cancelQueued(threadId: string, queueId: string) {
-    const inflightKey = `${threadId}\n${queueId}`;
-    if (cancellingQueue.has(inflightKey)) return;
-    cancellingQueue.add(inflightKey);
     try {
-      const { cancelled } = await client().request("threads.cancelQueued", { threadId, queueId });
-      if (cancelled && cancelled.content.length > 0) {
-        actions.restoreDraft(threadId, cancelled.content);
-        requestAnimationFrame(() => {
-          const area = document.querySelector<HTMLTextAreaElement>(`textarea[data-composer="${CSS.escape(threadId)}"]`);
-          if (area && !area.disabled) {
-            area.focus();
-            area.setSelectionRange(area.value.length, area.value.length);
-          }
-        });
-      }
+      const content = await takeQueued(threadId, queueId);
+      if (content.length === 0) return;
+      if (!actions.restoreDraft(threadId, content)) setDraftNotice(threadId, "imagesLost");
+      requestAnimationFrame(() => {
+        const area = document.querySelector<HTMLTextAreaElement>(`textarea[data-composer="${CSS.escape(threadId)}"]`);
+        if (area && !area.disabled) {
+          area.focus();
+          area.setSelectionRange(area.value.length, area.value.length);
+        }
+      });
     } catch (error) {
       toast.error(errorMessage(error));
-    } finally {
-      cancellingQueue.delete(inflightKey);
     }
   },
 
@@ -2311,8 +2344,28 @@ export const actions = {
     return thread;
   },
 
+  /** Stop promptly and hold the host queue before taking confirmed unsubmitted drafts back. */
   async interrupt(threadId: string) {
-    await client().request("threads.interrupt", { threadId }).catch((error) => toast.error(errorMessage(error)));
+    try {
+      const queue = get().open[threadId]?.queue ?? [];
+      await client().request("threads.interrupt", { threadId });
+      // Only the host owns q: drafts. A native queue has its own delivery lifecycle.
+      const returned: ContentBlock[][] = [];
+      for (const { id } of queue) {
+        if (!id.startsWith("q:")) continue;
+        try {
+          const content = await takeQueued(threadId, id);
+          if (content.length) returned.push(content);
+        } catch (error) {
+          toast.error(errorMessage(error));
+        }
+      }
+      for (const content of returned.reverse()) {
+        if (!actions.restoreDraft(threadId, content)) setDraftNotice(threadId, "imagesLost");
+      }
+    } catch (error) {
+      toast.error(errorMessage(error));
+    }
   },
 
   async respond(threadId: string, requestId: string, resolution: RequestResolution) {
@@ -2381,10 +2434,14 @@ export const actions = {
     const promise = client()
       .request("workspace.gitStatus", { cwd })
       .then((status) => {
-        set({ gitStatus: { ...get().gitStatus, [cwd]: status } });
+        const { [cwd]: _, ...gitStatusErrors } = get().gitStatusErrors;
+        set({ gitStatus: { ...get().gitStatus, [cwd]: status }, gitStatusErrors });
         return status;
       })
-      .catch(() => null)
+      .catch((error) => {
+        set({ gitStatusErrors: { ...get().gitStatusErrors, [cwd]: errorMessage(error) } });
+        return null;
+      })
       .finally(() => gitInflight.delete(cwd));
     gitInflight.set(cwd, promise);
     return promise;

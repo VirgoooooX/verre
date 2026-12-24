@@ -38,6 +38,14 @@ describe("question progress", () => {
     expect(progress.questionProgress("codex:a", "1", [question("Delete it?")])).toBeNull();
   });
 
+  it("does not restore an earlier attachment's answers for a new item with the same question", async () => {
+    const progress = await load();
+    const asked = [question("Which branch?")];
+    progress.keepQuestionProgress("codex:a", "request:n:0:attachment-1", asked, typed);
+    expect(progress.questionProgress("codex:a", "request:n:0:attachment-2", asked)).toBeNull();
+    expect(progress.questionProgress("codex:a", "request:n:0:attachment-1", asked)).toMatchObject(typed);
+  });
+
   it("never reuses a draft after choices or pairing change", async () => {
     const progress = await load();
     const asked = [question("Which branch?")];

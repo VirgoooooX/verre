@@ -9,7 +9,7 @@ import { AgentIcon } from "~/components/AgentIcon";
 import { Menu, MenuGroupLabel, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger, Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/overlay";
 import { Spinner } from "~/components/ui/primitives";
 import { composerControlClass } from "~/components/chat/OptionPicker";
-import { isDangerChoice, prepare } from "~/components/chat/optionChoices";
+import { isDangerChoice, optionText, prepare } from "~/components/chat/optionChoices";
 
 export type FavoriteModel = { agentId: string; value: string; label: string };
 type Props = {
@@ -106,9 +106,10 @@ function optionLabel(option:ConfigOption){
 function OptionGroup({option,defaultValue,disabled,onChange,modelLabel}:{
   option:ConfigOption;defaultValue?:string;disabled?:boolean;onChange:(v:string)=>void;modelLabel?:string;
 }){
-  const choices=prepare(option);
+  const t=useT();
+  const choices=prepare(option,t);
   const reasoning=option.category==="thought_level";
-  const name=optionLabel(option);
+  const name=optionText(t,optionLabel(option));
   return <section data-picker-option={option.id} className="min-w-0">
     <div className="flex min-h-9 items-center justify-between gap-2 border-b border-border/70 px-2 text-xs text-muted-foreground" title={option.description??option.name}>
       <span className="shrink-0">{name}</span>
@@ -131,9 +132,10 @@ function OptionGroup({option,defaultValue,disabled,onChange,modelLabel}:{
 function PolicyPicker({option,disabled,onChange,mobile=false}:{
   option:ConfigOption;disabled?:boolean;onChange:(v:string)=>void;mobile?:boolean;
 }){
-  const choices=prepare(option);
+  const t=useT();
+  const choices=prepare(option,t);
   const current=choices.find(c=>c.value===option.currentValue);
-  const name=optionLabel(option);
+  const name=optionText(t,optionLabel(option));
   return <Menu modal={false}>
     <MenuTrigger data-picker-policy={option.id} data-policy-current={option.currentValue}
       disabled={disabled} aria-label={option.name+": "+(current?.label??"")}
@@ -148,12 +150,12 @@ function PolicyPicker({option,disabled,onChange,mobile=false}:{
       </span>
       <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground"/>
     </MenuTrigger>
-    <MenuPopup side="top" align="start" className="w-56">
-      <MenuGroupLabel>{option.name}</MenuGroupLabel>
+    <MenuPopup side="top" align="start" className="w-56 max-w-[calc(100vw-2rem)]">
+      <MenuGroupLabel>{name}</MenuGroupLabel>
       <MenuRadioGroup value={option.currentValue} onValueChange={value=>{if(value!==option.currentValue)onChange(String(value))}}>
         {choices.map(c=><MenuRadioItem key={c.value} value={c.value} data-policy-option={option.id} data-picker-value={c.value}
           className={cn("min-h-9 max-sm:min-h-11",c.danger&&"text-warning-foreground")} title={c.description??c.label}>
-          {c.danger?<ShieldOffIcon className="size-3.5 shrink-0"/>:null}<span className="min-w-0 flex-1">{c.label}</span>
+          {c.danger?<ShieldOffIcon className="size-3.5 shrink-0"/>:null}<span className="min-w-0 flex-1 wrap-anywhere line-clamp-2">{c.label}</span>
         </MenuRadioItem>)}
       </MenuRadioGroup>
     </MenuPopup>
@@ -166,6 +168,18 @@ export function HarnessModelPicker(p:Props){
   const [favoriteView,setFavoriteView]=useState(false);
   const [mobileSettings,setMobileSettings]=useState(false);
   const pending=useRef<FavoriteModel|null>(null);
+  const modelList=useRef<HTMLDivElement>(null);
+  useEffect(()=>{
+    if(!p.open)return;
+    const frame=requestAnimationFrame(()=>{
+      const list=modelList.current;
+      const current=list?.querySelector('[data-picker-model][aria-pressed="true"]');
+      if(!list||!current)return;
+      const box=list.getBoundingClientRect(), row=current.getBoundingClientRect();
+      list.scrollTop+=row.top+row.height/2-(box.top+box.height/2);
+    });
+    return ()=>cancelAnimationFrame(frame);
+  },[p.open,p.agent?.id,favoriteView,p.loading]);
   const attemptedDiscovery=useRef(false);
   const model=p.options.find(o=>o.category==="model");
   const reasoning=p.options.filter(o=>o.category==="thought_level");
@@ -236,7 +250,7 @@ export function HarnessModelPicker(p:Props){
               <input aria-label="Search models" value={p.query} onChange={e=>p.onQuery(e.target.value)} placeholder="Search models..." className="min-w-0 flex-1 bg-transparent text-sm outline-none"/>
               {!favoriteView&&p.onRefresh&&p.agent?<button type="button" data-picker-refresh aria-label={t("composer.refreshModels")} title={t("composer.refreshModels")} disabled={p.loading||p.refreshing||p.disabled} onClick={p.onRefresh} className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-50"><RefreshCwIcon className={cn("size-3.5",p.refreshing&&"animate-spin")}/></button>:null}
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto p-1">
+            <div ref={modelList} className="min-h-0 flex-1 overflow-y-auto p-1">
               {p.error?<div role="alert" className="mx-1 mb-1 rounded-md bg-warning/10 px-2 py-1.5 text-xs text-warning-foreground">{p.error}</div>:null}
               {p.loading?<div className="flex items-center gap-2 px-2 py-3 text-xs text-muted-foreground"><Spinner className="size-4"/>{t("common.loading")}</div>:null}
               {(!p.loading||favoriteView)&&rows.map(f=>{
@@ -244,7 +258,7 @@ export function HarnessModelPicker(p:Props){
                 const starred=favorites.some(v=>same(v,f));
                 return <div key={JSON.stringify([f.agentId,f.value])} className={cn("group flex min-w-0 items-center rounded-md hover:bg-accent",selected&&"bg-accent")}>
                   <button type="button" data-picker-model={f.value} aria-pressed={selected} disabled={p.loading} onClick={()=>select(f)} className="flex min-w-0 flex-1 items-center gap-2 px-2 py-2 text-left text-sm max-sm:min-h-11">
-                    <AgentIcon agentId={modelIconId(f.agentId, f.label, f.value)} className="size-4 shrink-0"/><span className="min-w-0 flex-1 truncate" title={f.label}>{f.label}</span>{selected?<CheckIcon className="size-3.5 shrink-0"/>:null}
+                    <AgentIcon agentId={modelIconId(f.agentId, f.label, f.value)} className="size-4 shrink-0"/><span className="min-w-0 flex-1 line-clamp-2 wrap-anywhere" title={f.label}>{f.label}</span>{selected?<CheckIcon className="size-3.5 shrink-0"/>:null}
                   </button>
                   <button type="button" data-picker-star={f.value} aria-label={(starred?"Remove favorite: ":"Favorite: ")+f.label} aria-pressed={starred} onClick={()=>changeFavorite(f)} className={cn("shrink-0 rounded-md p-1.5 text-muted-foreground hover:bg-background/70",starred?"text-amber-500":"opacity-60 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100")}><StarIcon className="size-3.5" fill={starred?"currentColor":"none"}/></button>
                 </div>

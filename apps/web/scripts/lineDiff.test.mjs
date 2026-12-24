@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { diffStats, lineDiff } from "../src/ext/diff/lineDiff.ts";
+import { diffLines, diffStats, lineDiff } from "../src/ext/diff/lineDiff.ts";
 
 test("large file small middle edit produces exact stats instead of whole-file rewrite", () => {
   const base = Array.from({ length: 3000 }, (_, i) => `line ${i + 1}`);
@@ -45,4 +45,15 @@ test("collapsed tool file counts match rendered large diffs", () => {
     const collapsed = diffStats([{ type: "omitted", files: [{ path: "big.rs", ...expected[index] }], exitCode: null, subagent: false }]);
     assert.deepEqual(collapsed, full);
   });
+});
+
+test("unified hunk keeps SQL deletion and plus-prefixed addition content", () => {
+  const unified = ["diff --git a/notes.sql b/notes.sql", "index 1..2", "--- a/notes.sql", "+++ b/notes.sql", "@@ -1 +1 @@", "--- old comment", "+++ new line"].join("\n");
+  const block = { type: "diff", path: "notes.sql", oldText: null, newText: null, unified };
+  assert.deepEqual(diffLines(block), [
+    { kind: "hunk", text: "@@ -1 +1 @@" },
+    { kind: "del", text: "-- old comment" },
+    { kind: "add", text: "++ new line" },
+  ]);
+  assert.deepEqual(diffStats([block]), { additions: 1, deletions: 1 });
 });

@@ -939,8 +939,19 @@ try {
   await click('button[aria-label="Stop"]');
   await sendPrompt("Request approval before stop");
   await visiblePoint("[data-docked-request] button", "Allow once");
+  await sendPrompt("First queued draft for stop");
+  await textOnScreen("First queued draft for stop");
+  await sendPrompt("Second queued draft for stop");
+  await textOnScreen("Second queued draft for stop");
+  await textOnScreen("Queued");
+  await click("textarea[data-composer]");
+  await send("Input.insertText", { text: "Draft still being typed" });
   await click('button[aria-label="Stop"]');
   await waitFor(() => evaluate(`!document.querySelector('[data-docked-request], button[aria-label="Stop"]')`), "cancelled approval and idle composer");
+  await expectDraft("First queued draft for stop\n\nSecond queued draft for stop\n\nDraft still being typed");
+  await waitFor(() => evaluate(`!document.body.innerText.includes("Sends with next message")`), "stopped queue returned exactly once");
+  await clearDraft();
+  assert(!await evaluate(`[...document.querySelectorAll('[data-item-id]')].some(item=>item.innerText.includes("queued draft for stop"))`), "unsent drafts never became native conversation messages");
 
   console.log("Production browser smoke passed: options, attachments, draft switching, streaming, approval, queue, stop, copy, release/resume, search, settings, reload, active filters, and mobile layout");
 

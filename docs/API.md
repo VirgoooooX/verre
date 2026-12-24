@@ -62,7 +62,7 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `threads.fork` | `ThreadForkParams` | `ThreadResult` | Forks an idle native session and subscribes to the new one. The new session reports its own effective options. A checkpoint requires native support. |
 | `threads.send` | `ThreadSendParams` | `Empty` | Resumes the native session if needed. During a running turn: steers when the agent supports it, otherwise queues. |
 | `threads.cancelSend` | `ThreadCancelSendParams` | `ThreadCancelSendResult` | Takes back a message of this device whose `threads.start` or `threads.send` has not answered yet. `cancelled` is false when the agent already has it. |
-| `threads.cancelQueued` | `ThreadQueueCancelParams` | `ThreadQueueCancelResult` | Removes a queued message if it has not already started and returns it in `cancelled`. |
+| `threads.cancelQueued` | `ThreadQueueCancelParams` | `ThreadQueueCancelResult` | Removes a host-owned queued message if it has not already started and returns it in `cancelled`. Native Pi queue entries remain owned by Pi. Confirm Stop before retrieving unsent host drafts; a failed cancellation leaves the other host messages held. Host entries marked `q-uncertain:` retain unknown native-dispatch content, are not automatically retried, and may be explicitly retrieved with the same RPC after checking native history. |
 | `threads.interrupt` | `ThreadIdParams` | `Empty` | |
 | `threads.compact` | `{threadId, instructions?}` | `Empty` | Requests native compaction of the active, idle session when its agent reports `manualCompaction`. Pi accepts optional summary instructions. ACP commands use the normal prompt path. The response semantics follow the agent. Use the timeline's compaction outcome to confirm completion. |
 | `threads.setOption` | `ThreadSetOptionParams` | `OptionsResult` | Model, mode, thinking level, ... |
@@ -90,7 +90,7 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `artifactImages.grant` / `artifactImages.revoke` | `{project, directory}` | Grant list | Legacy host-only grant API (existing grants can be revoked). No generic file or project permission change. |
 | `artifactImages.read` | `{project, path}` | `WorkspaceFileResult` | Legacy approved-folder-only raster read, using the common bounded host reader; no broader local scope. |
 | `artifactImages.native` | `{threadId, path}` | `WorkspaceFileResult` | Legacy verified native-only raster read, using the common host reader. No arbitrary hidden paths or cross-session access. |
-| `workspace.worktrees` | `WorkspacePathParams` | `WorktreesResult` | Read-only list of registered Git worktrees. Remote clients are limited to known project roots for the requested checkout. |
+| `workspace.worktrees` | `WorkspacePathParams` | `WorktreesResult` | Read-only list of registered Git worktrees, including an `exists` flag (false for a removed folder that Git still lists). Remote clients are limited to known project roots for the requested checkout. |
 | `workspace.openExternal` | `OpenExternalParams` | `Empty` | Desktop local client only. Opens a workspace folder, terminal, or file in the user's configured external app. |
 | `app.notify` | `NotifyParams` | `Empty` | Desktop local client only. Requests a native OS desktop notification when enabled in settings. |
 | `app.setBadge` | `BadgeParams` | `Empty` | Desktop local client only. Updates the taskbar overlay or Dock/launcher badge count. |

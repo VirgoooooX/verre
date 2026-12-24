@@ -98,6 +98,8 @@ export const en = {
   "settings.agentUpdateLatest": "Latest {version}",
   "settings.agentUpdateManualHint": "New version {version} available · source unrecognized, please update manually",
   "composer.refreshModels": "Refresh models",
+  "composer.queuedUnknown": "Delivery unknown",
+  "composer.queuedUnknownHint": "Check the native conversation before taking this draft back.",
 } as const;
 
 export type ExtMessageKey = keyof typeof en;

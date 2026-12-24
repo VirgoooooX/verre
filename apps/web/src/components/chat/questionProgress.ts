@@ -9,7 +9,7 @@ export interface QuestionProgress {
 }
 
 interface Stored extends QuestionProgress {
-  /** An agent may number its requests anew after a restart, so the id alone could name another. */
+  /** Confirm the question layout even when the persisted native item identity matches. */
   asked: string;
 }
 
@@ -18,7 +18,8 @@ interface Stored extends QuestionProgress {
 const storageKey = () => "verre:question-progress:" + (pairedDraftStorageKey(getSession()) ?? "local");
 const MAX_KEPT = 20;
 
-const entryKey = (threadId: string, requestId: string) => `${threadId}\n${requestId}`;
+// Native item identity, not the transport request number (which may be reused on reattachment).
+const entryKey = (threadId: string, itemId: string) => `${threadId}\n${itemId}`;
 export const questionIdentity = (questions: readonly Question[]) => JSON.stringify(questions.map(q => [q.id, q.text, q.header, q.choices.map(c => [c.label, c.description, c.preview]), q.multiSelect, q.allowFreeText, q.required]));
 
 let currentKey: string | undefined;
@@ -46,13 +47,13 @@ function save() {
   }
 }
 
-export function questionProgress(threadId: string, requestId: string, questions: readonly Question[]): QuestionProgress | null {
-  const stored = entries().get(entryKey(threadId, requestId));
+export function questionProgress(threadId: string, itemId: string, questions: readonly Question[]): QuestionProgress | null {
+  const stored = entries().get(entryKey(threadId, itemId));
   return stored?.asked === questionIdentity(questions) ? stored : null;
 }
 
-export function keepQuestionProgress(threadId: string, requestId: string, questions: readonly Question[], progress: QuestionProgress) {
-  const key = entryKey(threadId, requestId);
+export function keepQuestionProgress(threadId: string, itemId: string, questions: readonly Question[], progress: QuestionProgress) {
+  const key = entryKey(threadId, itemId);
   const all = entries();
   all.delete(key);
   all.set(key, { ...progress, asked: questionIdentity(questions) });
@@ -63,6 +64,6 @@ export function keepQuestionProgress(threadId: string, requestId: string, questi
   save();
 }
 
-export function forgetQuestionProgress(threadId: string, requestId: string) {
-  if (entries().delete(entryKey(threadId, requestId))) save();
+export function forgetQuestionProgress(threadId: string, itemId: string) {
+  if (entries().delete(entryKey(threadId, itemId))) save();
 }

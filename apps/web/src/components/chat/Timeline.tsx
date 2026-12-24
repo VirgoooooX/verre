@@ -371,7 +371,7 @@ function ItemView({
     case "plan":
       return <PlanCard item={item} />;
     case "request":
-      return <RequestItem item={item} threadId={threadId} />;
+      return <RequestItem item={item} threadId={threadId} nativeItemId={nativeItemId} />;
     case "notice":
       return <NoticeRow item={item} />;
     case "compaction":

@@ -100,4 +100,6 @@ export const zhHant: Record<ExtMessageKey, string> = {
   "settings.agentUpdateLatest": "最新 {version}",
   "settings.agentUpdateManualHint": "有新版本 {version} · 來源未識別，請手動更新",
   "composer.refreshModels": "重新整理模型清單",
+  "composer.queuedUnknown": "傳送狀態未知",
+  "composer.queuedUnknownHint": "請先檢查原生會話，再取回此草稿。",
 };

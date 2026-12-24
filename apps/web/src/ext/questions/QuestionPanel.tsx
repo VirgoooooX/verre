@@ -14,11 +14,11 @@ import { useT } from "~/i18n";
 import { cn } from "~/lib/utils";
 import { actions } from "~/state/store";
 
-export function QuestionPanel({ item, threadId }: { item: ItemOf<"request">; threadId: string }) {
+export function QuestionPanel({ item, threadId, progressId }: { item: ItemOf<"request">; threadId: string; progressId: string }) {
   const t = useT();
   const name = useId();
   const questions = item.body.type === "questions" ? item.body.questions : [];
-  const [restored] = useState(() => questionProgress(threadId, item.requestId, questions));
+  const [restored] = useState(() => questionProgress(threadId, progressId, questions));
   const [drafts, setDrafts] = useState<Record<string, QuestionDraft>>(restored?.answers ?? {});
   const panel = useRef<HTMLFormElement>(null);
   const restoreFocus = useRef(false);
@@ -27,9 +27,9 @@ export function QuestionPanel({ item, threadId }: { item: ItemOf<"request">; thr
   const inFlight = useRef(false);
   useEffect(() => {
     if (!item.resolution && !inFlight.current && (index > 0 || Object.keys(drafts).length > 0)) {
-      keepQuestionProgress(threadId, item.requestId, questions, { answers: drafts, index });
+      keepQuestionProgress(threadId, progressId, questions, { answers: drafts, index });
     }
-  }, [threadId, item.requestId, item.resolution, questions, drafts, index]);
+  }, [threadId, progressId, item.resolution, questions, drafts, index]);
   const question = questions[index];
   const draft = (question && drafts[question.id]) ?? EMPTY_QUESTION_DRAFT;
   const { selected, freeText: text } = draft;
@@ -61,7 +61,7 @@ export function QuestionPanel({ item, threadId }: { item: ItemOf<"request">; thr
       inFlight.current = false;
       setSending(false);
     } else {
-      forgetQuestionProgress(threadId, item.requestId);
+      forgetQuestionProgress(threadId, progressId);
     }
   }
 

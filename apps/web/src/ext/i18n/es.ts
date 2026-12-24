@@ -100,4 +100,6 @@ export const es: Record<ExtMessageKey, string> = {
   "settings.agentUpdateLatest": "Última {version}",
   "settings.agentUpdateManualHint": "Nueva versión {version} disponible · origen no reconocido, actualiza manualmente",
   "composer.refreshModels": "Actualizar modelos",
+  "composer.queuedUnknown": "Entrega desconocida",
+  "composer.queuedUnknownHint": "Revisa la conversación nativa antes de recuperar este borrador.",
 };

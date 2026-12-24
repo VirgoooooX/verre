@@ -467,7 +467,7 @@ function ThreadHeader({ thread, threadId, activeId, timelineToggle }: {
   const currentWorktree = worktrees?.isRepo ? worktrees.worktrees.find((w) => w.isCurrent && !w.isMain) : undefined;
   const idle = active.status === "idle" || active.status === "error";
   const modelOption = thread?.options.find((option) => option.category === "model");
-  const model = (modelOption && prepare(modelOption).find((choice) => choice.value === modelOption.currentValue)?.label) ?? active.model;
+  const model = (modelOption && prepare(modelOption, t).find((choice) => choice.value === modelOption.currentValue)?.label) ?? active.model;
   const source = summary.source !== "verre" ? t("thread.from", { source: sourceLabel(summary, agent?.name, t) }) : null;
   const projectLabel = cwd ? (quickChat ? t("sidebar.quickChats") : (projectName ?? basename(cwd))) : null;
 

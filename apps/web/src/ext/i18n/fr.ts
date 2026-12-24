@@ -100,4 +100,6 @@ export const fr: Record<ExtMessageKey, string> = {
   "settings.agentUpdateLatest": "Dernière {version}",
   "settings.agentUpdateManualHint": "Nouvelle version {version} disponible · source inconnue, mettez à jour manuellement",
   "composer.refreshModels": "Actualiser les modèles",
+  "composer.queuedUnknown": "Envoi incertain",
+  "composer.queuedUnknownHint": "Vérifiez la conversation native avant de récupérer ce brouillon.",
 };

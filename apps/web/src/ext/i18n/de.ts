@@ -100,4 +100,6 @@ export const de: Record<ExtMessageKey, string> = {
   "settings.agentUpdateLatest": "Neueste {version}",
   "settings.agentUpdateManualHint": "Neue Version {version} verfügbar · Quelle unbekannt, bitte manuell aktualisieren",
   "composer.refreshModels": "Modelle aktualisieren",
+  "composer.queuedUnknown": "Zustellung unklar",
+  "composer.queuedUnknownHint": "Prüfe den nativen Chat, bevor du diesen Entwurf zurückholst.",
 };

@@ -750,13 +750,18 @@ export function Composer(props: ComposerProps) {
               key={entry.id}
               className="flex items-center gap-2 rounded-lg border border-border/70 bg-card/75 px-2.5 py-1 text-xs text-muted-foreground"
             >
-              <span className="shrink-0 font-medium text-foreground/80">{t("composer.queued")}</span>
-              <span className="min-w-0 flex-1 truncate">{queuedPreview(entry.content)}</span>
-              {props.onCancelQueued && !entry.id.startsWith("nq:") ? (
-                <Tip label={t("composer.editQueued")}>
+              <span className={cn("shrink-0 font-medium text-foreground/80", entry.id.startsWith("q-uncertain:") && "text-warning-foreground")} title={entry.id.startsWith("q-uncertain:") ? t("composer.queuedUnknownHint") : undefined}>
+                {t(entry.id.startsWith("q-uncertain:") ? "composer.queuedUnknown" : props.running || !entry.id.startsWith("q:") ? "composer.queued" : "composer.queueHeld")}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate">{queuedPreview(entry.content)}</span>
+                {entry.id.startsWith("q-uncertain:") ? <span className="block wrap-anywhere text-warning-foreground">{t("composer.queuedUnknownHint")}</span> : null}
+              </span>
+              {props.onCancelQueued && (entry.id.startsWith("q:") || entry.id.startsWith("q-uncertain:")) ? (
+                <Tip label={t(entry.id.startsWith("q-uncertain:") ? "composer.queuedUnknownHint" : "composer.editQueued")}>
                   <button
                     type="button"
-                    aria-label={t("composer.cancelQueued")}
+                    aria-label={t(entry.id.startsWith("q-uncertain:") ? "composer.queuedUnknownHint" : "composer.cancelQueued")}
                     onClick={() => props.onCancelQueued?.(entry.id)}
                     className="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
                   >

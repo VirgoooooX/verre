@@ -15,7 +15,7 @@ export function ToolBodyLoader({ threadId, itemIds }: { threadId: string; itemId
   useEffect(() => {
     let current = true;
     setError(null);
-    Promise.all(key.split("\n").map((itemId) => actions.loadToolBody(threadId, itemId))).catch((reason: unknown) => {
+    actions.loadToolBodies(threadId, key.split("\n")).catch((reason: unknown) => {
       if (current) setError(errorMessage(reason));
     });
     return () => {

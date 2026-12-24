@@ -29,6 +29,9 @@ pub(crate) struct Live {
     app: Arc<App>,
     id: String,
     cwd: Option<PathBuf>,
+    /// Keeps the item IDs made here apart from those of an earlier attachment, whose items the
+    /// thread still shows.
+    instance: String,
     sink: EventSink,
     catalog: RwLock<Catalog>,
     state: Mutex<State>,
@@ -80,6 +83,7 @@ impl Live {
             app: Arc::clone(&app),
             id: id.clone(),
             cwd,
+            instance: nonce()?,
             sink,
             catalog: RwLock::new(catalog),
             state: Mutex::default(),
@@ -374,10 +378,7 @@ impl Live {
         content: Vec<ContentBlock>,
         turn: Option<&str>,
     ) -> Result<ItemDraft> {
-        let mut nonce = [0; 16];
-        getrandom::fill(&mut nonce)
-            .map_err(|error| AgentError::new(ErrorCode::Internal, error.to_string()))?;
-        let id = format!("local-user:{:032x}", u128::from_le_bytes(nonce));
+        let id = format!("local-user:{}", nonce()?);
         let user = draft(&id, turn, ItemKind::UserMessage { content });
         state.pending_users.push_back(id);
         self.emit(SessionEvent::Item(user.clone()));
@@ -442,6 +443,9 @@ impl Live {
             if let ItemKind::Request(request) = &mut pending.item.kind {
                 request.title = format!("Sub-agent · {}", request.title);
             }
+        }
+        if pending.item.turn_id.is_none() {
+            pending.item.id = format!("{}:{}", pending.item.id, self.instance);
         }
         let mut state = self.state.lock().unwrap();
         if state.closed || self.sink.is_closed() {
@@ -705,7 +709,7 @@ impl Live {
                 if let Some(kind) = mapping::notification_notice(method, params) {
                     state.counter += 1;
                     self.emit(SessionEvent::Item(draft(
-                        &format!("notice:{}", state.counter),
+                        &format!("notice:{}:{}", self.instance, state.counter),
                         turn,
                         kind,
                     )));
@@ -1337,6 +1341,13 @@ fn check_open(state: &State) -> Result<()> {
     } else {
         Ok(())
     }
+}
+
+fn nonce() -> Result<String> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes)
+        .map_err(|error| AgentError::new(ErrorCode::Internal, error.to_string()))?;
+    Ok(format!("{:032x}", u128::from_le_bytes(bytes)))
 }
 
 fn draft(id: &str, turn: Option<&str>, kind: ItemKind) -> ItemDraft {

@@ -87,6 +87,18 @@ Trimmed handshake and history probe from the installed server:
   `account/rateLimits/read` returned a snapshot. Rolling notifications can omit
   previously observed fields, so the adapter merges snapshots by limit ID.
 
+## Rollout files
+
+Codex starts a paginated thread by default. A revert keeps the thread ID and moves to a new file,
+`rollout-<time>-<thread ID>_<file ID>`; `threads.rollout_path` in the state database names the current
+one. `history_base` in `session_meta` identifies the earlier file and the uncompressed byte cutoff of
+its inherited history. A fork uses the same field to inherit the parent's prefix. The disk reader
+follows these references, excludes undone turns and attached subagents' hidden parent history, and
+reports a missing segment explicitly instead of resurrecting a stale projection. Include inherited
+dependency stamps and cutoffs in a child's content mark so a missing or returned parent invalidates
+cached history. Legacy non-paginated segments are still joined chronologically.
+Reading inherited text does not grant another native session's private artifact namespace.
+
 ## Context usage
 
 `thread/tokenUsage/updated` reports the last request and the thread's running total. The context
