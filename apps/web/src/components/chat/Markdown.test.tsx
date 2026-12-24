@@ -16,6 +16,7 @@ vi.mock("~/state/store", () => ({
 vi.mock("~/state/toast", () => ({ toast: { success: () => {} } }));
 
 import { Markdown } from "./Markdown";
+import { NativeImageThreadContext, ThreadCwdContext } from "./threadContext";
 
 function render(text: string): string {
   return renderToStaticMarkup(<Markdown text={text} />);
@@ -29,6 +30,23 @@ describe("assistant image Markdown", () => {
     expect(html.indexOf("before")).toBeLessThan(html.indexOf("Compare"));
     expect(html.indexOf("One")).toBeLessThan(html.indexOf("Two"));
     expect(html).toContain("https://images.example.com/two.webp");
+    expect(html).not.toMatch(/<img\b/);
+  });
+  it("keeps native generated image Chinese caption and original link, once per explicit image", () => {
+    const thread = "codex:e9b7199b-593a-49f4-9739-dd841583c31d";
+    const href = "C:/Users/Example/.codex/generated_images/e9b7199b-593a-49f4-9739-dd841583c31d/exec-5314eab6-d6a2-4675-88ea-9dbefddc7fc4.png";
+    vi.stubGlobal("IntersectionObserver", class {});
+    let html: string;
+    try {
+      html = renderToStaticMarkup(<NativeImageThreadContext value={thread}><ThreadCwdContext value="L:/Web/example">
+        <Markdown text={"[查看原图]("+href+") ![三套设计方案]("+href+")"} agentMessage />
+      </ThreadCwdContext></NativeImageThreadContext>);
+    } finally { vi.unstubAllGlobals(); }
+    expect(html.match(/data-inline-image=/g)).toHaveLength(1);
+    expect(html).toContain("查看原图");
+    expect(html).toContain("三套设计方案");
+    expect(html).toContain("common.loading");
+    expect(html).not.toContain("inlineImage.failed");
     expect(html).not.toMatch(/<img\b/);
   });
   it("keeps code, release notes and document links inert; a linked image yields one preview", () => {

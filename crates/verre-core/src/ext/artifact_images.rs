@@ -32,7 +32,7 @@ fn denied() -> AgentError {
     )
 }
 
-fn valid_path(path: &Path) -> bool {
+pub(super) fn local_path_structure(path: &Path) -> bool {
     if !path.is_absolute() || !workspace::valid_preview_path(path) {
         return false;
     }
@@ -50,34 +50,44 @@ fn valid_path(path: &Path) -> bool {
         return false;
     }
     path.components().all(|component| match component {
-        Component::Normal(name) => {
-            let name = name.to_string_lossy().to_lowercase();
-            !name.starts_with(['.', '$'])
-                && !matches!(
-                    name.as_str(),
-                    "appdata"
-                        | "programdata"
-                        | "windows"
-                        | "program files"
-                        | "program files (x86)"
-                        | "system volume information"
-                        | "recovery"
-                        | "proc"
-                        | "sys"
-                        | "dev"
-                        | "etc"
-                        | "keychains"
-                        | "library"
-                        | "credentials"
-                        | "secrets"
-                        | "system"
-                )
-        }
+        Component::Normal(_) | Component::RootDir => true,
         #[cfg(windows)]
         Component::Prefix(prefix) => matches!(prefix.kind(), std::path::Prefix::Disk(_)),
-        Component::RootDir => true,
         _ => false,
     })
+}
+
+fn valid_path(path: &Path) -> bool {
+    local_path_structure(path)
+        && path.components().all(|component| match component {
+            Component::Normal(name) => {
+                let name = name.to_string_lossy().to_lowercase();
+                !name.starts_with(['.', '$'])
+                    && !matches!(
+                        name.as_str(),
+                        "appdata"
+                            | "programdata"
+                            | "windows"
+                            | "program files"
+                            | "program files (x86)"
+                            | "system volume information"
+                            | "recovery"
+                            | "proc"
+                            | "sys"
+                            | "dev"
+                            | "etc"
+                            | "keychains"
+                            | "library"
+                            | "credentials"
+                            | "secrets"
+                            | "system"
+                    )
+            }
+            #[cfg(windows)]
+            Component::Prefix(prefix) => matches!(prefix.kind(), std::path::Prefix::Disk(_)),
+            Component::RootDir => true,
+            _ => false,
+        })
 }
 
 fn local_disk(path: &Path) -> bool {
@@ -108,7 +118,13 @@ fn under(child: &Path, root: &Path) -> bool {
 }
 
 fn safe_existing(path: &Path) -> Result<PathBuf> {
-    if !valid_path(path) || !local_disk(path) {
+    verified_existing(path, valid_path)
+}
+
+// Native providers may authorize an exact hidden runtime directory. Their own allowlist
+// must be resolved first; this helper never grants permission or broadens output-folder access.
+pub(super) fn verified_existing(path: &Path, validate: impl Fn(&Path) -> bool) -> Result<PathBuf> {
+    if !validate(path) || !local_disk(path) {
         return Err(denied());
     }
     // Check every ancestor, not just the selected root; a junction in its parent is also unsafe.
@@ -121,7 +137,7 @@ fn safe_existing(path: &Path) -> Result<PathBuf> {
     let canonical = fs::canonicalize(path)
         .map(files::display_path)
         .map_err(|_| denied())?;
-    if !valid_path(&canonical) || files::lexical(path) != files::lexical(&canonical) {
+    if !validate(&canonical) || files::lexical(path) != files::lexical(&canonical) {
         return Err(denied());
     }
     Ok(canonical)
@@ -177,7 +193,7 @@ fn checked_directory(path: &Path, home: &Home) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn raster(path: &Path) -> bool {
+pub(super) fn raster(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| {

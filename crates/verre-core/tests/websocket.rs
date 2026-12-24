@@ -227,6 +227,9 @@ fn main() {
                 tokio::time::timeout(Duration::from_secs(30), codex::exercise_quota())
                     .await
                     .unwrap();
+                tokio::time::timeout(Duration::from_secs(30), codex::exercise_native_artifacts())
+                    .await
+                    .unwrap();
             }
         });
     assert_eq!(before, tree(path));

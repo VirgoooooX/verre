@@ -647,6 +647,10 @@ async fn call(
             output(core.revoke_artifact_images(parse(params)?)?)
         }
         "artifactImages.read" => output(core.read_artifact_image(parse(params)?).await?),
+        "artifactImages.native" => output(
+            core.read_native_artifact_image(parse(params)?, client.remote())
+                .await?,
+        ),
         "workspace.readFile" => output(
             core.read_workspace_file(parse(params)?, client.remote())
                 .await?,

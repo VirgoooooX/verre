@@ -101,12 +101,23 @@ export function approvedImageArtifact(path: string, cwd: string | null, projects
     ? { kind: "artifact" as const, project: target.project, path: target.path } : null;
 }
 
+/** The host is the only authority for a native runtime directory. This candidate
+ * passes a real timeline member and a syntactically local raster path, never a
+ * provider inferred from the reply. Unknown providers/paths are rejected by the host. */
+export function nativeImageCandidate(path: string, threadId: string | null) {
+  const full = slash(path);
+  if (!threadId || !localAbsolute(full) || full.length > MAX_URL || INVALID.test(full) || !EXT.test(full) ||
+      full.replace(/^[a-z]:\//i, "").split("/").some(p => p === "." || p === ".." || /[:*?"<>|]/.test(p) || /[. ]$/.test(p))) return null;
+  return {kind: "native" as const, threadId, path: full};
+}
+
 export type ImageSource =
+  | { kind: "native"; threadId: string; path: string }
   | { kind: "artifact"; project: string; path: string }
   | { kind: "local"; cwd: string; path: string }
   | { kind: "network"; url: string }
   | { kind: "data"; value: string };
-export function sourceFor(raw: string, localPath: string | null, cwd: string | null, projects: readonly {path: string}[], grants: readonly ArtifactImageGrant[] = []): ImageSource | null {
+export function sourceFor(raw: string, localPath: string | null, cwd: string | null, projects: readonly {path: string}[], grants: readonly ArtifactImageGrant[] = [], threadId: string | null = null): ImageSource | null {
   if (/^data:/i.test(raw)) return raw.length <= Math.ceil(IMAGE_BYTES / 3) * 4 + 48 && DATA_HEADER.test(raw) ? { kind: "data", value: raw } : null;
   if (/^https?:/i.test(raw)) {
     const url = publicImageUrl(raw);
@@ -115,7 +126,7 @@ export function sourceFor(raw: string, localPath: string | null, cwd: string | n
   }
   if (!localPath || !EXT.test(localPath)) return null;
   const target = workspaceTarget(localPath, cwd, projects);
-  return target ? { kind: "local", ...target } : approvedImageArtifact(localPath, cwd, projects, grants);
+  return target ? { kind: "local", ...target } : approvedImageArtifact(localPath, cwd, projects, grants) ?? nativeImageCandidate(localPath, threadId);
 }
 
 function mimeName(type: string) { return type.toLowerCase().replace(/^image\/jpg$/, "image/jpeg"); }

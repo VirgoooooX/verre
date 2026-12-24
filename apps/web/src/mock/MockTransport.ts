@@ -656,6 +656,7 @@ export class MockTransport implements Transport {
     "artifactImages.grant": () => { throw new RpcFailure("unauthorized", "Unavailable in the demo"); },
     "artifactImages.revoke": () => { throw new RpcFailure("unauthorized", "Unavailable in the demo"); },
     "artifactImages.read": () => { throw new RpcFailure("unauthorized", "Unavailable in the demo"); },
+    "artifactImages.native": () => { throw new RpcFailure("unauthorized", "Unavailable in the demo"); },
     "handoff.groups": () => this.handoffGroups.map(members=>({anchor:members[0]!,members:[...members],active:this.handoffActive.get(members[0]!)??members[0]!,markers:[]})),
     "handoff.group": ({ threadId }) => {
       const members = this.handoffGroups.find((group) => group.includes(threadId)) ?? [threadId];

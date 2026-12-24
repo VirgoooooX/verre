@@ -9,6 +9,7 @@ interface Entry {
 export function imageKey(source: ImageSource | null): string | null {
   return !source ? null : source.kind === "local" ? JSON.stringify([source.cwd, source.path]) :
     source.kind === "artifact" ? JSON.stringify(["artifact", source.project, source.path]) :
+    source.kind === "native" ? JSON.stringify(["native", source.threadId, source.path]) :
     source.kind === "data" ? source.value : source.url;
 }
 const active = new Map<string, Entry>();
@@ -40,9 +41,11 @@ export function acquireImage(source: ImageSource) {
     const ready = bounded(abort.signal, async () => {
       started = true;
       let blob: Blob;
-      if (source.kind === "local" || source.kind === "artifact") {
+      if (source.kind === "local" || source.kind === "artifact" || source.kind === "native") {
         const {content, sizeBytes} = source.kind === "artifact"
           ? await client().request("artifactImages.read", { project: source.project, path: source.path })
+          : source.kind === "native"
+          ? await client().request("artifactImages.native", { threadId: source.threadId, path: source.path })
           : await client().request("workspace.readFile", { cwd: source.cwd, path: source.path, workspaceOnly: true });
         if (content.kind !== "image" || sizeBytes > IMAGE_BYTES || abort.signal.aborted) throw Error("Unavailable");
         blob = base64Image("data:" + content.mimeType + ";base64," + content.base64);

@@ -225,6 +225,140 @@ pub async fn exercise() {
     println!("Codex rollback WebSocket fixture passed");
 }
 
+/// The native history index is the authority for the generated-images path;
+/// exercise the actual authenticated desktop and paired-LAN RPC, not only Core.
+pub async fn exercise_native_artifacts() {
+    use std::time::Duration;
+    let temp = tempfile::tempdir().unwrap();
+    let canonical = temp.path().canonicalize().unwrap();
+    let base = canonical
+        .to_str()
+        .unwrap()
+        .strip_prefix(r"\\?\")
+        .map(std::path::PathBuf::from)
+        .unwrap_or(canonical);
+    let native = base.join(".codex-test");
+    let sessions = native.join("sessions");
+    let project = base.join("workspace");
+    fs::create_dir_all(&sessions).unwrap();
+    fs::create_dir_all(&project).unwrap();
+    fs::write(sessions.join(format!("rollout-2026-09-07T00-00-00-{NATIVE_ID}.jsonl")),
+        format!("{}\n{}\n",
+            json!({"type":"session_meta","payload":{"id":NATIVE_ID,"source":"cli","cwd":project}}),
+            json!({"type":"event_msg","payload":{"type":"user_message","message":"Preview generated images"}}))).unwrap();
+    let image = native
+        .join("generated_images")
+        .join(NATIVE_ID)
+        .join("exec-e9b7199b-593a-49f4-9739-dd841583c31d.png");
+    fs::create_dir_all(image.parent().unwrap()).unwrap();
+    fs::write(&image, b"\x89PNG\r\n\x1a\nimage").unwrap();
+    let mut spec = SpawnSpec::new(env::current_exe().unwrap());
+    spec.env.insert(
+        "VERRE_FAKE_CODEX_REMAINING".into(),
+        base.join("remaining").into_os_string(),
+    );
+    let registry = Registry::new([Arc::new(CodexAgent::from_spec(Some(spec))) as Arc<dyn Agent>])
+        .unwrap()
+        .watch_history("codex", vec![native]);
+    let home = Home::open(base.join(".verre"), base.clone()).unwrap();
+    let token = home.local_token();
+    let server = Server::bind(Core::new(home, registry), Some(0))
+        .await
+        .unwrap();
+    let addr = server.address();
+    let origin = format!("http://{addr}");
+    let (stop, shutdown) = oneshot::channel();
+    let serving = tokio::spawn(server.serve(async {
+        let _ = shutdown.await;
+    }));
+    let auth = http(
+        addr,
+        "POST",
+        "/api/auth/local",
+        &[("Origin", &origin)],
+        Some(json!({"token": token})),
+    )
+    .await;
+    let mut desktop = Client::connect(addr, auth.body["session"].as_str().unwrap(), &origin).await;
+    desktop.call("app.hello", hello()).await;
+    desktop.call("projects.add", json!({"path": project})).await;
+    tokio::time::timeout(Duration::from_secs(12), async {
+        loop {
+            let list = desktop.call("threads.list", json!({})).await;
+            if list["threads"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["id"] == THREAD_ID)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+    })
+    .await
+    .expect("native thread indexed");
+    let request = json!({"threadId":THREAD_ID, "path": image});
+    assert_eq!(
+        desktop.call("artifactImages.native", request.clone()).await["content"]["kind"],
+        "image"
+    );
+    let lan = desktop
+        .call("remote.set", json!({"enabled":true,"lan":true}))
+        .await;
+    let lan_origin = lan["lanUrl"].as_str().unwrap();
+    let lan_host = lan_origin.trim_start_matches("http://");
+    let lan_addr = lan_host.parse().unwrap();
+    let pairing = desktop.call("remote.createPairing", json!({})).await;
+    let auth = http(
+        lan_addr,
+        "POST",
+        "/api/auth/pair",
+        &[("Host", lan_host), ("Origin", lan_origin)],
+        Some(json!({"code":pairing["code"],"deviceName":"Native image phone"})),
+    )
+    .await;
+    assert_eq!(auth.status, 200);
+    let mut phone =
+        Client::connect(lan_addr, auth.body["session"].as_str().unwrap(), lan_origin).await;
+    assert_eq!(phone.call("app.hello", hello()).await["remoteClient"], true);
+    assert_eq!(
+        phone.call("artifactImages.native", request.clone()).await["content"]["kind"],
+        "image"
+    );
+    assert_eq!(
+        phone
+            .request(
+                "artifactImages.native",
+                json!({"threadId":"pi:another", "path":image})
+            )
+            .await["error"]["code"],
+        "unauthorized"
+    );
+    assert_eq!(
+        phone
+            .request(
+                "artifactImages.native",
+                json!({"threadId":THREAD_ID, "path":base.join(".codex-test/auth.json")})
+            )
+            .await["error"]["code"],
+        "unauthorized"
+    );
+    assert_eq!(
+        desktop
+            .request(
+                "artifactImages.native",
+                json!({"threadId":"codex:unknown", "path":image})
+            )
+            .await["error"]["code"],
+        "unauthorized"
+    );
+    drop((phone, desktop));
+    let _ = stop.send(());
+    serving.await.unwrap().unwrap();
+    println!("Codex native artifact desktop and paired-LAN RPC fixture passed");
+}
+
 pub async fn exercise_quota() {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
     let temp = tempfile::tempdir().unwrap();

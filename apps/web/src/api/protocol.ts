@@ -181,6 +181,7 @@ export interface Methods {
   "artifactImages.grant": [ArtifactImageGrant, ArtifactImageGrant[]];
   "artifactImages.revoke": [ArtifactImageGrant, ArtifactImageGrant[]];
   "artifactImages.read": [{ project: string; path: string }, WorkspaceFileResult];
+  "artifactImages.native": [{ threadId: string; path: string }, WorkspaceFileResult];
   "workspace.readFile": [WorkspaceFileParams, WorkspaceFileResult];
   "workspace.worktrees": [WorkspacePathParams, WorktreesResult];
   "workspace.openExternal": [OpenExternalParams, Empty];

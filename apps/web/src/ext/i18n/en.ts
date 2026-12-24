@@ -1,5 +1,6 @@
 export const en = {
   "usage.refreshPending": "Awaiting update",
+  "artifactImages.moveToWorkspace": "Move the image into this project or an approved output folder.",
   "artifactImages.title": "Approved image folders",
   "artifactImages.allow": "Allow image folder",
   "artifactImages.project": "Project",

@@ -4,7 +4,7 @@ import { InlineImage } from "~/ext/chat/InlineImage";
 import { ArtifactGrantControl } from "~/ext/chat/ArtifactGrantControls";
 import { useArtifactGrants } from "~/ext/chat/artifactAccess";
 import { acquireImage } from "~/ext/chat/inlineImageResource";
-import { approvedImageArtifact, decoded, imageArtifactCandidate, isImageAddress, sourceFor, workspaceTarget } from "~/ext/chat/imageSource";
+import { approvedImageArtifact, decoded, imageArtifactCandidate, isImageAddress, nativeImageCandidate, sourceFor, workspaceTarget } from "~/ext/chat/imageSource";
 import { createContext, Fragment, memo, type MouseEvent, type ReactNode, use, useMemo, useRef, useState } from "react";
 import { useT } from "~/i18n";
 import { type TableCopyFormat, copyTable } from "~/lib/markdownClipboard";
@@ -16,7 +16,7 @@ import { ContextMenu, Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger, Tip
 import { useHighlighter } from "./highlight";
 import { type CitationToken, type FileRefToken, isClosedFence, isMathCodeLang, lexMarkdown, type MathRenderFn, type MathToken, tokensContainMath, useMathRenderer, type VisualizationToken } from "./math";
 import { MermaidBlock } from "./MermaidBlock";
-import { useThreadCwd } from "./threadContext";
+import { useNativeImageThread, useThreadCwd } from "./threadContext";
 import { Visualization } from "./Visualization";
 
 function CodeBlock({ code, lang }: { code: string; lang?: string }) {
@@ -314,16 +314,28 @@ function ActiveFileRef({ target, variant, children }: { target: FileTarget; vari
   const home = useStore((s) => s.app?.homeDir);
   const projects = useStore((s) => s.projects) ?? noProjects;
   const grants = useArtifactGrants();
+  const imageThread = useNativeImageThread();
+  const fromReply = !!use(AgentImages);
+  const resolvedPath = resolveHome(target.path, home);
+  const native = fromReply && variant === "link" && isImageAddress(target.path) &&
+    !workspaceTarget(resolvedPath, cwd, projects) && !approvedImageArtifact(resolvedPath, cwd, projects, grants)
+    ? nativeImageCandidate(resolvedPath, imageThread) : null;
   const label = target.line ? `${target.path}:${target.line}` : target.path;
   const className = cn("chat-file-ref", variant === "link" && "chat-file-ref-link");
   const copy = () => void copyText(target.path).then(() => toast.success(t("common.copied")));
   const previewable = !NO_PREVIEW.test(target.path);
+  const openImage = (source: NonNullable<ReturnType<typeof nativeImageCandidate | typeof approvedImageArtifact>>, fallback: () => void) => {
+    const handle = acquireImage(source);
+    void handle.ready.then(({blob}) => actions.openLightbox({src: URL.createObjectURL(blob),
+      alt: label, filename: target.path.split(/[\\/]/).pop() || label, revokeOnClose: true}),
+      fallback).finally(handle.release);
+  };
   if (!local) {
     const mediaLink = variant === "link" && (isImageAddress(target.path) || /\.html?$/i.test(target.path));
     const registered = mediaLink && previewable ? workspaceTarget(resolveHome(target.path, home), cwd, projects, true) : null;
     const relativePath = !registered && cwd && previewable ? relativeToWorkspace(target.path, cwd, home) : null;
     const artifactPath = !registered && !relativePath && previewable ? remoteArtifactPath(target.path, home) : null;
-    const approved = mediaLink && !registered ? approvedImageArtifact(target.path, cwd, projects, grants) : null;
+    const approved = mediaLink && !registered ? approvedImageArtifact(resolvedPath, cwd, projects, grants) : null;
     const openApproved = () => {
       if (!approved) return;
       const handle = acquireImage(approved);
@@ -331,13 +343,14 @@ function ActiveFileRef({ target, variant, children }: { target: FileTarget; vari
         alt: label, filename: target.path.split(/[\\/]/).pop() || label, revokeOnClose: true}),
         () => toast.info(t("inlineImage.failed"), { label: t("open.copyFilePath"), onClick: copy })).finally(handle.release);
     };
-    const openRemote =
+    const openRemoteFallback =
       approved ? openApproved :
       registered ? () => actions.openPreviewDrawer(registered.cwd, registered.path, target.line)
         : relativePath && cwd ? () => actions.openPreviewDrawer(cwd, relativePath, target.line)
         : artifactPath
           ? () => actions.openPreviewDrawer("", artifactPath, target.line)
           : mediaLink ? () => toast.info(t(isImageAddress(target.path) ? "artifactImages.hostOnly" : "preview.outsideProjects"), { label: t("open.copyFilePath"), onClick: copy }) : copy;
+    const openRemote = native ? () => openImage(native, openRemoteFallback) : openRemoteFallback;
     return (
       <button type="button" title={label} className={className} onClick={openRemote}>
         {children}
@@ -355,6 +368,7 @@ function ActiveFileRef({ target, variant, children }: { target: FileTarget; vari
   const open = (event: MouseEvent) => {
     if (network) copy();
     else if (previewable && (event.ctrlKey || event.metaKey)) edit();
+    else if (native) openImage(native, preview);
     else if (previewable && !directory) preview();
     else reveal();
   };
@@ -435,13 +449,16 @@ function LinkedFigures({ images, original }: {images: Tokens.Image[]; original: 
 function ImageRef({ href, alt, original, explicit = false }: { href: string; alt: string; original?: ReactNode; explicit?: boolean }) {
   const policy = use(AgentImages);
   const cwd = useThreadCwd();
+  const imageThread = useNativeImageThread();
+  const home = useStore((s) => s.app?.homeDir);
   const projects = useStore((s) => s.projects) ?? noProjects;
   const t = useT();
   const data = /^data:/i.test(href);
   const target = useMemo(() => data ? null : linkPath(href, !!cwd), [cwd, data, href]);
   const grants = useArtifactGrants();
   const enabled = !!policy;
-  const source = useMemo(() => enabled ? sourceFor(href, target?.path ?? null, cwd, projects, grants) : null, [enabled, href, target, cwd, projects, grants]);
+  const localPath = target ? resolveHome(target.path, home) : null;
+  const source = useMemo(() => enabled ? sourceFor(href, localPath, cwd, projects, grants, imageThread) : null, [enabled, href, localPath, cwd, projects, grants, imageThread]);
   if (!policy || (!explicit && policy.explicit.has(href))) return original ?? <span className="text-muted-foreground">[{alt || (data ? t("item.image") : href)}]</span>;
   const url = !data && /^https?:\/\//i.test(href) ? (() => { try { return new URL(href); } catch { return null; } })() : null;
   const filename = (target?.path ?? (url ? decoded(url.pathname) : "")).split(/[\\/]/).pop() || t("item.image");
@@ -452,8 +469,11 @@ function ImageRef({ href, alt, original, explicit = false }: { href: string; alt
       url ? <WebLink href={url.href}>{filename}</WebLink> :
       <button type="button" className="cursor-pointer underline" onClick={copy}>{t("open.copyLink")}</button>}
   </>;
-  const candidate = !source && !policy.streaming && target ? imageArtifactCandidate(target.path, cwd, projects) : null;
-  return <InlineImage source={source} alt={alt} name={filename} streaming={policy.streaming} caption={caption} failureAction={candidate ? <ArtifactGrantControl candidate={candidate} /> : undefined} />;
+  const candidate = (!source || source.kind === "native") && !policy.streaming && localPath
+    ? imageArtifactCandidate(localPath, cwd, projects) : null;
+  const fallback = candidate ? <ArtifactGrantControl candidate={candidate} /> :
+    localPath && (!source || source.kind === "native") ? <span className="ms-2">{t("artifactImages.moveToWorkspace")}</span> : undefined;
+  return <InlineImage source={source} alt={alt} name={filename} streaming={policy.streaming} caption={caption} failureAction={fallback} />;
 }
 
 function InlineCode({ text }: { text: string }) {
