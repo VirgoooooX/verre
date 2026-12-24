@@ -56,14 +56,15 @@ fn main() {
         return;
     }
     let browser = std::env::args().nth(1).as_deref() == Some("--browser-fixture");
-    let temp = if browser {
+    let temp = tempfile::tempdir().unwrap();
+    // Preserve the original temporary workspace classification in the existing sidebar smoke.
+    // Only the explicitly granted external output root needs to be outside Windows AppData.
+    let artifact_temp = browser.then(|| {
         tempfile::Builder::new()
-            .prefix("verre-browser-")
+            .prefix("verre-artifact-browser-")
             .tempdir_in(std::env::current_dir().unwrap())
             .unwrap()
-    } else {
-        tempfile::tempdir().unwrap()
-    };
+    });
     // Temp paths can be spelled through a symlink (macOS) or an 8.3 short name (Windows).
     let canonical = temp.path().canonicalize().unwrap();
     let resolved = match canonical
@@ -139,7 +140,19 @@ fn main() {
         let figure_line = "[Open layout](./design.html) [Script-built design](./shell.html) [Unshared file](C:/Unshared/example.html) [Compare designs](./%E5%9B%BE%20example.PNG) ![Design options](./%E5%9B%BE%20example.PNG) ![Wide figure](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAABkAAAACgAQAAAAB8452yAAAANklEQVR42u3BAQ0AAADCoPdPbQ43oAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA+DH2gAAFhmH1ZAAAAAElFTkSuQmCC)";
         transcript.push_str(figure_line);
         transcript.push('\n');
-        let output = path
+        let artifact_root = artifact_temp
+            .as_ref()
+            .unwrap()
+            .path()
+            .canonicalize()
+            .unwrap();
+        let artifact_root = artifact_root
+            .to_str()
+            .unwrap()
+            .strip_prefix(r"\\?\")
+            .map(std::path::PathBuf::from)
+            .unwrap_or(artifact_root);
+        let output = artifact_root
             .join("Desktop")
             .join("Atmosphere 设置设计")
             .join("晴空第二版");
