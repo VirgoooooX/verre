@@ -56,8 +56,8 @@ const WS_PRIORITY_QUEUE: usize = 64;
 const WS_NORMAL_QUEUE: usize = 256;
 const WS_NORMAL_EVENT_RESERVE: usize = 64;
 const WS_RESYNC_FRAME: &str = r#"{"event":"app.resync","data":{}}"#;
-const MAX_CONCURRENT_PDF_STREAMS: usize = 4;
-const PDF_STREAM_CHUNK: usize = 64 * 1024;
+const MAX_CONCURRENT_DOCUMENT_STREAMS: usize = 4;
+const DOCUMENT_STREAM_CHUNK: usize = 64 * 1024;
 const MAX_WS_MESSAGE: usize = 32 * 1024 * 1024;
 const MAX_CONCURRENT_UPLOADS: usize = 4;
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -76,7 +76,7 @@ struct HttpState {
     stopping: watch::Receiver<bool>,
     starts: rpc::StartReceipts,
     sending: Arc<rpc::Sending>,
-    pdf_streams: Arc<Semaphore>,
+    document_streams: Arc<Semaphore>,
     uploads: Semaphore,
     /// The app as served on the LAN listener while serving. It holds this state, so it is
     /// taken out at shutdown to break the cycle.
@@ -109,7 +109,7 @@ impl Server {
             stopping,
             starts: rpc::StartReceipts::default(),
             sending: Arc::default(),
-            pdf_streams: Arc::new(Semaphore::new(MAX_CONCURRENT_PDF_STREAMS)),
+            document_streams: Arc::new(Semaphore::new(MAX_CONCURRENT_DOCUMENT_STREAMS)),
             uploads: Semaphore::new(MAX_CONCURRENT_UPLOADS),
             lan_router: Mutex::new(None),
         });
@@ -780,6 +780,8 @@ struct WorkspaceFileQuery {
     #[serde(default)]
     cwd: String,
     path: String,
+    #[serde(default)]
+    format: crate::workspace::PreviewFormat,
 }
 
 #[derive(Deserialize)]
@@ -905,10 +907,10 @@ async fn workspace_file(
     let Some(client) = auth::bearer_client(&state, &host, &headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    let Ok(permit) = Arc::clone(&state.pdf_streams).try_acquire_owned() else {
+    let Ok(permit) = Arc::clone(&state.document_streams).try_acquire_owned() else {
         return (
             StatusCode::TOO_MANY_REQUESTS,
-            "Too many concurrent PDF previews",
+            "Too many concurrent document previews",
         )
             .into_response();
     };
@@ -917,7 +919,12 @@ async fn workspace_file(
         path: query.path,
         workspace_only: None,
     };
-    match state.core.open_workspace_pdf(params, client.remote()).await {
+    let html = matches!(query.format, crate::workspace::PreviewFormat::Html);
+    match state
+        .core
+        .open_workspace_document(params, client.remote(), query.format)
+        .await
+    {
         Ok((file, size, name)) => {
             let safe_name: String = name
                 .chars()
@@ -931,7 +938,7 @@ async fn workspace_file(
             let max_bytes = size.min(crate::workspace::PDF_LIMIT as u64);
             let reader = tokio::fs::File::from_std(file).take(max_bytes);
             let body_stream = stream::unfold((reader, permit), |(mut reader, permit)| async move {
-                let mut buf = vec![0u8; PDF_STREAM_CHUNK];
+                let mut buf = vec![0u8; DOCUMENT_STREAM_CHUNK];
                 match reader.read(&mut buf).await {
                     Ok(0) => None,
                     Ok(n) => {
@@ -944,7 +951,11 @@ async fn workspace_file(
             let mut response = Response::new(Body::from_stream(body_stream));
             response.headers_mut().insert(
                 header::CONTENT_TYPE,
-                HeaderValue::from_static("application/pdf"),
+                HeaderValue::from_static(if html {
+                    "application/octet-stream"
+                } else {
+                    "application/pdf"
+                }),
             );
             response.headers_mut().insert(
                 header::X_CONTENT_TYPE_OPTIONS,
@@ -957,9 +968,10 @@ async fn workspace_file(
             if let Ok(len) = HeaderValue::from_str(&max_bytes.to_string()) {
                 response.headers_mut().insert(header::CONTENT_LENGTH, len);
             }
-            if let Ok(disposition) =
-                HeaderValue::from_str(&format!("inline; filename=\"{filename}\""))
-            {
+            if let Ok(disposition) = HeaderValue::from_str(&format!(
+                "{}; filename=\"{filename}\"",
+                if html { "attachment" } else { "inline" }
+            )) {
                 response
                     .headers_mut()
                     .insert(header::CONTENT_DISPOSITION, disposition);

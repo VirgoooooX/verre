@@ -1,4 +1,8 @@
 export const en = {
+  "preview.htmlNeedsScript": "This page has no static content to preview. Verre does not execute its scripts. Save the original only if you trust it.",
+  "inlineImage.failed": "Image preview unavailable",
+  "preview.staticHtml": "Safe HTML preview. Scripts, navigation and external resources are disabled.",
+  "preview.outsideProjects": "This file is outside the projects shared by the host. Add its project folder on the host to preview it here.",
   "questions.submit": "Submit answer",
   "questions.next": "Next question",
   "handoff.transfer": "Context handoff · {agent}",

@@ -1,0 +1,50 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { base64Image, IMAGE_BYTES, isImageAddress, networkImage, publicImageUrl, rasterType, sourceFor, workspaceTarget } from "./imageSource";
+
+const projects = [{path:"L:/Web/demo"}, {path:"C:/Users/Example/Desktop/Exports"}];
+const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+afterEach(() => vi.unstubAllGlobals());
+describe("assistant image sources", () => {
+  it("resolves encoded/local filenames only against a trusted workspace", () => {
+    expect(workspaceTarget("l:\\web\\DEMO\\中文 图.PNG","L:/Web/demo",projects)).toEqual({cwd:"L:/Web/demo",path:"中文 图.PNG"});
+    expect(workspaceTarget("../assets/p.webp","L:/Web/demo/src",projects)).toEqual({cwd:"L:/Web/demo",path:"assets/p.webp"});
+    expect(workspaceTarget("../other/a.jpg","L:/Web/demo",projects)).toBeNull();
+    expect(workspaceTarget("./out/a.gif","/home/u/W",[])).toEqual({cwd:"/home/u/W",path:"out/a.gif"});
+    const off = "C:/Users/Example/Desktop/Exports/local.png";
+    expect(workspaceTarget(off,"L:/Web/demo",projects)).toBeNull();
+    expect(workspaceTarget(off,"L:/Web/demo",projects,true)).toEqual({cwd:projects[1]!.path,path:"local.png"});
+    for (const path of ["//server/s/p.png","\\\\server\\s\\p.png","C:/private.png","C:foo.png",".git/p.png",".cache/a.png","thing.png:alt","N:\\d\\p.png"])
+      expect(workspaceTarget(path,"L:/Web/demo",projects)).toBeNull();
+  });
+  it("identifies explicit raster links, query parameters and data without treating documents as images", () => {
+    expect(isImageAddress("https://images.example.com/hello%20file.JpEg?x=y#photo")).toBe(true);
+    expect(isImageAddress("./工作/场景.AVIF")).toBe(true);
+    expect(isImageAddress("https://images.example.com/file.txt?img=p.png")).toBe(false);
+    expect(isImageAddress("https://images.example.com/file.svg")).toBe(false);
+    expect(sourceFor("data:image/svg+xml;base64,AAAA", null,null,[])).toBeNull();
+    expect(sourceFor("https://images.example.com/file.svg",null,null,[])).toBeNull();
+  });
+  it("never automatically requests private or credential-bearing URL literals", () => {
+    for (const url of ["http://images.example.com/p.png","https://127.0.0.1/p.png","https://[::1]/p.png","https://box.local/p.png","https://user@images.example.com/p.png","https://home:8080/p","//images.example.com/p","file:///x.png","blob:unused","javascript:void(0)"]) expect(publicImageUrl(url)).toBeNull();
+  });
+  it("checks actual bytes, MIME and size independently", () => {
+    expect(base64Image("data:image/png;base64,"+png).type).toBe("image/png");
+    expect(() => base64Image("data:image/jpeg;base64,"+png)).toThrow();
+    expect(() => base64Image("data:image/png;base64,"+"A".repeat(4*Math.ceil(IMAGE_BYTES/3)+4))).toThrow();
+    expect(rasterType(Uint8Array.from([0,0,0,24,...new TextEncoder().encode("ftypmif1"),0,0,0,0,...new TextEncoder().encode("mif1avif")]))).toBe("image/avif");
+    expect(rasterType(new TextEncoder().encode("RIFF1234WAVE"))).toBeNull();
+  });
+  it("uses CORS, no cookies/referrer, no redirects or disk cache; stops oversized streams", async () => {
+    const signal = new AbortController().signal;
+    const bytes = Uint8Array.from(atob(png), c => c.charCodeAt(0));
+    const url = "https://images.example.org/report.png";
+    const fetcher = vi.fn().mockResolvedValueOnce(new Response(bytes, {headers:{"content-type":"image/png"}}))
+      .mockResolvedValueOnce(new Response(new Uint8Array(IMAGE_BYTES+1), {headers:{"content-type":"image/png"}}))
+      .mockResolvedValueOnce(new Response("text", {headers:{"content-type":"text/html"}}));
+    vi.stubGlobal("fetch",fetcher);
+    expect((await networkImage(url,signal)).size).toBe(bytes.length);
+    expect(fetcher.mock.calls[0]).toEqual([url, expect.objectContaining({signal,credentials:"omit",referrerPolicy:"no-referrer",mode:"cors",redirect:"error",cache:"no-store"})]);
+    await expect(networkImage(url,signal)).rejects.toThrow();
+    await expect(networkImage(url,signal)).rejects.toThrow();
+  });
+});

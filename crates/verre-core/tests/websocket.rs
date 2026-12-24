@@ -113,6 +113,25 @@ fn main() {
             r#"<script type="application/json" data-viz-chart>{"title":"Relative count","rows":[{"k":"X","n":3}],"spec":{"type":"bar","x":"k","y":"n"}}</script>"#,
         )
         .unwrap();
+        let picture = "iVBORw0KGgoAAAANSUhEUgAAAeAAAAZAAQAAAACJFKxYAAAAdUlEQVR42u3BMQEAAADCoPVPbQlPoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADgZ31PAAH1Np0VAAAAAElFTkSuQmCC";
+        use base64::Engine as _;
+        fs::write(
+            cwd.join("图 example.PNG"),
+            base64::engine::general_purpose::STANDARD
+                .decode(picture)
+                .unwrap(),
+        )
+        .unwrap();
+        let static_page = format!("<!doctype html><style>summary{{color:navy}}</style><details><summary>Preview options</summary>Second view</details><!--{}-->", "x".repeat(10_384_987));
+        fs::write(cwd.join("design.html"), static_page).unwrap();
+        fs::write(
+            cwd.join("shell.html"),
+            "<main></main><script>document.querySelector('main').textContent='dynamic';</script>",
+        )
+        .unwrap();
+        let figure_line = "[Open layout](./design.html) [Script-built design](./shell.html) [Unshared file](C:/Unshared/example.html) [Compare designs](./%E5%9B%BE%20example.PNG) ![Design options](./%E5%9B%BE%20example.PNG) ![Wide figure](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAABkAAAACgAQAAAAB8452yAAAANklEQVR42u3BAQ0AAADCoPdPbQ43oAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA+DH2gAAFhmH1ZAAAAAElFTkSuQmCC)";
+        transcript.push_str(figure_line);
+        transcript.push('\n');
         let marker = |file: &Path| {
             let args = json!({"path": file.to_string_lossy().replace('\\', "/"), "mode": "wide"});
             format!("\u{e200}visualize\u{e202}{args}\u{e201}")
@@ -675,6 +694,52 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
             .status,
         403
     );
+    fs::write(cwd.join("demo.html"), "<p>Safe preview</p>").unwrap();
+    let html_query = format!(
+        "/api/workspace/file?cwd={}&path=demo.html&format=html",
+        encode_q(&cwd.to_string_lossy())
+    );
+    assert_eq!(http(addr, "GET", &html_query, &[], None).await.status, 401);
+    let reply = http(addr, "GET", &html_query, &remote_pdf_headers, None).await;
+    assert_eq!(reply.status, 200);
+    let headers = reply.headers.to_ascii_lowercase();
+    for value in [
+        "application/octet-stream",
+        "attachment;",
+        "nosniff",
+        "no-store",
+    ] {
+        assert!(headers.contains(value));
+    }
+    assert_eq!(reply.raw_body, "<p>Safe preview</p>");
+    assert_ne!(
+        http(
+            addr,
+            "GET",
+            &format!("{bad_pdf_query}&format=html"),
+            &remote_pdf_headers,
+            None
+        )
+        .await
+        .status,
+        200
+    );
+    assert_ne!(
+        http(
+            addr,
+            "GET",
+            &html_query.replace(
+                &encode_q(&cwd.to_string_lossy()),
+                &encode_q(&path.to_string_lossy())
+            ),
+            &remote_pdf_headers,
+            None
+        )
+        .await
+        .status,
+        200
+    );
+    fs::remove_file(cwd.join("demo.html")).unwrap();
     fs::remove_file(cwd.join("guide.pdf")).unwrap();
     exercise_attachments(addr, cwd, &session, &remote_auth, &mut first).await;
     let spare = path.join("spare-project");

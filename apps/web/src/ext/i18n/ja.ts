@@ -1,6 +1,10 @@
 import type { ExtMessageKey } from "./en";
 
 export const ja: Record<ExtMessageKey, string> = {
+  "preview.htmlNeedsScript": "静的に表示できる内容がありません。スクリプトは実行されません。信頼できる場合のみ原本を保存してください。",
+  "inlineImage.failed": "画像をプレビューできません",
+  "preview.staticHtml": "安全な HTML プレビュー。スクリプト、移動、外部リソースは無効です。",
+  "preview.outsideProjects": "このファイルはホストで共有されているプロジェクトの外にあります。ホストでプロジェクトフォルダーを追加してください。",
   "questions.submit": "回答を送信",
   "questions.next": "次の質問",
   "handoff.transfer": "引き継ぎ · {agent}",

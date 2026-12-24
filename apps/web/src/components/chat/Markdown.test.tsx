@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
+vi.mock("./highlight", () => ({ useHighlighter: () => null }));
 vi.mock("~/api/client", () => ({ isMock: false, client: () => ({}) }));
 vi.mock("~/state/prefs", () => ({
   usePrefs: Object.assign(() => false, { subscribe: () => () => {}, getState: () => ({ language: "en" }) }),
@@ -18,6 +19,27 @@ import { Markdown } from "./Markdown";
 function render(text: string): string {
   return renderToStaticMarkup(<Markdown text={text} />);
 }
+
+describe("assistant image Markdown", () => {
+  const view = (s: string, fileRefs = true) => renderToStaticMarkup(<Markdown text={s} fileRefs={fileRefs} agentMessage />);
+  it("keeps original links, image order, and makes no requests while parsing", () => {
+    const html = view("before [Compare](<L:/Shared/中文 图.PNG>) ![One](<L:/Shared/中文 图.PNG>) ![Two](https://images.example.com/two.webp) after");
+    expect(html.match(/data-inline-image=/g)).toHaveLength(2);
+    expect(html.indexOf("before")).toBeLessThan(html.indexOf("Compare"));
+    expect(html.indexOf("One")).toBeLessThan(html.indexOf("Two"));
+    expect(html).toContain("https://images.example.com/two.webp");
+    expect(html).not.toMatch(/<img\b/);
+  });
+  it("keeps code, release notes and document links inert; a linked image yields one preview", () => {
+    expect(view("\x60![x](x.png)\x60\n\n\x60\x60\x60md\n![x](x.png)\n\x60\x60\x60\n\n[notes](guide.md)")).not.toContain("data-inline-image");
+    expect(view("![x](a.png)", false)).not.toContain("data-inline-image");
+    const linked = view("[![label](https://files.example.org/thumbnail.png)](https://example.com/full)");
+    expect(linked.match(/data-inline-image=/g)).toHaveLength(1);
+    expect(linked).toContain('href="https://example.com/full"');
+    expect(view("[diagram](http://images.example.org/figure.PNG?v=2)")).toContain("data-inline-image");
+    expect(view("https://images.example.org/figure.webp?a=b")).toContain("data-inline-image");
+  });
+});
 
 describe("Markdown task lists", () => {
   it("renders tight task items with a single inline checkbox and no literal marker", () => {

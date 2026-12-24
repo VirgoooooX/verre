@@ -264,22 +264,34 @@ impl Core {
         .map_err(internal)?
     }
 
-    pub(crate) async fn open_workspace_pdf(
+    pub(crate) async fn open_workspace_document(
         &self,
         params: WorkspaceFileParams,
         remote: bool,
+        format: workspace::PreviewFormat,
     ) -> Result<(std::fs::File, u64, String)> {
         let projects = remote.then(|| self.projects()).transpose()?;
+        let user_home = self.home.user_home().to_path_buf();
         tokio::task::spawn_blocking(move || {
             let raw_cwd = params.cwd.trim();
             let cwd = if let Some(projects) = projects {
+                if raw_cwd.is_empty() && matches!(format, workspace::PreviewFormat::Html) {
+                    if let Some((root, relative)) =
+                        crate::ext::remote_preview::resolve_remote_artifact(
+                            &params.path,
+                            &user_home,
+                        )
+                    {
+                        return workspace::open_document(Some(&root), &relative, true, format);
+                    }
+                }
                 Some(project_directory(Path::new(raw_cwd), &projects)?)
             } else if raw_cwd.is_empty() {
                 None
             } else {
                 Some(files::directory(Path::new(raw_cwd))?)
             };
-            workspace::open_pdf(cwd.as_deref(), &params.path, remote)
+            workspace::open_document(cwd.as_deref(), &params.path, remote, format)
         })
         .await
         .map_err(internal)?

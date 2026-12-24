@@ -1,6 +1,10 @@
 import type { ExtMessageKey } from "./en";
 
 export const ko: Record<ExtMessageKey, string> = {
+  "preview.htmlNeedsScript": "표시할 정적 콘텐츠가 없습니다. 스크립트는 실행되지 않습니다. 신뢰할 수 있는 원본만 저장하세요.",
+  "inlineImage.failed": "이미지를 미리 볼 수 없습니다",
+  "preview.staticHtml": "안전 HTML 미리보기: 스크립트, 탐색 및 외부 리소스는 비활성화됩니다.",
+  "preview.outsideProjects": "호스트가 공유한 프로젝트 밖의 파일입니다. 미리 보려면 호스트에서 해당 프로젝트 폴더를 추가하세요.",
   "questions.submit": "답변 제출",
   "questions.next": "다음 질문",
   "handoff.transfer": "맥락 전달 · {agent}",

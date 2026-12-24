@@ -1,6 +1,10 @@
 import type { ExtMessageKey } from "./en";
 
 export const zhHant: Record<ExtMessageKey, string> = {
+  "preview.htmlNeedsScript": "此頁面沒有可靜態顯示的內容。Verre 不執行頁面指令碼；僅在信任來源時儲存原檔並於外部檢視。",
+  "inlineImage.failed": "圖片暫時無法預覽",
+  "preview.staticHtml": "HTML 安全預覽：保留靜態版面，已停用指令碼、跳轉及外部資源。",
+  "preview.outsideProjects": "此檔案不在主機已分享的專案中。請在主機上新增其專案資料夾，再於這裡預覽。",
   "questions.submit": "送出回答",
   "questions.next": "下一題",
   "handoff.transfer": "上下文交接 · {agent}",

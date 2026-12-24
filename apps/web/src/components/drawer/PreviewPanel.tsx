@@ -2,6 +2,7 @@ import { CodeIcon, CopyIcon, DownloadIcon, EyeIcon, FileIcon, FolderOpenIcon, Mo
 import { useEffect, useMemo, useRef, useState } from "react";
 import { client, fetchWorkspacePdf } from "~/api/client";
 import type { WorkspaceFileResult } from "~/api/types";
+import { StaticHtmlPreview } from "~/ext/chat/StaticHtmlPreview";
 import { useT } from "~/i18n";
 import { saveBlob } from "~/lib/download";
 import { basename, formatBytes } from "~/lib/format";
@@ -264,7 +265,8 @@ export function PreviewPanel({ cwd, path, line }: { cwd: string; path: string; l
   }, [folder, local, cwd, path]);
   const isMarkdown = content?.kind === "text" && content.language === "markdown";
   const isSvg = content?.kind === "text" && /\.svg$/i.test(path) && !content.truncated;
-  const hasRenderedView = isMarkdown || isSvg;
+  const isHtml = content?.kind === "text" && /\.html?$/i.test(path);
+  const hasRenderedView = isMarkdown || isSvg || isHtml;
   const name = basename(path) || path;
   const copyPath = () => void copyText(result?.resolvedPath ?? path).then((ok) => ok && toast.success(t("common.copied")));
   const language = content?.kind === "text" ? (content.language ?? path.split(".").at(-1)) : undefined;
@@ -361,12 +363,14 @@ export function PreviewPanel({ cwd, path, line }: { cwd: string; path: string; l
               <div className="px-5 py-4 text-sm leading-relaxed">
                 <Markdown text={content.text} />
               </div>
+            ) : isHtml && mode === "preview" ? (
+              <StaticHtmlPreview cwd={cwd} path={path} text={content.text} size={result?.sizeBytes ?? 0} truncated={content.truncated} name={name} />
             ) : isSvg && mode === "preview" ? (
               <SvgPreview text={content.text} name={name} />
             ) : (
               <SourceView text={content.text} language={language} line={line} />
             )}
-            {content.truncated ? (
+            {content.truncated && (!isHtml || mode === "source") ? (
               <p className="sticky bottom-0 border-t bg-background/95 px-4 py-1.5 text-xs text-muted-foreground">{t("preview.truncated")}</p>
             ) : null}
           </>

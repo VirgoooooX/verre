@@ -1,6 +1,10 @@
 import type { ExtMessageKey } from "./en";
 
 export const es: Record<ExtMessageKey, string> = {
+  "preview.htmlNeedsScript": "No hay contenido estático. Los scripts no se ejecutan. Guarda el original solo si confías en él.",
+  "inlineImage.failed": "Vista previa de imagen no disponible",
+  "preview.staticHtml": "Vista previa segura de HTML. Los scripts, la navegación y los recursos externos están desactivados.",
+  "preview.outsideProjects": "Este archivo está fuera de los proyectos compartidos. Añade su carpeta de proyecto en el equipo anfitrión.",
   "questions.submit": "Enviar respuesta",
   "questions.next": "Siguiente pregunta",
   "handoff.transfer": "Traspaso · {agent}",

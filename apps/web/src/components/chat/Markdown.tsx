@@ -1,5 +1,7 @@
 import { CheckIcon, CodeIcon, CopyIcon, ExternalLinkIcon, EyeIcon, FolderOpenIcon, WrapTextIcon } from "lucide-react";
-import { type Token, type Tokens } from "marked";
+import { type Token, type Tokens, walkTokens } from "marked";
+import { InlineImage } from "~/ext/chat/InlineImage";
+import { decoded, isImageAddress, sourceFor, workspaceTarget } from "~/ext/chat/imageSource";
 import { createContext, Fragment, memo, type MouseEvent, type ReactNode, use, useMemo, useRef, useState } from "react";
 import { useT } from "~/i18n";
 import { type TableCopyFormat, copyTable } from "~/lib/markdownClipboard";
@@ -289,6 +291,9 @@ function remoteArtifactPath(targetPath: string, home: string | undefined): strin
 
 /** Off for text that does not come from the user's own threads, such as release notes. */
 const FileRefsContext = createContext(true);
+const AgentImages = createContext<{ streaming: boolean; explicit: Set<string> } | null>(null);
+const noProjects: {path: string}[] = [];
+
 
 function FileRef({ target, variant, children }: { target: FileTarget; variant: "code" | "link"; children: ReactNode }) {
   if (!use(FileRefsContext)) return <>{children}</>;
@@ -304,19 +309,22 @@ function ActiveFileRef({ target, variant, children }: { target: FileTarget; vari
   const local = useIsLocalDesktop();
   const cwd = useThreadCwd();
   const home = useStore((s) => s.app?.homeDir);
+  const projects = useStore((s) => s.projects) ?? noProjects;
   const label = target.line ? `${target.path}:${target.line}` : target.path;
   const className = cn("chat-file-ref", variant === "link" && "chat-file-ref-link");
   const copy = () => void copyText(target.path).then(() => toast.success(t("common.copied")));
   const previewable = !NO_PREVIEW.test(target.path);
   if (!local) {
-    const relativePath = cwd && previewable ? relativeToWorkspace(target.path, cwd, home) : null;
-    const artifactPath = !relativePath && previewable ? remoteArtifactPath(target.path, home) : null;
+    const mediaLink = variant === "link" && (isImageAddress(target.path) || /\.html?$/i.test(target.path));
+    const registered = mediaLink && previewable ? workspaceTarget(resolveHome(target.path, home), cwd, projects, true) : null;
+    const relativePath = !registered && cwd && previewable ? relativeToWorkspace(target.path, cwd, home) : null;
+    const artifactPath = !registered && !relativePath && previewable ? remoteArtifactPath(target.path, home) : null;
     const openRemote =
-      relativePath && cwd
-        ? () => actions.openPreviewDrawer(cwd, relativePath, target.line)
+      registered ? () => actions.openPreviewDrawer(registered.cwd, registered.path, target.line)
+        : relativePath && cwd ? () => actions.openPreviewDrawer(cwd, relativePath, target.line)
         : artifactPath
           ? () => actions.openPreviewDrawer("", artifactPath, target.line)
-          : copy;
+          : mediaLink ? () => toast.info(t("preview.outsideProjects"), { label: t("open.copyFilePath"), onClick: copy }) : copy;
     return (
       <button type="button" title={label} className={className} onClick={openRemote}>
         {children}
@@ -404,6 +412,33 @@ function WebLink({ href, children }: { href: string; children: ReactNode }) {
       </a>
     </ContextMenu>
   );
+}
+
+function LinkedFigures({ images, original }: {images: Tokens.Image[]; original: ReactNode}) {
+  if (!use(AgentImages)) return original;
+  return <>{images.map((img, i) => <ImageRef key={i} href={decode(img.href)} alt={decode(img.text)} explicit />)}{original}</>;
+}
+
+function ImageRef({ href, alt, original, explicit = false }: { href: string; alt: string; original?: ReactNode; explicit?: boolean }) {
+  const policy = use(AgentImages);
+  const cwd = useThreadCwd();
+  const projects = useStore((s) => s.projects) ?? noProjects;
+  const t = useT();
+  const data = /^data:/i.test(href);
+  const target = useMemo(() => data ? null : linkPath(href, !!cwd), [cwd, data, href]);
+  const enabled = !!policy;
+  const source = useMemo(() => enabled ? sourceFor(href, target?.path ?? null, cwd, projects) : null, [enabled, href, target, cwd, projects]);
+  if (!policy || (!explicit && policy.explicit.has(href))) return original ?? <span className="text-muted-foreground">[{alt || (data ? t("item.image") : href)}]</span>;
+  const url = !data && /^https?:\/\//i.test(href) ? (() => { try { return new URL(href); } catch { return null; } })() : null;
+  const filename = (target?.path ?? (url ? decoded(url.pathname) : "")).split(/[\\/]/).pop() || t("item.image");
+  const copy = () => void copyText(href).then(ok => ok && toast.success(t("common.copied")));
+  const caption = original ?? <>
+    {alt && alt !== filename ? alt + " · " : null}
+    {target ? <FileRef target={target} variant="link">{filename}</FileRef> :
+      url ? <WebLink href={url.href}>{filename}</WebLink> :
+      <button type="button" className="cursor-pointer underline" onClick={copy}>{t("open.copyLink")}</button>}
+  </>;
+  return <InlineImage source={source} alt={alt} name={filename} streaming={policy.streaming} caption={caption} />;
 }
 
 function InlineCode({ text }: { text: string }) {
@@ -516,30 +551,39 @@ function inline(tokens: Token[] | undefined, renderMath: MathRenderFn | null, ke
       case "link": {
         const link = token as Tokens.Link;
         const href = safeHref(decode(link.href));
+        const source = decode(link.href);
+        const children = inline(link.tokens, renderMath, `${key}.`, true);
+        const embedded: Tokens.Image[] = [];
+        if (!plain) walkTokens(link.tokens, child => { if (child.type === "image") embedded.push(child as Tokens.Image); });
+        if (embedded.length || (!plain && isImageAddress(source))) {
+          const original = href ? <WebLink href={href}>{children}</WebLink> : <LocalLink href={source} text={link.text}>{children}</LocalLink>;
+          return embedded.length ? <LinkedFigures key={key} images={embedded} original={original} /> :
+            <ImageRef key={key} href={source} alt={decode(link.text)} original={/^data:/i.test(source) ? undefined : original} />;
+        }
         if (href?.startsWith("#")) {
           return (
             <a key={key} href={href}>
-              {inline(link.tokens, renderMath, `${key}.`, true)}
+              {children}
             </a>
           );
         }
         if (href) {
           return (
             <WebLink key={key} href={href}>
-              {inline(link.tokens, renderMath, `${key}.`, true)}
+              {children}
             </WebLink>
           );
         }
         if (plain) return <code key={key}>{link.text}</code>;
         return (
           <LocalLink key={key} href={link.href} text={link.text}>
-            {inline(link.tokens, renderMath, `${key}.`, true)}
+            {children}
           </LocalLink>
         );
       }
       case "image": {
         const image = token as Tokens.Image;
-        return <span key={key} className="text-muted-foreground">[{image.text || image.href}]</span>;
+        return plain ? <Fragment key={key}>{decode(image.text) || "Image"}</Fragment> : <ImageRef key={key} href={decode(image.href)} alt={decode(image.text)} explicit />;
       }
       case "html":
         return <Fragment key={key}>{token.raw}</Fragment>;
@@ -660,11 +704,17 @@ export const Markdown = memo(function Markdown({
   agentMessage?: boolean;
 }) {
   const tokens = useMemo(() => lexMarkdown(text, agentMessage), [text, agentMessage]);
+  const imagePolicy = useMemo(() => {
+    if (!agentMessage || !fileRefs) return null;
+    const explicit = new Set<string>();
+    walkTokens(tokens, (token) => { if (token.type === "image") explicit.add(decode((token as Tokens.Image).href)); });
+    return { streaming, explicit };
+  }, [agentMessage, fileRefs, streaming, tokens]);
   const hasMath = useMemo(() => tokensContainMath(tokens), [tokens]);
   const renderMath = useMathRenderer(hasMath);
   return (
     <FileRefsContext value={fileRefs}>
-      <div className={cn("chat-markdown", className)}>{blocks(tokens, renderMath, "", streaming)}</div>
+      <AgentImages value={imagePolicy}><div className={cn("chat-markdown", className)}>{blocks(tokens, renderMath, "", streaming)}</div></AgentImages>
     </FileRefsContext>
   );
 });

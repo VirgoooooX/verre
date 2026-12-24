@@ -1,6 +1,6 @@
 import { PROTOCOL_VERSION, type AuthApi, type Transport } from "./protocol";
 import { getSession } from "./session";
-import { WsTransport, fetchWorkspacePdf as fetchPdfHttp, httpAuth, wsUrl } from "./ws";
+import { WsTransport, fetchWorkspaceDocument, fetchWorkspacePdf as fetchPdfHttp, httpAuth, wsUrl } from "./ws";
 
 export const isMock =
   import.meta.env.VITE_MOCK === "1" || new URLSearchParams(location.search).get("mock") === "1";
@@ -29,6 +29,12 @@ export function client(): Transport {
 
 export function authApi(): AuthApi {
   return auth;
+}
+
+export async function fetchWorkspaceHtml(cwd: string, path: string, signal: AbortSignal) {
+  const blob = await fetchWorkspaceDocument(cwd, path, "html", signal);
+  if (blob.size > 16 * 1024 * 1024) throw Error("HTML too large");
+  return new TextDecoder("utf-8", {fatal:true}).decode(await blob.arrayBuffer());
 }
 
 const MOCK_PDF = [

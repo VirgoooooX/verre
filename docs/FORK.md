@@ -22,6 +22,8 @@ For the complete current-state inventory of active Verre X features, regression 
 
 ## Fork-owned code
 
+The fork-owned [inline image and passive HTML views](../apps/web/src/ext/chat/) hook into shared Markdown, the existing preview drawer and ImageLightbox. Preserve the difference between automatic workspace-only reads and manually opened shared projects/artifacts. The existing authenticated document stream may deliver large HTML **as an attachment, never as an executable same-origin document**. Keep unchanged Android shell inputs on the standalone v0.8.7-x.1 patch; the upstream merge baseline remains v0.8.6.
+
 Keep fork-specific behavior in the nearest `ext/` directory. Put code that both native and Handoff views use at their shared entry point, with adapters for details that only Handoff needs. Keep native protocol mapping and history decoding in the owning adapter or store crate.
 
 | Area | Owner and behavior |

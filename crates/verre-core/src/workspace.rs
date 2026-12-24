@@ -434,6 +434,8 @@ pub(crate) fn read_file(
         "jpg" | "jpeg" => Some(("image/jpeg", b"\xff\xd8\xff".as_slice())),
         "webp" => Some(("image/webp", b"RIFF".as_slice())),
         "gif" => Some(("image/gif", b"GIF".as_slice())),
+        "bmp" => Some(("image/bmp", b"BM".as_slice())),
+        "avif" => Some(("image/avif", b"".as_slice())),
         _ => None,
     };
     let is_pdf = extension == "pdf";
@@ -462,6 +464,8 @@ pub(crate) fn read_file(
             unsupported("Image exceeds 4 MB preview limit")
         } else if data.starts_with(magic)
             && match extension.as_str() {
+                "bmp" => data.len() >= 26,
+                "avif" => avif_brand(&data),
                 "webp" => data.get(8..12) == Some(b"WEBP"),
                 "gif" => data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a"),
                 _ => true,
@@ -492,10 +496,36 @@ pub(crate) fn read_file(
     })
 }
 
-pub(crate) fn open_pdf(
+fn avif_brand(data: &[u8]) -> bool {
+    if data.get(4..8) != Some(b"ftyp") {
+        return false;
+    }
+    let size = u32::from_be_bytes([data[0], data[1], data[2], data[3]]) as usize;
+    (16..=256).contains(&size)
+        && size.is_multiple_of(4)
+        && data.get(8..size).is_some_and(|brands| {
+            brands
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .enumerate()
+                .any(|(i, b)| i != 1 && (b == b"avif" || b == b"avis"))
+        })
+}
+
+#[derive(Clone, Copy, Default, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum PreviewFormat {
+    #[default]
+    Pdf,
+    Html,
+}
+
+pub(crate) fn open_document(
     cwd: Option<&Path>,
     raw: &str,
     remote: bool,
+    format: PreviewFormat,
 ) -> Result<(fs::File, u64, String)> {
     let relative = if remote {
         Some(relative_path(raw)?)
@@ -526,8 +556,12 @@ pub(crate) fn open_pdf(
         .and_then(|ext| ext.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if extension != "pdf" {
-        return Err(bad_request("Only PDF files can be streamed here"));
+    let allowed = |extension: &str| match format {
+        PreviewFormat::Pdf => extension == "pdf",
+        PreviewFormat::Html => matches!(extension, "html" | "htm"),
+    };
+    if !allowed(&extension) {
+        return Err(bad_request("Unsupported document type"));
     }
     let canonical = fs::canonicalize(&target)
         .map(files::display_path)
@@ -552,21 +586,31 @@ pub(crate) fn open_pdf(
     check_preview_target(&resolved, cwd)?;
     let size = metadata.len();
     if size > PDF_LIMIT as u64 {
-        return Err(bad_request("PDF exceeds 16 MB preview limit"));
+        return Err(bad_request("Document exceeds 16 MB preview limit"));
     }
-    let mut header = [0u8; 5];
-    let mut read = 0;
-    while read < header.len() {
-        let n = file.read(&mut header[read..]).map_err(internal)?;
-        if n == 0 {
-            break;
+    if matches!(format, PreviewFormat::Html)
+        && !resolved
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| allowed(&ext.to_ascii_lowercase()))
+    {
+        return Err(bad_request("Unsupported document type"));
+    }
+    if matches!(format, PreviewFormat::Pdf) {
+        let mut header = [0u8; 5];
+        let mut read = 0;
+        while read < header.len() {
+            let n = file.read(&mut header[read..]).map_err(internal)?;
+            if n == 0 {
+                break;
+            }
+            read += n;
         }
-        read += n;
+        if read < 5 || &header != b"%PDF-" {
+            return Err(bad_request("File is not a valid PDF"));
+        }
+        file.seek(SeekFrom::Start(0)).map_err(internal)?;
     }
-    if read < 5 || &header != b"%PDF-" {
-        return Err(bad_request("File is not a valid PDF"));
-    }
-    file.seek(SeekFrom::Start(0)).map_err(internal)?;
     let name = resolved
         .file_name()
         .and_then(|name| name.to_str())
@@ -1332,7 +1376,8 @@ mod tests {
             read_file(Some(&cwd), "doc.pdf", true).unwrap().content,
             FilePreviewContent::Pdf {}
         );
-        let (mut file, size, name) = open_pdf(Some(&cwd), "doc.pdf", true).unwrap();
+        let (mut file, size, name) =
+            open_document(Some(&cwd), "doc.pdf", true, PreviewFormat::Pdf).unwrap();
         let mut streamed = Vec::new();
         file.read_to_end(&mut streamed).unwrap();
         assert_eq!(streamed, pdf_bytes);
@@ -1344,7 +1389,7 @@ mod tests {
             read_file(Some(&cwd), "fake.pdf", true).unwrap().content,
             unsupported("Binary file cannot be previewed")
         );
-        assert!(open_pdf(Some(&cwd), "fake.pdf", true).is_err());
+        assert!(open_document(Some(&cwd), "fake.pdf", true, PreviewFormat::Pdf).is_err());
 
         let big_pdf = fs::OpenOptions::new()
             .write(true)
@@ -1356,7 +1401,7 @@ mod tests {
             read_file(Some(&cwd), "doc.pdf", true).unwrap().content,
             unsupported("PDF exceeds 16 MB preview limit")
         );
-        assert!(open_pdf(Some(&cwd), "doc.pdf", true).is_err());
+        assert!(open_document(Some(&cwd), "doc.pdf", true, PreviewFormat::Pdf).is_err());
     }
 
     #[test]

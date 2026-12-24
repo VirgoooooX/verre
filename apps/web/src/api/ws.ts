@@ -336,7 +336,11 @@ export function wsUrl() {
 }
 
 export async function fetchWorkspacePdf(cwd: string, path: string, signal?: AbortSignal): Promise<Blob> {
-  const query = new URLSearchParams({ cwd, path });
+  return fetchWorkspaceDocument(cwd, path, "pdf", signal);
+}
+
+export async function fetchWorkspaceDocument(cwd: string, path: string, format: "html" | "pdf", signal?: AbortSignal) {
+  const query = new URLSearchParams({ cwd, path, format });
   const session = getSession();
   const response = await fetch(`/api/workspace/file?${query.toString()}`, {
     credentials: "same-origin",
@@ -347,6 +351,7 @@ export async function fetchWorkspacePdf(cwd: string, path: string, signal?: Abor
     const text = await response.text().catch(() => "");
     throw new Error(text.trim() || `HTTP ${response.status}`);
   }
+  if (format === "html" && (response.headers.get("content-type") !== "application/octet-stream" || Number(response.headers.get("content-length")) > 16 * 1024 * 1024)) throw Error("Invalid preview");
   return response.blob();
 }
 

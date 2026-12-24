@@ -1,6 +1,10 @@
 import type { ExtMessageKey } from "./en";
 
 export const zh: Record<ExtMessageKey, string> = {
+  "preview.htmlNeedsScript": "此页面没有可静态展示的内容。Verre 不执行页面脚本；仅在信任来源时保存原文件在外部查看。",
+  "inlineImage.failed": "图片暂时无法预览",
+  "preview.staticHtml": "HTML 安全预览：保留静态布局，已禁用脚本、跳转和外部资源。",
+  "preview.outsideProjects": "此文件不在主机已共享的项目中。请在主机上添加它所在的项目目录，再在这里预览。",
   "questions.submit": "提交回答",
   "questions.next": "下一题",
   "handoff.transfer": "上下文交接 · {agent}",

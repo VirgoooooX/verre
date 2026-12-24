@@ -602,6 +602,48 @@ try {
   await textOnScreen("History line 450");
   await textOnScreen("Score by level");
   await textOnScreen("Relative count");
+  const imageSelector = '[data-inline-image] img[alt="Design options"]';
+  const checkImages = async (mobile = false) => {
+    // A user scrolling into history exits Timeline's follow-bottom mode before the deferred
+    // heights arrive; programmatic scrollIntoView alone deliberately doesn't express that intent.
+    const center = await evaluate(`(() => { const r = document.querySelector('[data-item-id]').closest('.overflow-y-auto').getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2}; })()`);
+    await send("Input.dispatchMouseEvent", {type:"mouseWheel",...center,deltaX:0,deltaY:-420});
+    await delay(150);
+    await evaluate(`document.querySelector('[data-inline-image]')?.scrollIntoView({block:"center"})`);
+    await waitFor(() => evaluate(`document.querySelector('${imageSelector}')?.naturalWidth > 0`), "rendered workspace image");
+    assert.equal(await evaluate(`document.querySelectorAll('[data-inline-image]').length`), 2, "two distinct images, no duplicate of the linked image");
+    const dimensions = (alt) => evaluate(`(() => {
+      const img = document.querySelector('[data-inline-image] img[alt="' + ${JSON.stringify(alt)} + '"]');
+      if (!img?.naturalWidth) return false;
+      const r = img.getBoundingClientRect();
+      return r.width > 1 && r.width <= innerWidth && r.height <= 401 && Math.abs((r.width-2)/(r.height-2) - img.naturalWidth/img.naturalHeight) < 0.8;
+    })()`);
+    await waitFor(() => dimensions("Design options"), "long screenshot fits without distorting");
+    await evaluate(`[...document.querySelectorAll('[data-inline-image]')].at(-1)?.scrollIntoView({block:"center"})`);
+    await waitFor(() => dimensions("Wide figure"), "wide figure fits without horizontal overflow");
+    const activate = mobile ? tap : click;
+    await activate('button[aria-label="View full image: Design options"]');
+    await waitFor(() => evaluate(`document.querySelector('[role="dialog"] img[alt="Design options"]')?.naturalWidth > 0`), "lightbox opens with a decoded image");
+    await activate('[role="dialog"] button[aria-label="Actual size"]');
+    await activate('[role="dialog"] button[aria-label="Close"]');
+    await waitFor(() => evaluate(`!document.querySelector('[role="dialog"] img[alt="Design options"]')`), "lightbox closed");
+    await activate('button', "Open layout");
+    await waitFor(() => evaluate(`document.querySelector('iframe[title="design.html"][sandbox=""]')?.srcdoc.includes("Second view")`), "passive preview of 10 MiB HTML through the host");
+    assert(await evaluate(`!document.querySelector('iframe[title="design.html"]').srcdoc.includes("xxxx")`), "padding not inserted in preview");
+    await activate('[data-right-drawer="preview"] button[aria-label="Close"]');
+    await waitFor(() => evaluate(`!document.querySelector('iframe[title="design.html"]')`), "closed file preview");
+    await activate('button', "Script-built design");
+    await textOnScreen("This page has no static content to preview");
+    assert(await evaluate(`!document.querySelector('iframe[title="shell.html"]')`), "no misleading empty interactive preview");
+    await activate('[data-right-drawer="preview"] button[aria-label="Close"]');
+    if (mobile) {
+      await activate('button', "Unshared file");
+      await textOnScreen("This file is outside the projects shared by the host");
+    }
+    assert(await evaluate(`document.documentElement.scrollWidth <= innerWidth`), "preview fits viewport");
+  };
+  await checkImages();
+  await evaluate(`document.querySelector('[data-chart="line"]')?.scrollIntoView({block:"center"})`);
   await textOnScreen("62%");
   await textOnScreen("Only files in this conversation");
   await textOnScreen("Could not load this file.");
@@ -993,6 +1035,13 @@ try {
     const paired = await waitFor(() => evaluate(`!document.querySelector("#pair-code") ? "connected"
       : document.body.innerText.includes("This code is incorrect") ? "code consumed" : null`), "paired device signed in");
     assert.equal(paired, "connected", "retry must recover the device from the lost pairing response");
+    await send("Emulation.setTouchEmulationEnabled", {enabled:true, maxTouchPoints:2});
+    await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
+    await send("Page.navigate", { url: `${origin}/t/fake%3Ahistory?lang=en` });
+    await textOnScreen("Compare designs");
+    await checkImages(true);
+    await send("Emulation.setEmulatedMedia", { features: [] });
+    await send("Emulation.setTouchEmulationEnabled", {enabled:false});
     await send("Page.navigate", { url: `${origin}/t/fake%3Alive?lang=en` });
     await textOnScreen("Browser regression prompt");
     await sendPrompt("Request approval before stop");
