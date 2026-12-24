@@ -49,6 +49,26 @@ describe("assistant image Markdown", () => {
     expect(html).not.toContain("inlineImage.failed");
     expect(html).not.toMatch(/<img\b/);
   });
+  it("renders project dot output and outside references directly and deduplicates equivalent Markdown links", () => {
+    vi.stubGlobal("IntersectionObserver", class {});
+    try {
+      const html = renderToStaticMarkup(<NativeImageThreadContext value="pi:actual"><ThreadCwdContext value="L:/Web/Atmosphere Desktop">
+        <Markdown text={"[原图](<L:/Web/Atmosphere Desktop/.run/sky-before-day.png>) ![before](./.run/sky-before-day.png) ![gone](<L:/Web/Atmosphere/Atmosphere-D1/png/atmosphere-2048.png>)"} agentMessage />
+      </ThreadCwdContext></NativeImageThreadContext>);
+      expect(html.match(/data-inline-image=/g)).toHaveLength(2);
+      expect(html).toContain("原图");
+      expect(html).toContain('data-image-alt="before"');
+      expect(html).toContain("common.loading");
+      expect(html).not.toContain("artifactImages.allow");
+      expect(html).not.toContain("data-image-reason");
+    } finally { vi.unstubAllGlobals(); }
+  });
+  it("fails closed without the actual originating native row", () => {
+    const html = renderToStaticMarkup(<ThreadCwdContext value="L:/Web/demo">
+      <Markdown text="![outside](<L:/Web/demo/.run/sky.png>)" agentMessage />
+    </ThreadCwdContext>);
+    expect(html).toContain('data-image-reason="source_unavailable"');
+  });
   it("keeps code, release notes and document links inert; a linked image yields one preview", () => {
     expect(view("\x60![x](x.png)\x60\n\n\x60\x60\x60md\n![x](x.png)\n\x60\x60\x60\n\n[notes](guide.md)")).not.toContain("data-inline-image");
     expect(view("![x](a.png)", false)).not.toContain("data-inline-image");

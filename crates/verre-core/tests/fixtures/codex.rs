@@ -303,6 +303,9 @@ pub async fn exercise_native_artifacts() {
         desktop.call("artifactImages.native", request.clone()).await["content"]["kind"],
         "image"
     );
+    let preview = desktop.call("imagePreview.read", request.clone()).await;
+    assert_eq!(preview["status"], "ready");
+    assert_eq!(preview["file"]["content"]["kind"], "image");
     let lan = desktop
         .call("remote.set", json!({"enabled":true,"lan":true}))
         .await;
@@ -325,6 +328,18 @@ pub async fn exercise_native_artifacts() {
     assert_eq!(
         phone.call("artifactImages.native", request.clone()).await["content"]["kind"],
         "image"
+    );
+    let preview = phone.call("imagePreview.read", request.clone()).await;
+    assert_eq!(preview["status"], "ready");
+    assert_eq!(preview["file"]["content"]["kind"], "image");
+    assert_eq!(
+        phone
+            .call(
+                "imagePreview.read",
+                json!({"threadId":"pi:another","path":image})
+            )
+            .await,
+        json!({"status":"unavailable","reason":"source_unavailable"})
     );
     assert_eq!(
         phone
@@ -356,7 +371,7 @@ pub async fn exercise_native_artifacts() {
     drop((phone, desktop));
     let _ = stop.send(());
     serving.await.unwrap().unwrap();
-    println!("Codex native artifact desktop and paired-LAN RPC fixture passed");
+    println!("Codex unified and legacy native artifact desktop and paired-LAN RPC fixture passed");
 }
 
 pub async fn exercise_quota() {

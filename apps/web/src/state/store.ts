@@ -1,6 +1,7 @@
 import { addAttachment, attachmentBlock, AttachmentError, readAttachment, removeAttachment } from "~/api/attachments";
 import { create } from "zustand";
 import { clearArtifactGrants, refreshArtifactGrants } from "~/ext/chat/artifactAccess";
+import { invalidateHostImages } from "~/ext/chat/inlineImageResource";
 import { authApi, client } from "~/api/client";
 import { type AgentUpdateInfo, type ConnectionStatus, type HandoffGroup, RpcFailure } from "~/api/protocol";
 import { getSession, pairedDraftStorageKey } from "~/api/session";
@@ -183,6 +184,8 @@ export interface LightboxImage {
   alt?: string;
   filename?: string;
   revokeOnClose?: boolean;
+  /** Host preview URLs are scoped to the current image access epoch. */
+  hostImageEpoch?: number;
 }
 
 interface State {
@@ -780,6 +783,7 @@ function handleEvent(event: ServerEvent) {
     case "index.progress":
       break;
     case "app.resync":
+      invalidateHostImages();
       void refreshArtifactGrants();
       void loadLists().catch((error) => toast.error(errorMessage(error)));
       for (const id of Object.keys(get().open)) void actions.openThread(id, true).catch(() => undefined);
@@ -1119,6 +1123,12 @@ export function startSync() {
   useStore.subscribe(syncBadge);
   useStore.subscribe((state, previous) => {
     if (state.route !== previous.route) rememberRoute(state.route);
+    if (state.projects !== previous.projects) {
+      const scope = (projects: Project[]) => JSON.stringify(projects.map(p => [p.path, p.exists, p.added, p.hidden]).sort());
+      if (scope(state.projects) !== scope(previous.projects)) invalidateHostImages();
+    }
+    if (state.settings?.agents !== previous.settings?.agents &&
+        JSON.stringify(state.settings?.agents) !== JSON.stringify(previous.settings?.agents)) invalidateHostImages();
     if (state.drafts !== previous.drafts || state.outgoing !== previous.outgoing) releaseAttachments(previous, state);
   });
   if (get().route.view === "thread") rememberRoute(get().route);

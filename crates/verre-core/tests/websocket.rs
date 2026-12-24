@@ -170,6 +170,60 @@ fn main() {
             .replace('\\', "/")
             .replace(' ', "%20");
         transcript.push_str(&format!("![External design]({href})\n"));
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(picture)
+            .unwrap();
+        // Reproduce the reported ordinary project-local hidden output folder. The file
+        // names match the real failure; all bytes here are synthetic fixture assets.
+        let run = cwd.join(".run");
+        fs::create_dir_all(&run).unwrap();
+        for name in [
+            "sky-before-day.png",
+            "sky-after-day.png",
+            "sky-after-night.png",
+        ] {
+            fs::write(run.join(name), &bytes).unwrap();
+        }
+        transcript.push_str("[Original sky](./.run/sky-before-day.png) ![Sky before day](./.run/sky-before-day.png)\n![Sky after day](./.run/sky-after-day.png)\n![Sky after night](./.run/sky-after-night.png)\n");
+        // A different explicitly known project is already readable through the paired
+        // workspace preview API. Adding it in the browser smoke is not an image grant.
+        let shared = artifact_root.join("Shared project");
+        fs::create_dir_all(&shared).unwrap();
+        let cross = shared.join("跨项目图.png");
+        fs::write(&cross, &bytes).unwrap();
+        let as_href = |file: &Path| {
+            file.to_string_lossy()
+                .replace('\\', "/")
+                .replace(' ', "%20")
+        };
+        transcript.push_str(&format!(
+            "![Shared project image]({})\n![Missing old image]({})\n",
+            as_href(&cross),
+            as_href(
+                &shared
+                    .join("Atmosphere-D1")
+                    .join("png")
+                    .join("atmosphere-2048.png")
+            )
+        ));
+        // A real raster under the host's private runtime is not an ordinary output.
+        let private = path.join(".codex").join("private.png");
+        fs::write(&private, &bytes).unwrap();
+        transcript.push_str(&format!(
+            "![Private runtime image]({})\n",
+            as_href(&private)
+        ));
+        let large = run.join("large.png");
+        fs::write(&large, &bytes).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&large)
+            .unwrap()
+            .set_len(4 * 1024 * 1024 + 1)
+            .unwrap();
+        fs::write(run.join("fake.png"), "<svg>not raster</svg>").unwrap();
+        transcript
+            .push_str("![Large image](./.run/large.png)\n![Invalid raster](./.run/fake.png)\n");
         let marker = |file: &Path| {
             let args = json!({"path": file.to_string_lossy().replace('\\', "/"), "mode": "wide"});
             format!("\u{e200}visualize\u{e202}{args}\u{e201}")

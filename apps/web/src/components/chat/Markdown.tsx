@@ -1,10 +1,8 @@
 import { CheckIcon, CodeIcon, CopyIcon, ExternalLinkIcon, EyeIcon, FolderOpenIcon, WrapTextIcon } from "lucide-react";
 import { type Token, type Tokens, walkTokens } from "marked";
 import { InlineImage } from "~/ext/chat/InlineImage";
-import { ArtifactGrantControl } from "~/ext/chat/ArtifactGrantControls";
-import { useArtifactGrants } from "~/ext/chat/artifactAccess";
-import { acquireImage } from "~/ext/chat/inlineImageResource";
-import { approvedImageArtifact, decoded, imageArtifactCandidate, isImageAddress, nativeImageCandidate, sourceFor, workspaceTarget } from "~/ext/chat/imageSource";
+import { acquireImage, currentHostImageEpoch, imageFailure, imageFailureKey } from "~/ext/chat/inlineImageResource";
+import { decoded, IMAGE_BYTES, isImageAddress, pathIdentity, sourceFor, type ImagePathContext, type ImageSource } from "~/ext/chat/imageSource";
 import { createContext, Fragment, memo, type MouseEvent, type ReactNode, use, useMemo, useRef, useState } from "react";
 import { useT } from "~/i18n";
 import { type TableCopyFormat, copyTable } from "~/lib/markdownClipboard";
@@ -307,55 +305,70 @@ function FileRef({ target, variant, children }: { target: FileTarget; variant: "
   );
 }
 
+/** For deliberate non-image file links only. The existing workspace API makes the
+ * final sharing/containment decision; automatic images never use this helper. */
+function registeredFileTarget(path: string, cwd: string | null, projects: readonly {path: string}[], home: string | undefined) {
+  const base = normalizeForMatch(cwd ?? "").replace(/\/+$/, "");
+  const raw = normalizeForMatch(resolveHome(path, home));
+  if (raw.startsWith("//")) return null;
+  if (!isAbsolutePath(raw) && !base) return null;
+  const full = isAbsolutePath(raw) ? raw : base + "/" + raw;
+  const prefix = /^[a-z]:\//i.test(full) ? full.slice(0, 3) : "/";
+  const parts: string[] = [];
+  for (const part of full.slice(prefix.length).split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") { if (!parts.length) return null; parts.pop(); }
+    else parts.push(part);
+  }
+  const normalized = prefix + parts.join("/");
+  const roots = [base, ...projects.map(project => normalizeForMatch(project.path).replace(/\/+$/, ""))].sort((a,b) => b.length-a.length);
+  for (const root of roots) {
+    const relative = relativeUnderRoot(normalized, root, WINDOWS_ABSOLUTE.test(normalized));
+    if (relative) return {cwd: root, path: relative};
+  }
+  return null;
+}
+
+function openResolvedImage(source: ImageSource, alt: string, filename: string, failed: (reason: ReturnType<typeof imageFailure>) => void) {
+  const handle = acquireImage(source);
+  void handle.ready.then(value => {
+    if (value.hostEpoch !== undefined && value.hostEpoch !== currentHostImageEpoch()) return;
+    actions.openLightbox({src: URL.createObjectURL(value.blob), alt, filename,
+      revokeOnClose: true, hostImageEpoch: value.hostEpoch});
+  }, error => failed(imageFailure(error))).finally(handle.release);
+}
+
 function ActiveFileRef({ target, variant, children }: { target: FileTarget; variant: "code" | "link"; children: ReactNode }) {
   const t = useT();
   const local = useIsLocalDesktop();
   const cwd = useThreadCwd();
   const home = useStore((s) => s.app?.homeDir);
+  const platform = useStore((s) => s.app?.platform);
   const projects = useStore((s) => s.projects) ?? noProjects;
-  const grants = useArtifactGrants();
   const imageThread = useNativeImageThread();
   const fromReply = !!use(AgentImages);
-  const resolvedPath = resolveHome(target.path, home);
-  const native = fromReply && variant === "link" && isImageAddress(target.path) &&
-    !workspaceTarget(resolvedPath, cwd, projects) && !approvedImageArtifact(resolvedPath, cwd, projects, grants)
-    ? nativeImageCandidate(resolvedPath, imageThread) : null;
+  const replyImage = fromReply && variant === "link" && isImageAddress(target.path);
   const label = target.line ? `${target.path}:${target.line}` : target.path;
   const className = cn("chat-file-ref", variant === "link" && "chat-file-ref-link");
   const copy = () => void copyText(target.path).then(() => toast.success(t("common.copied")));
   const previewable = !NO_PREVIEW.test(target.path);
-  const openImage = (source: NonNullable<ReturnType<typeof nativeImageCandidate | typeof approvedImageArtifact>>, fallback: () => void) => {
-    const handle = acquireImage(source);
-    void handle.ready.then(({blob}) => actions.openLightbox({src: URL.createObjectURL(blob),
-      alt: label, filename: target.path.split(/[\\/]/).pop() || label, revokeOnClose: true}),
-      fallback).finally(handle.release);
+  const originalImage = () => {
+    const source = sourceFor(target.path, target.path, imageThread, {cwd, home, windows: platform ? platform === "windows" : undefined});
+    const failed = (reason: ReturnType<typeof imageFailure>) => toast.info(t(imageFailureKey(reason)), {label: t("open.copyFilePath"), onClick: copy});
+    if (!source) return failed("source_unavailable");
+    openResolvedImage(source, label, target.path.split(/[\\/]/).pop() || label, failed);
   };
   if (!local) {
     const mediaLink = variant === "link" && (isImageAddress(target.path) || /\.html?$/i.test(target.path));
-    const registered = mediaLink && previewable ? workspaceTarget(resolveHome(target.path, home), cwd, projects, true) : null;
+    const registered = !replyImage && mediaLink && previewable ? registeredFileTarget(target.path, cwd, projects, home) : null;
     const relativePath = !registered && cwd && previewable ? relativeToWorkspace(target.path, cwd, home) : null;
     const artifactPath = !registered && !relativePath && previewable ? remoteArtifactPath(target.path, home) : null;
-    const approved = mediaLink && !registered ? approvedImageArtifact(resolvedPath, cwd, projects, grants) : null;
-    const openApproved = () => {
-      if (!approved) return;
-      const handle = acquireImage(approved);
-      void handle.ready.then(({blob}) => actions.openLightbox({src: URL.createObjectURL(blob),
-        alt: label, filename: target.path.split(/[\\/]/).pop() || label, revokeOnClose: true}),
-        () => toast.info(t("inlineImage.failed"), { label: t("open.copyFilePath"), onClick: copy })).finally(handle.release);
-    };
-    const openRemoteFallback =
-      approved ? openApproved :
+    const openRemote = replyImage ? originalImage :
       registered ? () => actions.openPreviewDrawer(registered.cwd, registered.path, target.line)
         : relativePath && cwd ? () => actions.openPreviewDrawer(cwd, relativePath, target.line)
-        : artifactPath
-          ? () => actions.openPreviewDrawer("", artifactPath, target.line)
-          : mediaLink ? () => toast.info(t(isImageAddress(target.path) ? "artifactImages.hostOnly" : "preview.outsideProjects"), { label: t("open.copyFilePath"), onClick: copy }) : copy;
-    const openRemote = native ? () => openImage(native, openRemoteFallback) : openRemoteFallback;
-    return (
-      <button type="button" title={label} className={className} onClick={openRemote}>
-        {children}
-      </button>
-    );
+        : artifactPath ? () => actions.openPreviewDrawer("", artifactPath, target.line)
+        : mediaLink ? () => toast.info(t("preview.outsideProjects"), { label: t("open.copyFilePath"), onClick: copy }) : copy;
+    return <button type="button" title={label} className={className} onClick={openRemote}>{children}</button>;
   }
   const path = resolveHome(target.path, home);
   const openCwd = isAbsolutePath(target.path) ? "" : (cwd ?? "");
@@ -366,9 +379,9 @@ function ActiveFileRef({ target, variant, children }: { target: FileTarget; vari
   const reveal = () => void actions.openExternal(openCwd, "folder", path);
   const edit = () => void actions.openExternal(openCwd, "editor", path, target.line);
   const open = (event: MouseEvent) => {
-    if (network) copy();
+    if (replyImage && !(event.ctrlKey || event.metaKey)) originalImage();
+    else if (network) copy();
     else if (previewable && (event.ctrlKey || event.metaKey)) edit();
-    else if (native) openImage(native, preview);
     else if (previewable && !directory) preview();
     else reveal();
   };
@@ -415,6 +428,14 @@ function ActiveFileRef({ target, variant, children }: { target: FileTarget; vari
 function WebLink({ href, children }: { href: string; children: ReactNode }) {
   const t = useT();
   const copy = () => void copyText(href).then((ok) => ok && toast.success(t("common.copied")));
+  const reply = use(AgentImages);
+  const source = reply && isImageAddress(href) ? sourceFor(href, null, null) : null;
+  const open = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (!source || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    const name = decoded(new URL(href).pathname).split("/").pop() || t("item.image");
+    openResolvedImage(source, name, name, reason => toast.info(t(imageFailureKey(reason)), { label: t("open.browser"), onClick: () => window.open(href, "_blank", "noopener,noreferrer") }));
+  };
   return (
     <ContextMenu
       className="max-w-[min(24rem,calc(100vw-2rem))]"
@@ -434,7 +455,7 @@ function WebLink({ href, children }: { href: string; children: ReactNode }) {
         </>
       )}
     >
-      <a href={href} title={href} target="_blank" rel="noreferrer noopener">
+      <a href={href} title={href} target="_blank" rel="noreferrer noopener" onClick={open}>
         {children}
       </a>
     </ContextMenu>
@@ -446,20 +467,23 @@ function LinkedFigures({ images, original }: {images: Tokens.Image[]; original: 
   return <>{images.map((img, i) => <ImageRef key={i} href={decode(img.href)} alt={decode(img.text)} explicit />)}{original}</>;
 }
 
+function imageReferenceKey(href: string, context: ImagePathContext) {
+  const target = linkPath(href, !!context.cwd);
+  return target ? "file:" + pathIdentity(target.path, context) : href;
+}
+
 function ImageRef({ href, alt, original, explicit = false }: { href: string; alt: string; original?: ReactNode; explicit?: boolean }) {
   const policy = use(AgentImages);
   const cwd = useThreadCwd();
   const imageThread = useNativeImageThread();
   const home = useStore((s) => s.app?.homeDir);
-  const projects = useStore((s) => s.projects) ?? noProjects;
+  const platform = useStore((s) => s.app?.platform);
   const t = useT();
   const data = /^data:/i.test(href);
-  const target = useMemo(() => data ? null : linkPath(href, !!cwd), [cwd, data, href]);
-  const grants = useArtifactGrants();
-  const enabled = !!policy;
-  const localPath = target ? resolveHome(target.path, home) : null;
-  const source = useMemo(() => enabled ? sourceFor(href, localPath, cwd, projects, grants, imageThread) : null, [enabled, href, localPath, cwd, projects, grants, imageThread]);
-  if (!policy || (!explicit && policy.explicit.has(href))) return original ?? <span className="text-muted-foreground">[{alt || (data ? t("item.image") : href)}]</span>;
+  const context = {cwd, home, windows: platform ? platform === "windows" : undefined};
+  const target = useMemo(() => data ? null : linkPath(href, !!cwd || !!imageThread), [cwd, data, href, imageThread]);
+  const source = policy ? sourceFor(href, target?.path ?? null, imageThread, context) : null;
+  if (!policy || (!explicit && policy.explicit.has(imageReferenceKey(href, context)))) return original ?? <span className="text-muted-foreground">[{alt || (data ? t("item.image") : href)}]</span>;
   const url = !data && /^https?:\/\//i.test(href) ? (() => { try { return new URL(href); } catch { return null; } })() : null;
   const filename = (target?.path ?? (url ? decoded(url.pathname) : "")).split(/[\\/]/).pop() || t("item.image");
   const copy = () => void copyText(href).then(ok => ok && toast.success(t("common.copied")));
@@ -469,11 +493,8 @@ function ImageRef({ href, alt, original, explicit = false }: { href: string; alt
       url ? <WebLink href={url.href}>{filename}</WebLink> :
       <button type="button" className="cursor-pointer underline" onClick={copy}>{t("open.copyLink")}</button>}
   </>;
-  const candidate = (!source || source.kind === "native") && !policy.streaming && localPath
-    ? imageArtifactCandidate(localPath, cwd, projects) : null;
-  const fallback = candidate ? <ArtifactGrantControl candidate={candidate} /> :
-    localPath && (!source || source.kind === "native") ? <span className="ms-2">{t("artifactImages.moveToWorkspace")}</span> : undefined;
-  return <InlineImage source={source} alt={alt} name={filename} streaming={policy.streaming} caption={caption} failureAction={fallback} />;
+  const unavailable = !imageThread && !data && !/^https?:/i.test(href) ? "source_unavailable" : data && href.length > Math.ceil(IMAGE_BYTES / 3) * 4 + 48 ? "too_large" : !data && /^https?:/i.test(href) && !/\.svgz?(?:[?#]|$)/i.test(href) ? "unsafe" : "unsupported";
+  return <InlineImage source={source} alt={alt} name={filename} streaming={policy.streaming} caption={caption} unavailable={unavailable} />;
 }
 
 function InlineCode({ text }: { text: string }) {
@@ -490,7 +511,8 @@ function InlineCode({ text }: { text: string }) {
 
 function LocalLink({ href, text, children }: { href: string; text: string; children: ReactNode }) {
   const cwd = useThreadCwd();
-  const target = useMemo(() => linkPath(href, !!cwd), [href, cwd]);
+  const thread = useNativeImageThread();
+  const target = useMemo(() => linkPath(href, !!cwd || (!!thread && isImageAddress(href))), [href, cwd, thread]);
   return target ? (
     <FileRef target={target} variant="link">
       {children}
@@ -739,12 +761,15 @@ export const Markdown = memo(function Markdown({
   agentMessage?: boolean;
 }) {
   const tokens = useMemo(() => lexMarkdown(text, agentMessage), [text, agentMessage]);
+  const cwd = useThreadCwd();
+  const home = useStore((s) => s.app?.homeDir);
+  const platform = useStore((s) => s.app?.platform);
   const imagePolicy = useMemo(() => {
     if (!agentMessage || !fileRefs) return null;
     const explicit = new Set<string>();
-    walkTokens(tokens, (token) => { if (token.type === "image") explicit.add(decode((token as Tokens.Image).href)); });
+    walkTokens(tokens, (token) => { if (token.type === "image") explicit.add(imageReferenceKey(decode((token as Tokens.Image).href), {cwd, home, windows: platform ? platform === "windows" : undefined})); });
     return { streaming, explicit };
-  }, [agentMessage, fileRefs, streaming, tokens]);
+  }, [agentMessage, fileRefs, streaming, tokens, cwd, home, platform]);
   const hasMath = useMemo(() => tokensContainMath(tokens), [tokens]);
   const renderMath = useMathRenderer(hasMath);
   return (

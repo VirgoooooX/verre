@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { invalidateHostImages } from "./inlineImageResource";
 import { client } from "~/api/client";
 import type { ArtifactImageGrant } from "~/api/protocol";
 
@@ -11,9 +12,10 @@ export const useArtifactGrants = () => useSyncExternalStore(subscribe, () => gra
 function install(next: ArtifactImageGrant[]) {
   if (JSON.stringify(grants) === JSON.stringify(next)) return;
   grants = next;
+  invalidateHostImages();
   subscribers.forEach(f => f());
 }
-export function clearArtifactGrants() { ++revision; install(empty); }
+export function clearArtifactGrants() { ++revision; if (!grants.length) invalidateHostImages(); else install(empty); }
 export async function refreshArtifactGrants() {
   const ticket = ++revision;
   try {
@@ -24,8 +26,8 @@ export async function refreshArtifactGrants() {
     if (ticket === revision) install(empty);
   }
 }
-export async function changeArtifactGrant(grant: ArtifactImageGrant, allow: boolean) {
-  const next = await client().request(allow ? "artifactImages.grant" : "artifactImages.revoke", grant);
+export async function revokeArtifactGrant(grant: ArtifactImageGrant) {
+  const next = await client().request("artifactImages.revoke", grant);
   ++revision;
   install(next);
 }

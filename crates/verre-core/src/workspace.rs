@@ -25,7 +25,7 @@ use open::that_detached as open_in_system;
 use system_open::open_in_system;
 
 const TEXT_LIMIT: usize = 256 * 1024;
-const IMAGE_LIMIT: usize = 4 * 1024 * 1024;
+pub(crate) const IMAGE_LIMIT: usize = 4 * 1024 * 1024;
 pub(crate) const PDF_LIMIT: usize = 16 * 1024 * 1024;
 const GIT_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -361,6 +361,23 @@ pub(crate) fn read_file(
     raw: &str,
     workspace_only: bool,
 ) -> Result<WorkspaceFileResult> {
+    read_file_inner(cwd, raw, workspace_only, None)
+}
+
+pub(crate) fn read_verified_image(
+    root: &Path,
+    relative: &str,
+    exact: &Path,
+) -> Result<WorkspaceFileResult> {
+    read_file_inner(Some(root), relative, true, Some(exact))
+}
+
+fn read_file_inner(
+    cwd: Option<&Path>,
+    raw: &str,
+    workspace_only: bool,
+    exact: Option<&Path>,
+) -> Result<WorkspaceFileResult> {
     let relative = if workspace_only {
         Some(relative_path(raw)?)
     } else {
@@ -422,6 +439,9 @@ pub(crate) fn read_file(
     }
     let resolved = files::display_path(opened_file_path(&file).map_err(internal)?);
     check_preview_target(&resolved, cwd)?;
+    if exact.is_some_and(|expected| files::lexical(&resolved) != files::lexical(expected)) {
+        return Err(bad_request("Image path changed while opening"));
+    }
 
     let extension = target
         .extension()

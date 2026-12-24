@@ -3,34 +3,15 @@
 //! runtime profile. Other agents use normal workspace/explicit project-folder permissions.
 use std::path::{Component, Path, PathBuf};
 
-use serde::Deserialize;
-use verre_agent_api::{AgentError, Result};
-use verre_proto::{
-    rpc::{ErrorCode, FilePreviewContent, WorkspaceFileResult},
-    ThreadSummary,
-};
+use verre_proto::ThreadSummary;
 
-use super::artifact_images::{local_path_structure, raster, verified_existing};
-use crate::{files, registry::Registry, service::project_directory, workspace, Core};
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ReadNativeImage {
-    thread_id: String,
-    path: String,
-}
+use super::artifact_images::{local_path_structure, raster};
+use crate::{files, registry::Registry};
 
 #[derive(Clone, Copy)]
 enum ImagePolicy {
     CodexExec,
     ConversationRaster,
-}
-
-fn denied() -> AgentError {
-    AgentError::new(
-        ErrorCode::Unauthorized,
-        "Image is not a known native conversation artifact",
-    )
 }
 
 fn uuid(value: &str) -> bool {
@@ -54,7 +35,7 @@ fn codex_exec_name(path: &Path) -> bool {
             .is_some_and(uuid)
 }
 
-fn safe_relative(path: &Path) -> bool {
+pub(super) fn safe_relative(path: &Path) -> bool {
     path.components().all(|part| match part {
         Component::Normal(name) => name.to_str().is_some_and(|name| {
             !name.starts_with(['.', '$'])
@@ -87,11 +68,11 @@ fn provider_roots(thread: &ThreadSummary, registry: &Registry) -> Vec<(PathBuf, 
         .collect()
 }
 
-fn resolve(thread: &ThreadSummary, registry: &Registry, path: &Path) -> Result<(PathBuf, PathBuf)> {
+pub(super) fn resolve(thread: &ThreadSummary, registry: &Registry, path: &Path) -> Option<PathBuf> {
     if !local_path_structure(path) || !raster(path) {
-        return Err(denied());
+        return None;
     }
-    let parts = files::lexical(path).ok_or_else(denied)?;
+    let parts = files::lexical(path)?;
     for (root, policy) in provider_roots(thread, registry) {
         if !local_path_structure(&root) {
             continue;
@@ -112,73 +93,22 @@ fn resolve(thread: &ThreadSummary, registry: &Registry, path: &Path) -> Result<(
         {
             continue;
         }
-        return Ok((root, relative));
+        return Some(root);
     }
-    Err(denied())
-}
-
-impl Core {
-    pub(crate) async fn read_native_artifact_image(
-        &self,
-        params: ReadNativeImage,
-        remote: bool,
-    ) -> Result<WorkspaceFileResult> {
-        // Never open a thread advertised by a caller. It must already exist in a
-        // real agent's live sessions or the native-history index.
-        let indexed = self.store.get(&params.thread_id)?;
-        let live = self
-            .sessions
-            .get(&params.thread_id)
-            .map(|thread| thread.summary())
-            .filter(|thread| thread.live);
-        // Merely attempting threads.open on an unknown ID can create an idle actor.
-        // It does not prove that the requested ID is present in the native history.
-        let thread = live.or(indexed).ok_or_else(denied)?;
-        if thread.id != params.thread_id {
-            return Err(denied());
-        }
-        let registry = self.registry();
-        let (raw_root, relative) = resolve(&thread, &registry, Path::new(&params.path))?;
-        if remote {
-            // A paired client can view only artifacts from a thread whose cwd is
-            // still inside an accessible, registered project.
-            project_directory(
-                Path::new(thread.cwd.as_deref().ok_or_else(denied)?),
-                &self.projects()?,
-            )?;
-        }
-        let result = tokio::task::spawn_blocking(move || {
-            // Check every ancestor, including the hidden runtime profile itself.
-            let root = verified_existing(&raw_root, local_path_structure)?;
-            let target = verified_existing(&root.join(&relative), local_path_structure)?;
-            if files::lexical(&target) != files::lexical(&root.join(&relative)) || !target.is_file()
-            {
-                return Err(denied());
-            }
-            let result =
-                workspace::read_file(Some(&root), relative.to_str().ok_or_else(denied)?, true)?;
-            if !matches!(result.content, FilePreviewContent::Image { .. }) {
-                return Err(denied());
-            }
-            Ok::<_, AgentError>(result)
-        })
-        .await
-        .map_err(crate::internal)??;
-        // A runtime profile reconfiguration may invalidate an in-flight read.
-        if !std::sync::Arc::ptr_eq(&registry, &self.registry()) {
-            return Err(denied());
-        }
-        Ok(result)
-    }
+    None
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::artifact_images::{Failure, PreviewResult, ReadPreview as ReadNativeImage};
     use super::*;
-    use crate::home::Home;
+    use crate::{home::Home, Core};
     use std::fs;
     use verre_agent_api::SessionRecord;
-    use verre_proto::{rpc::ProjectAddParams, ThreadSource};
+    use verre_proto::{
+        rpc::{FilePreviewContent, ProjectAddParams},
+        ThreadSource,
+    };
 
     const A: &str = "e9b7199b-593a-49f4-9739-dd841583c31d";
     const B: &str = "17c33c13-4ed8-4e86-ac75-a926384e3d67";
@@ -272,6 +202,11 @@ mod tests {
                         .content,
                     FilePreviewContent::Image { .. }
                 ));
+                assert!(matches!(
+                    core.read_image_preview(read(&thread.id, valid), remote)
+                        .await,
+                    PreviewResult::Ready { .. }
+                ));
             }
             assert!(matches!(
                 core.read_native_artifact_image(read(&agy_thread.id, &agy_pic), remote)
@@ -280,6 +215,29 @@ mod tests {
                     .content,
                 FilePreviewContent::Image { .. }
             ));
+            assert!(matches!(
+                core.read_image_preview(read(&agy_thread.id, &agy_pic), remote)
+                    .await,
+                PreviewResult::Ready { .. }
+            ));
+            assert!(matches!(
+                core.read_image_preview(read(&pi.id, &path), remote).await,
+                PreviewResult::Unavailable {
+                    reason: Failure::Unsafe
+                }
+            ));
+            for blocked in [&other, &foreign, &secret, &fake, &agy_pic] {
+                assert!(
+                    matches!(
+                        core.read_image_preview(read(&thread.id, blocked), remote)
+                            .await,
+                        PreviewResult::Unavailable {
+                            reason: Failure::Unsafe
+                        }
+                    ),
+                    "{blocked:?}"
+                );
+            }
             for invalid in [
                 &other,
                 &foreign,

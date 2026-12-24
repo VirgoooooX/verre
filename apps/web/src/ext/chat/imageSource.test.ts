@@ -1,59 +1,94 @@
-import { acquireImage } from "./inlineImageResource";
+import { acquireImage, imageFailure, invalidateHostImages } from "./inlineImageResource";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { base64Image, imageArtifactCandidate, IMAGE_BYTES, isImageAddress, nativeImageCandidate, networkImage, publicImageUrl, rasterType, sourceFor, workspaceTarget } from "./imageSource";
+import { base64Image, IMAGE_BYTES, isImageAddress, networkImage, pathIdentity, publicImageUrl, rasterType, sourceFor } from "./imageSource";
 
-vi.mock("~/api/client", () => ({ client: () => ({}) }));
-const projects = [{path:"L:/Web/demo"}, {path:"C:/Users/Example/Desktop/Exports"}];
+const {request} = vi.hoisted(() => ({request: vi.fn()}));
+vi.mock("~/api/client", () => ({ client: () => ({request}) }));
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllGlobals(); invalidateHostImages(); request.mockReset(); });
 describe("assistant image sources", () => {
-  it("resolves encoded/local filenames only against a trusted workspace", () => {
-    expect(workspaceTarget("l:\\web\\DEMO\\中文 图.PNG","L:/Web/demo",projects)).toEqual({cwd:"L:/Web/demo",path:"中文 图.PNG"});
-    expect(workspaceTarget("../assets/p.webp","L:/Web/demo/src",projects)).toEqual({cwd:"L:/Web/demo",path:"assets/p.webp"});
-    expect(workspaceTarget("../other/a.jpg","L:/Web/demo",projects)).toBeNull();
-    expect(workspaceTarget("./out/a.gif","/home/u/W",[])).toEqual({cwd:"/home/u/W",path:"out/a.gif"});
-    const off = "C:/Users/Example/Desktop/Exports/local.png";
-    expect(workspaceTarget(off,"L:/Web/demo",projects)).toBeNull();
-    expect(workspaceTarget(off,"L:/Web/demo",projects,true)).toEqual({cwd:projects[1]!.path,path:"local.png"});
-    for (const path of ["//server/s/p.png","\\\\server\\s\\p.png","C:/private.png","C:foo.png",".git/p.png",".cache/a.png","thing.png:alt","N:\\d\\p.png"])
-      expect(workspaceTarget(path,"L:/Web/demo",projects)).toBeNull();
-  });
-  it("limits output-folder images to the owning registered project, including nested output paths", () => {
-    const folder = "C:/Users/Example/Desktop/Atmosphere 设置设计";
-    const grants = [{project: projects[0]!.path, directory:folder}];
-    const path = folder + "/晴空第二版字体优化/01 我的壁纸.PNG";
-    expect(imageArtifactCandidate(path, projects[0]!.path, projects)?.directory).toBe(folder);
-    expect(sourceFor(path,path,projects[0]!.path,projects,grants)).toEqual({kind:"artifact",project:projects[0]!.path,path});
-    expect(sourceFor(path,path,projects[0]!.path,projects,[])).toBeNull();
-    expect(sourceFor(path,path,"L:/Web/other",[...projects,{path:"L:/Web/other"}],grants)).toBeNull();
-    expect(sourceFor(path,path,"L:/Web/demo/sub",[...projects,{path:"L:/Web/demo/sub"}],grants)).toBeNull();
-    for (const bad of [folder + "-other/1.png", folder + "/../private.png", folder + "/.ssh/p.png",
-      folder + "/foo.png:stream", folder + "/foo.svg", "//host/share/foo.png"])
-      expect(sourceFor(bad,bad,projects[0]!.path,projects,grants)).toBeNull();
-    expect(sourceFor(path,path,"L:/Web/demo/src",projects,grants)?.kind).toBe("artifact");
-  });
-  it("passes only a real row identity to the host native resolver, with workspace and grants taking precedence", () => {
+  it("uses one host source for project, hidden outputs, external and native images, without client ACLs", () => {
     const thread = "codex:e9b7199b-593a-49f4-9739-dd841583c31d";
-    const path = "C:/Users/Example/.codex/generated_images/e9b7199b-593a-49f4-9739-dd841583c31d/exec-5314eab6-d6a2-4675-88ea-9dbefddc7fc4.png";
-    expect(sourceFor(path,path,projects[0]!.path,projects,[],thread)).toEqual({kind:"native",threadId:thread,path});
-    expect(sourceFor(path,path,projects[0]!.path,projects,[])).toBeNull();
-    // The web candidate does not invent permission based on an image path; the host decides.
-    const pi = "pi:one";
-    expect(sourceFor(path,path,projects[0]!.path,projects,[],pi)).toEqual({kind:"native",threadId:pi,path});
-    expect(sourceFor("./out/a.png","./out/a.png",projects[0]!.path,projects,[],pi)?.kind).toBe("local");
-    const output = "C:/Users/Example/Desktop/Exports/local.png";
-    expect(sourceFor(output,output,projects[0]!.path,projects,[{project:projects[0]!.path,directory:projects[1]!.path}],pi)?.kind).toBe("artifact");
-    for (const bad of ["//host/share/p.png","C:/a/../private.png","C:/p.png:stream", "C:/p.svg", "./outside.png"])
-      expect(nativeImageCandidate(bad,thread)).toBeNull();
-    expect(nativeImageCandidate("/home/example/.codex-custom/generated_images/e9b7199b-593a-49f4-9739-dd841583c31d/exec-5314eab6-d6a2-4675-88ea-9dbefddc7fc4.png",thread)?.kind).toBe("native");
+    const context = {cwd:"L:/Web/Atmosphere Desktop", home:"C:/Users/Example",windows:true};
+    for (const path of [
+      "L:/Web/Atmosphere Desktop/.run/sky-before-day.png",
+      "L:/Web/Atmosphere Desktop/.run/sky-after-day.png",
+      "L:/Web/Atmosphere Desktop/.run/sky-after-night.png",
+      "L:/Web/Atmosphere/Atmosphere-D1/png/atmosphere-2048.png",
+      "C:/Users/Example/Desktop/Exports/01 我的壁纸.PNG",
+      "C:/Users/Example/.codex/generated_images/e9b7199b-593a-49f4-9739-dd841583c31d/exec-5314eab6-d6a2-4675-88ea-9dbefddc7fc4.png",
+      "./out/a.png","../other/a.png",".git/p.png","//host/share/p.png",
+    ]) {
+      expect(sourceFor(path,path,thread,context)).toEqual({kind:"host",threadId:thread,path,identity:pathIdentity(path,context)});
+      expect(sourceFor(path,path,null,context)).toBeNull();
+    }
+    for (const agent of ["pi", "claude", "agy", "custom"]) expect(sourceFor("result.png","result.png",agent+":one",context)?.kind).toBe("host");
+  });
+  it("normalizes ordinary aliases only for resource identity, retaining original RPC spelling", () => {
+    const context = {cwd:"L:/Web/Atmosphere Desktop", home:"C:/Users/Example",windows:true};
+    const p = "l:\\web\\Atmosphere Desktop\\.run\\Sky.png";
+    expect(pathIdentity(p,context)).toEqual(pathIdentity("./.run/sky.PNG",context));
+    expect(pathIdentity("~/Desktop/file.png",context)).toEqual(pathIdentity("C:/Users/Example/Desktop/file.png",context));
+    expect(pathIdentity("../secret.png",context)).toBe("../secret.png");
+    expect(pathIdentity("/home/u/Foo.png",{windows:false})).not.toEqual(pathIdentity("/home/u/foo.png",{windows:false}));
+  });
+  it("shares one host RPC for the same row and ordinary aliases, and re-checks after revocation", async () => {
+    const context = {cwd:"L:/Web/demo",windows:true};
+    const a = sourceFor("./.run/sky.png","./.run/sky.png","pi:one",context)!;
+    const b = sourceFor("L:/Web/demo/.run/sky.png","L:/Web/demo/.run/sky.png","pi:one",context)!;
+    request.mockResolvedValueOnce({status:"ready",file:{path:".run/sky.png",resolvedPath:".run/sky.png",sizeBytes:atob(png).length,content:{kind:"image",mimeType:"image/png",base64:png}}})
+      .mockResolvedValueOnce({status:"unavailable",reason:"not_shared"});
+    const first = acquireImage(a); const second = acquireImage(b);
+    expect((await first.ready).url).toBe((await second.ready).url);
+    expect(request).toHaveBeenCalledExactlyOnceWith("imagePreview.read",{threadId:"pi:one",path:"./.run/sky.png"});
+    const revoke = vi.spyOn(URL,"revokeObjectURL");
+    invalidateHostImages();
+    await Promise.resolve();
+    expect(revoke).toHaveBeenCalled();
+    const next = acquireImage(a);
+    expect(await next.ready.catch(imageFailure)).toBe("not_shared");
+    expect(request).toHaveBeenCalledTimes(2);
+    first.release();second.release();next.release();revoke.mockRestore();
+  });
+  it("retries an exact structured failure instead of caching a denial forever", async () => {
+    const source = sourceFor("gone.png","gone.png","pi:one")!;
+    request.mockResolvedValueOnce({status:"unavailable",reason:"missing"})
+      .mockResolvedValueOnce({status:"ready",file:{path:"gone.png",resolvedPath:"gone.png",sizeBytes:atob(png).length,content:{kind:"image",mimeType:"image/png",base64:png}}});
+    const first = acquireImage(source);
+    expect(await first.ready.catch(imageFailure)).toBe("missing");
+    first.release();
+    const second = acquireImage(source,true);
+    expect((await second.ready).blob.type).toBe("image/png");
+    expect(request).toHaveBeenCalledTimes(2);
+    second.release();
+  });
+  it("does not publish an in-flight raster when its host access epoch is invalidated", async () => {
+    const source = sourceFor("secret.png","secret.png","pi:one")!;
+    let resolve!: (value: unknown) => void;
+    request.mockImplementationOnce(() => new Promise(r => {resolve = r;}));
+    const create = vi.spyOn(URL,"createObjectURL");
+    const handle = acquireImage(source);
+    const result = handle.ready.catch(imageFailure);
+    invalidateHostImages();
+    resolve({status:"ready",file:{path:"secret.png",resolvedPath:"secret.png",sizeBytes:atob(png).length,content:{kind:"image",mimeType:"image/png",base64:png}}});
+    expect(await result).toBe("read_failed");
+    expect(create).not.toHaveBeenCalled();
+    handle.release();create.mockRestore();
+  });
+  it.each(["missing","not_shared","unsafe","unsupported","too_large","read_failed","source_unavailable"] as const)("preserves host diagnostic: %s", async reason => {
+    const source = sourceFor("result.png","result.png","pi:one")!;
+    request.mockResolvedValueOnce({status:"unavailable",reason});
+    const handle = acquireImage(source);
+    expect(await handle.ready.catch(imageFailure)).toBe(reason);
+    handle.release();
   });
   it("identifies explicit raster links, query parameters and data without treating documents as images", () => {
     expect(isImageAddress("https://images.example.com/hello%20file.JpEg?x=y#photo")).toBe(true);
     expect(isImageAddress("./工作/场景.AVIF")).toBe(true);
     expect(isImageAddress("https://images.example.com/file.txt?img=p.png")).toBe(false);
     expect(isImageAddress("https://images.example.com/file.svg")).toBe(false);
-    expect(sourceFor("data:image/svg+xml;base64,AAAA", null,null,[])).toBeNull();
-    expect(sourceFor("https://images.example.com/file.svg",null,null,[])).toBeNull();
+    expect(sourceFor("data:image/svg+xml;base64,AAAA", null,null)).toBeNull();
+    expect(sourceFor("https://images.example.com/file.svg",null,null)).toBeNull();
   });
   it("never automatically requests private or credential-bearing URL literals", () => {
     for (const url of ["http://images.example.com/p.png","https://127.0.0.1/p.png","https://[::1]/p.png","https://box.local/p.png","https://user@images.example.com/p.png","https://home:8080/p","//images.example.com/p","file:///x.png","blob:unused","javascript:void(0)"]) expect(publicImageUrl(url)).toBeNull();

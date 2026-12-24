@@ -182,9 +182,26 @@ try {
     socket.send(JSON.stringify({ id, method, params, ...(target ? { sessionId: target } : {}) }));
   });
 
+  // Observe only the synthetic fixture client's image requests and expose its already
+  // authenticated socket for legacy-grant migration tests (never used in app code).
+  const fixtureImageInstrumentation = `(() => {
+    const original = WebSocket.prototype.send;
+    window.__fixtureImageReads = [];
+    WebSocket.prototype.send = function(data) {
+      if (typeof data === "string") {
+        try {
+          const frame = JSON.parse(data);
+          window.__fixtureSocket = this;
+          if (frame.method === "imagePreview.read") window.__fixtureImageReads.push(frame.params);
+        } catch {}
+      }
+      return original.call(this, data);
+    };
+  })()`;
   const { targetId } = await send("Target.createTarget", { url: "about:blank" });
   ({ sessionId } = await send("Target.attachToTarget", { targetId, flatten: true }));
   await send("Page.enable");
+  await send("Page.addScriptToEvaluateOnNewDocument", { source: fixtureImageInstrumentation });
   await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   await send("Browser.grantPermissions", { origin: endpoint.origin, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] }, null);
 
@@ -194,6 +211,20 @@ try {
     return result.value;
   };
   const textOnScreen = (text) => waitFor(() => evaluate(`document.body?.innerText.includes(${JSON.stringify(text)})`), text);
+  const fixtureRpc = (method, params) => evaluate(`new Promise((resolve, reject) => {
+    const socket = window.__fixtureSocket;
+    if (!socket || socket.readyState !== 1) return reject(Error("Fixture socket not ready"));
+    const id = Date.now();
+    const listener = ({data}) => {
+      if (typeof data !== "string") return;
+      const frame = JSON.parse(data);
+      if (frame.id !== id) return;
+      socket.removeEventListener("message", listener);
+      frame.error ? reject(Error(frame.error.message)) : resolve(frame.result);
+    };
+    socket.addEventListener("message", listener);
+    socket.send(JSON.stringify({id, method: ${JSON.stringify(method)}, params: ${JSON.stringify(params)}}));
+  })`);
   const visiblePoint = (selector, text) => {
     let previous;
     return waitFor(async () => {
@@ -604,42 +635,69 @@ try {
   await textOnScreen("History line 450");
   await textOnScreen("Score by level");
   await textOnScreen("Relative count");
-  const imageSelector = '[data-inline-image] img[alt="Design options"]';
+  const imageBox = (alt) => `[data-inline-image][data-image-alt=${JSON.stringify(alt)}]`;
+  const scrollToImage = (alt) => evaluate(`document.querySelector(${JSON.stringify(imageBox(alt))})?.scrollIntoView({block:"center",behavior:"instant"})`);
+  const renderedImage = async (alt) => waitFor(async () => {
+    await scrollToImage(alt);
+    return evaluate(`document.querySelector(${JSON.stringify(imageBox(alt) + " img")})?.naturalWidth > 0`);
+  }, `direct inline image: ${alt}`);
+  const unavailableImage = async (alt, reason) => waitFor(async () => {
+    await scrollToImage(alt);
+    return evaluate(`document.querySelector(${JSON.stringify(imageBox(alt))})?.getAttribute("data-image-reason") === ${JSON.stringify(reason)}`);
+  }, `${alt}: ${reason}`);
+  const imageLinkPath = (alt) => evaluate(`document.querySelector(${JSON.stringify(imageBox(alt) + " .chat-file-ref[title]")})?.title`);
+  const sharedImage = await waitFor(() => imageLinkPath("Shared project image"), "cross-project original path");
+  const normalizedShared = sharedImage.replaceAll("\\", "/");
+  const sharedProject = normalizedShared.slice(0, normalizedShared.lastIndexOf("/"));
+  assert((await fixtureRpc("projects.add", {path:sharedProject})).added, "an existing shared project is ordinary access");
+  const outsideImage = await waitFor(() => imageLinkPath("External design"), "external original path");
+  const outputPath = outsideImage.replaceAll("\\", "/");
+  const outputDirectory = outputPath.slice(0, outputPath.lastIndexOf("/"));
+  const legacyGrant = {project:projectPath, directory:outputDirectory};
   const checkImages = async (mobile = false) => {
     // A user scrolling into history exits Timeline's follow-bottom mode before the deferred
     // heights arrive; programmatic scrollIntoView alone deliberately doesn't express that intent.
     const center = await evaluate(`(() => { const r = document.querySelector('[data-item-id]').closest('.overflow-y-auto').getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2}; })()`);
     await send("Input.dispatchMouseEvent", {type:"mouseWheel",...center,deltaX:0,deltaY:-420});
     await delay(150);
-    await evaluate(`document.querySelector('[data-inline-image]')?.scrollIntoView({block:"center"})`);
-    await waitFor(() => evaluate(`document.querySelector('${imageSelector}')?.naturalWidth > 0`), "rendered workspace image");
-    assert.equal(await evaluate(`document.querySelectorAll('[data-inline-image]').length`), 3, "three distinct images, no duplicate of the linked image");
-    const dimensions = (alt, index) => evaluate(`(() => {
-      const host = document.querySelectorAll('[data-inline-image]')[${index}];
-      const box = host?.closest(".overflow-y-auto")?.getBoundingClientRect();
-      const region = host?.getBoundingClientRect();
-      if (box && region && (region.top > box.bottom - 10 || region.bottom < box.top + 10)) host.scrollIntoView({block:"center",behavior:"instant"});
-      const img = host?.querySelector('img[alt="' + ${JSON.stringify(alt)} + '"]');
+    await renderedImage("Design options");
+    assert.equal(await evaluate(`document.querySelectorAll('[data-inline-image]').length`), 11, "distinct local/raster images; ordinary links plus Markdown are deduplicated");
+    const dimensions = (alt) => evaluate(`(() => {
+      const host = document.querySelector(${JSON.stringify(imageBox(alt))});
+      const img = host?.querySelector("img");
       if (!img?.naturalWidth) return false;
       const r = img.getBoundingClientRect();
       return r.width > 1 && r.width <= innerWidth && r.height <= 401 && Math.abs((r.width-2)/(r.height-2) - img.naturalWidth/img.naturalHeight) < 0.8;
     })()`);
-    await waitFor(() => dimensions("Design options",0), "long screenshot fits without distorting");
-    await evaluate(`document.querySelectorAll('[data-inline-image]')[1]?.scrollIntoView({block:"center"})`);
-    await waitFor(() => dimensions("Wide figure",1), "wide figure fits without horizontal overflow");
+    await waitFor(() => dimensions("Design options"), "long screenshot fits without distortion");
+    await renderedImage("Wide figure");
+    await waitFor(() => dimensions("Wide figure"), "wide figure fits without horizontal overflow");
     const activate = mobile ? tap : click;
-    await evaluate(`document.querySelectorAll('[data-inline-image]')[2]?.scrollIntoView({block:"center"})`);
-    if (!mobile) {
-      await textOnScreen("Image preview unavailable");
-      await activate('button', "Allow image folder");
-      await waitFor(() => evaluate(`document.querySelector('[role="dialog"] input[data-artifact-directory]')?.value.endsWith("Atmosphere 设置设计")`), "explicit folder confirmation");
-      await activate('[role="dialog"] button', "Allow image folder");
+    if (mobile) {
+      await unavailableImage("External design", "not_shared");
+    } else {
+      await renderedImage("External design");
+      await activate('button[aria-label="View full image: External design"]');
+      await waitFor(() => evaluate(`document.querySelector('[role="dialog"] img[alt="External design"]')?.naturalWidth > 0`), "ordinary external image opens lightbox with no grant");
+      await activate('[role="dialog"] button[aria-label="Close"]');
     }
-    await waitFor(() => evaluate(`document.querySelector('[data-inline-image] img[alt="External design"]')?.naturalWidth > 0`), "approved external raster renders in current project");
-    if (mobile) assert(!await evaluate(`[...document.querySelectorAll('button')].some(b => b.textContent === "Allow image folder")`), "phone cannot grant host access");
-    await activate('button[aria-label="View full image: External design"]');
-    await waitFor(() => evaluate(`document.querySelector('[role="dialog"] img[alt="External design"]')?.naturalWidth > 0`), "approved image opens lightbox");
+    await renderedImage("Sky after day");
+    await renderedImage("Sky after night");
+    await renderedImage("Sky before day");
+    const reads = () => evaluate(`window.__fixtureImageReads.filter(r => r.path.endsWith("sky-before-day.png")).length`);
+    const beforeClick = await reads();
+    assert(beforeClick >= 1);
+    await activate('button', "Original sky");
+    await waitFor(() => evaluate(`document.querySelector('[role="dialog"] img')?.naturalWidth > 0`), "original sky link shares the already loaded image and opens lightbox");
+    assert.equal(await reads(), beforeClick, "original image link never requests an already loaded image a second time");
     await activate('[role="dialog"] button[aria-label="Close"]');
+    await renderedImage("Shared project image");
+    await unavailableImage("Missing old image", "missing");
+    await unavailableImage("Private runtime image", "unsafe");
+    await unavailableImage("Large image", "too_large");
+    await unavailableImage("Invalid raster", "unsupported");
+    assert(!await evaluate(`document.querySelector('[data-artifact-directory]') || [...document.querySelectorAll('button')].some(b=>b.textContent === "Allow image folder")`), "no image authorization UI");
+    await renderedImage("Design options");
     await activate('button[aria-label="View full image: Design options"]');
     await waitFor(() => evaluate(`document.querySelector('[role="dialog"] img[alt="Design options"]')?.naturalWidth > 0`), "lightbox opens with a decoded image");
     await activate('[role="dialog"] button[aria-label="Actual size"]');
@@ -901,6 +959,7 @@ try {
     const { targetId: remoteTarget } = await send("Target.createTarget", { url: "about:blank" }, null);
     ({ sessionId } = await send("Target.attachToTarget", { targetId: remoteTarget, flatten: true }, null));
     const remoteSession = sessionId;
+    await send("Page.addScriptToEvaluateOnNewDocument", {source: fixtureImageInstrumentation});
     await send("Page.bringToFront");
     let remoteHandshakes = 0;
     socket.addEventListener("message", ({ data }) => {
@@ -1058,19 +1117,32 @@ try {
     await send("Page.navigate", { url: `${origin}/t/fake%3Ahistory?lang=en` });
     await textOnScreen("Compare designs");
     await checkImages(true);
-    // The host revokes the specific grant while the paired touch client keeps the thread open.
+    // Simulate a folder explicitly shared by a prior application version using the
+    // legacy authenticated host RPC. A current client never offers a grant prompt.
+    sessionId = hostSession;
+    await send("Page.bringToFront");
+    const legacy = await fixtureRpc("artifactImages.grant", legacyGrant);
+    assert.equal(legacy.length, 1);
+    sessionId = remoteSession;
+    await send("Page.bringToFront");
+    await renderedImage("External design");
+    await tap('button[aria-label="View full image: External design"]');
+    await waitFor(() => evaluate(`document.querySelector('[role="dialog"] img[alt="External design"]')?.naturalWidth > 0`), "existing legacy share auto-renders on paired touch");
+    await tap('[role="dialog"] button[aria-label="Close"]');
+    // The host revokes the existing specific grant while the paired touch client
+    // keeps the thread open; only the existing approved scope is removed.
     sessionId = hostSession;
     await send("Page.bringToFront");
     await send("Page.navigate", {url:new URL("/settings/storage?lang=en", endpoint).href});
     await textOnScreen("Approved image folders");
     await click("button", "Revoke");
-    await textOnScreen("No approved image folders");
+    await waitFor(() => evaluate(`!document.body.innerText.includes("Approved image folders")`), "legacy grant list hidden after revocation");
     await send("Page.navigate", {url:new URL("/settings/remote?lang=en", endpoint).href});
     await textOnScreen(origin);
     sessionId = remoteSession;
     await send("Page.bringToFront");
-    await waitFor(() => evaluate(`!document.querySelector('[data-inline-image] img[alt="External design"]') &&
-      document.body.innerText.includes("Allow this folder on the host computer")`), "paired client observes host revocation without reload");
+    await unavailableImage("External design", "not_shared");
+    assert(!await evaluate(`document.querySelector('[data-inline-image] img[alt="External design"]')`), "revocation removes remote cached image without reloading thread");
     await send("Emulation.setEmulatedMedia", { features: [] });
     await send("Emulation.setTouchEmulationEnabled", {enabled:false});
     await send("Page.navigate", { url: `${origin}/t/fake%3Alive?lang=en` });

@@ -2186,6 +2186,24 @@ impl Core {
         self.store.links()
     }
 
+    /// The same known project roots as projects(), without probing filesystem metadata.
+    pub(crate) fn known_project_paths(&self) -> Result<Vec<String>> {
+        let mut paths: std::collections::BTreeSet<_> = self
+            .store
+            .projects(&self.overlay_json()?)?
+            .into_iter()
+            .map(|activity| activity.path)
+            .collect();
+        self.home.read_state(|state| {
+            for (path, overlay) in &state.projects {
+                if overlay.added || overlay.hidden {
+                    paths.insert(path.clone());
+                }
+            }
+        });
+        Ok(paths.into_iter().collect())
+    }
+
     pub(crate) fn projects(&self) -> Result<Vec<Project>> {
         let mut projects = BTreeMap::new();
         for activity in self.store.projects(&self.overlay_json()?)? {

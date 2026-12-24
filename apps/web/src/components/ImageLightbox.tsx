@@ -2,6 +2,7 @@ import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { CheckIcon, CopyIcon, DownloadIcon, XIcon, ZoomInIcon, ZoomOutIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useT } from "~/i18n";
+import { useHostImageEpoch } from "~/ext/chat/inlineImageResource";
 import { saveBlob } from "~/lib/download";
 import { cn } from "~/lib/utils";
 import { actions, useStore } from "~/state/store";
@@ -49,7 +50,11 @@ function imageExtension(mime: string) {
 
 export function ImageLightbox() {
   const t = useT();
-  const lightbox = useStore((s) => s.lightbox);
+  const storedImage = useStore((s) => s.lightbox);
+  const hostEpoch = useHostImageEpoch();
+  const stale = storedImage?.hostImageEpoch !== undefined && storedImage.hostImageEpoch !== hostEpoch;
+  const lightbox = stale ? null : storedImage;
+  useEffect(() => { if (stale) actions.closeLightbox(); }, [stale, hostEpoch]);
   const [zoomed, setZoomed] = useState(false);
   const [copied, setCopied] = useState(false);
 

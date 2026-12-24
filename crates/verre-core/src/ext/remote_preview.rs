@@ -2,12 +2,27 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::files;
 
+const CODEX_PLAN_ROOT: &str = ".codex/plans";
+const CLAUDE_PLAN_ROOT: &str = ".claude/plans";
 const ALLOWED_REMOTE_ARTIFACT_ROOTS: &[&str] = &[
     ".gemini/antigravity-cli/brain",
     ".gemini/antigravity/brain",
-    ".codex/plans",
-    ".claude/plans",
+    CODEX_PLAN_ROOT,
+    CLAUDE_PLAN_ROOT,
 ];
+
+/// Only the already shared plan namespaces, and only the matching real source
+/// agent. Image preview additionally verifies the actual path before opening it.
+pub(super) fn matching_plan_root(agent: &str, candidate: &Path, home: &Path) -> Option<PathBuf> {
+    let sub = match agent {
+        "codex" => CODEX_PLAN_ROOT,
+        "claude" => CLAUDE_PLAN_ROOT,
+        _ => return None,
+    };
+    let root = home.join(sub);
+    strip_root_prefix(candidate, &root)?;
+    Some(root)
+}
 
 /// Resolves a remote file-preview request against the read-only allowlist of
 /// agent plan/artifact directories under the host user's home directory.

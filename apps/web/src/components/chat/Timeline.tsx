@@ -716,7 +716,7 @@ function TimelineRows({ rows, model, items, threadId, source }: {
                   className={spacing(previous, current)}
               >
                   {header}
-                  <NativeImageThreadContext value={imageThread}><ThreadCwdContext value={origin?.cwd ?? cwd}>
+                  <NativeImageThreadContext value={imageThread}><ThreadCwdContext value={source ? origin?.cwd ?? null : cwd}>
                     <UnobservedCallsContext value={before}>
                       <WorkGroup
                         items={current.items}
@@ -759,7 +759,7 @@ function TimelineRows({ rows, model, items, threadId, source }: {
           return (
             <div key={item.id} data-item-id={item.id} data-row-id={item.id} className={spacing(previous, current)}>
               {header}
-              <NativeImageThreadContext value={imageThread}><ThreadCwdContext value={origin?.cwd ?? cwd}>
+              <NativeImageThreadContext value={imageThread}><ThreadCwdContext value={source ? origin?.cwd ?? null : cwd}>
                 <UnobservedCallsContext value={before}>
                   {current === activityTail ? <ActivitySpace rows={2}>{view}{waiting}</ActivitySpace> : view}
                 </UnobservedCallsContext>

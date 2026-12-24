@@ -652,11 +652,13 @@ export class MockTransport implements Transport {
   }
 
   private handlers: { [M in Method]: (params: Params<M>) => Result<M> | Promise<Result<M>> } = {
+    "imagePreview.read": ({path}) => {
+      if (!/\.(?:png|jpe?g|gif|webp|avif|bmp)$/i.test(path)) return {status:"unavailable",reason:"unsupported"};
+      const base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+      return {status:"ready",file:{path,resolvedPath:path,sizeBytes:atob(base64).length,content:{kind:"image",mimeType:"image/png",base64}}};
+    },
     "artifactImages.list": () => [],
-    "artifactImages.grant": () => { throw new RpcFailure("unauthorized", "Unavailable in the demo"); },
     "artifactImages.revoke": () => { throw new RpcFailure("unauthorized", "Unavailable in the demo"); },
-    "artifactImages.read": () => { throw new RpcFailure("unauthorized", "Unavailable in the demo"); },
-    "artifactImages.native": () => { throw new RpcFailure("unauthorized", "Unavailable in the demo"); },
     "handoff.groups": () => this.handoffGroups.map(members=>({anchor:members[0]!,members:[...members],active:this.handoffActive.get(members[0]!)??members[0]!,markers:[]})),
     "handoff.group": ({ threadId }) => {
       const members = this.handoffGroups.find((group) => group.includes(threadId)) ?? [threadId];

@@ -84,6 +84,8 @@ import type { WorktreesResult } from "./bindings/WorktreesResult";
 
 export const PROTOCOL_VERSION = 1;
 export type ArtifactImageGrant = { project: string; directory: string };
+export type ImagePreviewFailure = "missing" | "not_shared" | "unsafe" | "unsupported" | "too_large" | "read_failed" | "source_unavailable";
+export type ImagePreviewResult = { status: "ready"; file: WorkspaceFileResult } | { status: "unavailable"; reason: ImagePreviewFailure };
 export type HandoffMarkerOrder = {
   stats?: { entries: number; sessions: number; activities: number; tokens: number; omitted: number; excerpts: number };
   deliveredAt?: number; after?: [string, string][] };
@@ -177,11 +179,9 @@ export interface Methods {
   "fs.find": [FsFindParams, FsFindResult];
   "workspace.gitStatus": [WorkspacePathParams, GitStatusResult];
   "workspace.gitDiff": [GitDiffParams, GitDiffResult];
+  "imagePreview.read": [{ threadId: string; path: string }, ImagePreviewResult];
   "artifactImages.list": [Empty, ArtifactImageGrant[]];
-  "artifactImages.grant": [ArtifactImageGrant, ArtifactImageGrant[]];
   "artifactImages.revoke": [ArtifactImageGrant, ArtifactImageGrant[]];
-  "artifactImages.read": [{ project: string; path: string }, WorkspaceFileResult];
-  "artifactImages.native": [{ threadId: string; path: string }, WorkspaceFileResult];
   "workspace.readFile": [WorkspaceFileParams, WorkspaceFileResult];
   "workspace.worktrees": [WorkspacePathParams, WorktreesResult];
   "workspace.openExternal": [OpenExternalParams, Empty];

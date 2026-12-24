@@ -1,4 +1,8 @@
-import type { ArtifactImageGrant } from "~/api/protocol";
+import type { ImagePreviewFailure } from "~/api/protocol";
+
+export class ImageReadError extends Error {
+  constructor(readonly reason: ImagePreviewFailure) { super(reason); }
+}
 
 const EXT = /\.(?:png|jpe?g|webp|gif|bmp|avif)$/i;
 const MIME = /^(?:image\/(?:png|jpeg|webp|gif|bmp|avif))$/;
@@ -17,50 +21,7 @@ export function isImageAddress(raw: string) {
   if (/^https?:\/\//i.test(raw)) {
     try { return EXT.test(decoded(new URL(raw).pathname)); } catch { return false; }
   }
-  return EXT.test(decoded(raw.replace(/#L\d.*$/, "")));
-}
-
-function slash(s: string) { return s.replaceAll("\\", "/"); }
-function inside(path: string, root: string, windows: boolean) {
-  const a = windows ? path.toLowerCase() : path;
-  const b = windows ? root.toLowerCase() : root;
-  return a === b || a.startsWith(b + "/");
-}
-function localAbsolute(s: string) {
-  return !s.startsWith("//") && (/^[A-Za-z]:\//.test(s) || (s.startsWith("/") && !/^\/[A-Za-z]:/.test(s)));
-}
-
-/** A thread's recorded cwd is trusted, a model-supplied path is not. A parent is eligible only if
- * it is a registered project containing that same cwd; an unrelated project never becomes an
- * automatic read root. A genuine user click may name an independently registered project. */
-export function workspaceTarget(path: string, cwd: string | null, projects: readonly {path: string}[], userClick = false) {
-  let file = slash(path);
-  const base = slash(cwd ?? "").replace(/\/+$/, "");
-  if (!file || file.length > MAX_URL || INVALID.test(file) || file.startsWith("//") || file.startsWith("~")) return null;
-  const abs = localAbsolute(file);
-  const windows = /^[a-z]:/i.test(abs ? file : base);
-  if (!abs && (!localAbsolute(base) || /^[a-z]+:/i.test(file))) return null;
-  if (!userClick && (!base || !localAbsolute(base))) return null;
-  // Reject any special/device/stream path component before it can be collapsed away.
-  const parts = file.replace(/^[a-z]:\//i, "").split("/");
-  if (parts.some((part) => /[:*?"<>|]/.test(part) || (part !== "." && part !== ".." && (/[. ]$/.test(part) || /^\.git$/i.test(part))))) return null;
-  if (!abs) file = base + "/" + file;
-  const prefix = /^[a-z]:\//i.test(file) ? file.slice(0, 3) : "/";
-  const normalized: string[] = [];
-  for (const part of file.slice(prefix.length).split("/")) {
-    if (!part || part === ".") continue;
-    if (part === "..") { if (!normalized.length) return null; normalized.pop(); }
-    else normalized.push(part);
-  }
-  const full = prefix + normalized.join("/");
-  const roots = [base, ...projects.map((project) => slash(project.path).replace(/\/+$/, ""))]
-    .filter((root) => root && localAbsolute(root) && (userClick || inside(base, root, windows)) && inside(full, root, windows))
-    .sort((a, b) => b.length - a.length);
-  const root = roots[0];
-  if (!root || full.length <= root.length + 1) return null;
-  const relative = full.slice(root.length + 1);
-  if (!userClick && relative.split("/").some((part) => part.startsWith("."))) return null;
-  return { cwd: root, path: relative };
+  return EXT.test(decoded(/^file:/i.test(raw) ? raw.split(/[?#]/, 1)[0]! : raw.replace(/#L\d.*$/, "")));
 }
 
 export function publicImageUrl(raw: string): string | null {
@@ -75,58 +36,39 @@ export function publicImageUrl(raw: string): string | null {
   return u.href;
 }
 
-export function imageArtifactCandidate(path: string, cwd: string | null, projects: readonly {path: string}[]) {
-  const full = slash(path);
-  const base = slash(cwd ?? "").replace(/\/+$/, "");
-  const windows = /^[a-z]:/i.test(base);
-  if (!localAbsolute(full) || !localAbsolute(base) || !EXT.test(full) || full.length > MAX_URL ||
-      INVALID.test(full) || full.replace(/^[a-z]:\//i, "").split("/").some(p =>
-        p.startsWith(".") || /[:*?"<>|]/.test(p) || /[. ]$/.test(p))) return null;
-  const project = projects.filter(p => inside(base, slash(p.path).replace(/\/+$/, ""), windows))
-    .sort((a, b) => b.path.length - a.path.length)[0]?.path;
-  if (!project || workspaceTarget(path, cwd, projects)) return null;
-  const parent = full.slice(0, full.lastIndexOf("/"));
-  // A named folder immediately under Desktop/Downloads/Documents/Pictures is usually
-  // the output collection, not a single iteration. Still show the exact scope for approval.
-  const container = /\/(?:desktop|downloads|documents|pictures)\/[^/]+/i.exec(parent);
-  const directory = container ? parent.slice(0, container.index + container[0].length) : parent;
-  return { project, path: full, directory };
-}
+export type ImagePathContext = { cwd?: string | null; home?: string; windows?: boolean };
 
-export function approvedImageArtifact(path: string, cwd: string | null, projects: readonly {path: string}[], grants: readonly ArtifactImageGrant[]) {
-  const target = imageArtifactCandidate(path, cwd, projects);
-  if (!target) return null;
-  const windows = /^[a-z]:/i.test(target.path);
-  return grants.some(g => g.project === target.project && inside(target.path, slash(g.directory).replace(/\/+$/, ""), windows))
-    ? { kind: "artifact" as const, project: target.project, path: target.path } : null;
-}
-
-/** The host is the only authority for a native runtime directory. This candidate
- * passes a real timeline member and a syntactically local raster path, never a
- * provider inferred from the reply. Unknown providers/paths are rejected by the host. */
-export function nativeImageCandidate(path: string, threadId: string | null) {
-  const full = slash(path);
-  if (!threadId || !localAbsolute(full) || full.length > MAX_URL || INVALID.test(full) || !EXT.test(full) ||
-      full.replace(/^[a-z]:\//i, "").split("/").some(p => p === "." || p === ".." || /[:*?"<>|]/.test(p) || /[. ]$/.test(p))) return null;
-  return {kind: "native" as const, threadId, path: full};
+/** Identity only: never use the normalized spelling for an I/O request or an access decision.
+ * Keep ambiguous and traversal spellings distinct; the host verifies the original path. */
+export function pathIdentity(path: string, {cwd, home, windows}: ImagePathContext = {}) {
+  const win = windows ?? /^[a-z]:[\\/]/i.test(cwd ?? path);
+  const separators = (p: string) => win ? p.replaceAll("\\", "/") : p;
+  let value = separators(path);
+  if (value.startsWith("//") || INVALID.test(value) || value.split("/").includes("..") ||
+      (win && /^[a-z]:(?!\/)/i.test(value))) return path;
+  if (value.startsWith("~/") && home) value = separators(home).replace(/\/+$/, "") + value.slice(1);
+  else if (!value.startsWith("/") && !/^[a-z]:\//i.test(value) && cwd)
+    value = separators(cwd).replace(/\/+$/, "") + "/" + value;
+  value = value.replace(/(^|\/)\.(?=\/)/g, "$1").replace(/\/{2,}/g, "/");
+  return win ? value.toLowerCase() : value;
 }
 
 export type ImageSource =
-  | { kind: "native"; threadId: string; path: string }
-  | { kind: "artifact"; project: string; path: string }
-  | { kind: "local"; cwd: string; path: string }
+  | { kind: "host"; threadId: string; path: string; identity: string }
   | { kind: "network"; url: string }
   | { kind: "data"; value: string };
-export function sourceFor(raw: string, localPath: string | null, cwd: string | null, projects: readonly {path: string}[], grants: readonly ArtifactImageGrant[] = [], threadId: string | null = null): ImageSource | null {
+
+export function sourceFor(raw: string, localPath: string | null, threadId: string | null, context: ImagePathContext = {}): ImageSource | null {
   if (/^data:/i.test(raw)) return raw.length <= Math.ceil(IMAGE_BYTES / 3) * 4 + 48 && DATA_HEADER.test(raw) ? { kind: "data", value: raw } : null;
   if (/^https?:/i.test(raw)) {
     const url = publicImageUrl(raw);
     if (url && /\.svgz?$/i.test(decoded(new URL(url).pathname))) return null;
     return url ? { kind: "network", url } : null;
   }
-  if (!localPath || !EXT.test(localPath)) return null;
-  const target = workspaceTarget(localPath, cwd, projects);
-  return target ? { kind: "local", ...target } : approvedImageArtifact(localPath, cwd, projects, grants) ?? nativeImageCandidate(localPath, threadId);
+  if (!localPath || !EXT.test(localPath) || !threadId) return null;
+  // Even an unusual path belongs to the host resolver. It returns a structured denial
+  // instead of the browser guessing whether a dot-directory or output is authorized.
+  return { kind: "host", threadId, path: localPath, identity: pathIdentity(localPath, context) };
 }
 
 function mimeName(type: string) { return type.toLowerCase().replace(/^image\/jpg$/, "image/jpeg"); }
@@ -147,29 +89,31 @@ export function rasterType(bytes: Uint8Array): string | null {
 }
 function checkedBlob(bytes: Uint8Array<ArrayBuffer>, type: string) {
   const mime = mimeName(type);
-  if (!MIME.test(mime) || !bytes.length || bytes.length > IMAGE_BYTES || rasterType(bytes) !== mime) throw Error("Invalid raster image");
+  if (bytes.length > IMAGE_BYTES) throw new ImageReadError("too_large");
+  if (!MIME.test(mime) || !bytes.length || rasterType(bytes) !== mime) throw new ImageReadError("unsupported");
   return new Blob([bytes], { type: mime });
 }
 export function base64Image(value: string) {
   const header = DATA_HEADER.exec(value);
-  if (!header || value.length > header[0].length + Math.ceil(IMAGE_BYTES / 3) * 4) throw Error("Invalid image data");
+  if (!header) throw new ImageReadError("unsupported");
+  if (value.length > header[0].length + Math.ceil(IMAGE_BYTES / 3) * 4) throw new ImageReadError("too_large");
   const data = value.slice(header[0].length);
-  if (!data || data.length % 4 !== 0 || /[^A-Za-z0-9+/=]/.test(data)) throw Error("Invalid image data");
+  if (!data || data.length % 4 !== 0 || /[^A-Za-z0-9+/=]/.test(data)) throw new ImageReadError("unsupported");
   const decoded = atob(data);
-  if (decoded.length > IMAGE_BYTES) throw Error("Image too large");
+  if (decoded.length > IMAGE_BYTES) throw new ImageReadError("too_large");
   const bytes = Uint8Array.from(decoded, (s) => s.charCodeAt(0));
   return checkedBlob(bytes, header[1]!);
 }
 
 export async function networkImage(url: string, signal: AbortSignal): Promise<Blob> {
-  if (!publicImageUrl(url)) throw Error("Unsupported network image");
+  if (!publicImageUrl(url)) throw new ImageReadError("unsafe");
   const response = await fetch(url, { mode: "cors", credentials: "omit", referrerPolicy: "no-referrer",
     redirect: "error", cache: "no-store", signal });
   const type = mimeName(response.headers.get("content-type")?.split(";")[0]?.trim() ?? "");
   const body = response.body;
-  if (!response.ok || !body || !MIME.test(type) || Number(response.headers.get("content-length")) > IMAGE_BYTES) {
-    await body?.cancel(); throw Error("Unsupported image response");
-  }
+  if (!response.ok || !body) { await body?.cancel(); throw new ImageReadError(response.status === 404 ? "missing" : "read_failed"); }
+  if (Number(response.headers.get("content-length")) > IMAGE_BYTES) { await body.cancel(); throw new ImageReadError("too_large"); }
+  if (!MIME.test(type)) { await body.cancel(); throw new ImageReadError("unsupported"); }
   const reader = body.getReader();
   const chunks: Uint8Array<ArrayBuffer>[] = [];
   let size = 0;
@@ -178,7 +122,7 @@ export async function networkImage(url: string, signal: AbortSignal): Promise<Bl
       const { value, done } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > IMAGE_BYTES) { await reader.cancel(); throw Error("Image too large"); }
+      if (size > IMAGE_BYTES) { await reader.cancel(); throw new ImageReadError("too_large"); }
       chunks.push(new Uint8Array(value));
     }
   } finally { reader.releaseLock(); }
