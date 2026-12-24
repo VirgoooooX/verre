@@ -107,6 +107,10 @@ pub struct AgentCapabilities {
     pub side_question: bool,
     #[serde(default)]
     pub manual_compaction: bool,
+    /// A side question is asked together with the thread's earlier side questions and answers.
+    /// Otherwise the agent answers each one on its own.
+    #[serde(default)]
+    pub side_question_history: bool,
     /// `agents.mentions` lists entries of the agent's own catalogue for the composer's `@` menu.
     #[serde(default)]
     pub mention_targets: bool,
@@ -459,6 +463,24 @@ pub enum ToolContent {
         mime_type: String,
         data: String,
     },
+    /// Stands in for the input, output and content of a finished call in a page requested with
+    /// `collapsed`. Carries what the closed row shows; `threads.item` returns the rest.
+    Omitted {
+        /// One entry per file change, in order.
+        files: Vec<ToolFileStats>,
+        exit_code: Option<i32>,
+        /// The output holds the steps of a subagent (`subagentItems`).
+        subagent: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ToolFileStats {
+    pub path: String,
+    pub additions: u32,
+    pub deletions: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -582,6 +604,8 @@ pub enum RequestResolution {
         answers: BTreeMap<String, Vec<String>>,
     },
     Cancelled,
+    /// The host auto-denied the request after it went unanswered.
+    TimedOut,
 }
 
 /// Something the agent asks of the user. Stays in the timeline after it is resolved.
@@ -599,6 +623,10 @@ pub struct InteractionRequest {
     /// as a user message, and the request can still be answered after the turn ends.
     #[serde(default = "default_true")]
     pub blocking: bool,
+    /// Unix timestamp in milliseconds when the host will auto-deny this request if unanswered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number | null")]
+    pub expires_at: Option<i64>,
     pub resolution: Option<RequestResolution>,
 }
 
@@ -691,7 +719,36 @@ pub enum ItemKind {
         usage: Option<TokenUsage>,
         #[ts(type = "number | null")]
         duration_ms: Option<u64>,
+        #[serde(default)]
+        #[ts(as = "Option<TurnRun>", optional)]
+        run: TurnRun,
     },
+}
+
+/// What a turn ran with. The agent's own record decides; for a turn Verre watched without one it is
+/// the setting the agent showed when the turn began. Anything unknown stays empty.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct TurnRun {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// Time the agent measured for its reasoning.
+    #[ts(type = "number | null")]
+    pub thinking_ms: Option<u64>,
+}
+
+impl TurnRun {
+    /// Fills what is unknown from `other`.
+    pub fn fill(&mut self, other: &Self) {
+        if self.model.is_none() {
+            self.model.clone_from(&other.model);
+        }
+        if self.effort.is_none() {
+            self.effort.clone_from(&other.effort);
+        }
+        self.thinking_ms = self.thinking_ms.or(other.thinking_ms);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -782,6 +839,23 @@ pub enum ThreadEvent {
     CompactionProgress {
         compacting: bool,
     },
+    /// Full replacement of the thread's answered side questions, oldest first.
+    SideAnswers {
+        answers: Vec<SideAnswer>,
+    },
+}
+
+/// A side question the agent answered outside the conversation. Verre keeps the newest ones for
+/// each thread until the user clears them or the thread goes away.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SideAnswer {
+    pub id: String,
+    #[ts(type = "number")]
+    pub ts: i64,
+    pub question: String,
+    pub answer: String,
 }
 
 /// One line of the raw wire log: exactly what Verre sent to or received from the agent process.

@@ -147,6 +147,12 @@ export function diffStats(content: ToolContent[]) {
   let additions = 0;
   let deletions = 0;
   for (const block of content) {
+    if (block.type === "omitted") {
+      for (const file of block.files) {
+        additions += file.additions;
+        deletions += file.deletions;
+      }
+    }
     if (block.type !== "diff") continue;
     for (const line of diffLines(block)) {
       if (line.kind === "add") additions++;

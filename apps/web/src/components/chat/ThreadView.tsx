@@ -14,6 +14,7 @@ import {
   GitForkIcon,
   LockIcon,
   MessagesSquareIcon,
+  MessageCircleQuestionMarkIcon,
   MoreHorizontalIcon,
   PencilIcon,
   PinIcon,
@@ -21,7 +22,6 @@ import {
   ScrollTextIcon,
   SquareArrowOutUpRightIcon,
   SquareTerminalIcon,
-  UnplugIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ContentBlock, ConfigOption, ItemOf, SlashCommand, ThreadSummary } from "~/api/types";
@@ -40,7 +40,7 @@ import { useEditedFiles } from "../drawer/ChangesPanel";
 import { RightDrawer } from "../RightDrawer";
 import { MobileSidebarButton } from "../Shell";
 import { isQuickChatFolder } from "../sidebar/Sidebar";
-import { ThreadCopyMarkdownMenuItem, ThreadDeleteMenuItem, ThreadResumeMenuItem, ThreadUnreadMenuItem, toggleThreadArchive } from "../ThreadMenuActions";
+import { ThreadConnectionMenuItem, ThreadCopyMarkdownMenuItem, ThreadDeleteMenuItem, ThreadResumeMenuItem, ThreadUnreadMenuItem, toggleThreadArchive } from "../ThreadMenuActions";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger, Tip } from "../ui/overlay";
 import { Badge, Spinner } from "../ui/primitives";
@@ -50,7 +50,7 @@ import { Composer } from "./Composer";
 import { ProjectIcon } from "~/ext/project/ProjectIcon";
 import { RequestItem } from "./Items";
 import { SignInCard } from "./NewThread";
-import { prepare } from "./OptionPicker";
+import { prepare } from "./optionChoices";
 import { sourceLabel } from "./sourceLabel";
 import { isPendingRequest } from "./Timeline";
 import { LogicalTimeline } from "~/ext/handoff/LogicalTimeline";
@@ -348,6 +348,29 @@ function SubSessionsPill({ summary }: { summary: ThreadSummary }) {
   );
 }
 
+function SidePill({ threadId }: { threadId: string }) {
+  const t = useT();
+  const count = useStore((s) => (s.open[threadId]?.sideAnswers.length ?? 0) + (s.sideQuestions[threadId]?.length ?? 0));
+  const pending = useStore((s) => !!s.sideQuestions[threadId]?.some((entry) => entry.error === null));
+  const active = useStore((s) => s.rightDrawer?.kind === "side");
+  if (count === 0) return null;
+  return (
+    <Tip label={t("side.pill", { n: count })}>
+      <Button
+        size="xs"
+        variant="ghost-muted"
+        aria-pressed={active}
+        aria-label={t("side.pill", { n: count })}
+        className={cn("tabular-nums", active && "bg-accent text-foreground")}
+        onClick={() => (active ? actions.closeDrawer() : actions.openSideDrawer())}
+      >
+        {pending ? <Spinner className="size-3 text-info-foreground" /> : <MessageCircleQuestionMarkIcon />}
+        {count}
+      </Button>
+    </Tip>
+  );
+}
+
 function ChangesPill({ threadId, cwd }: { threadId: string; cwd: string | null }) {
   const t = useT();
   const changesShortcut = formatShortcut(useBinding("changes"));
@@ -428,6 +451,7 @@ function ThreadHeader({ thread, threadId, activeId, timelineToggle }: {
     return cwd ? s.projects.find((project) => project.path.replace(/[\\/]+$/, "").toLowerCase() === cwd)?.name : undefined;
   });
   const local = useIsLocalDesktop();
+  const attaching = useStore((s) => !!s.attaching[s.handoffGroups[threadId]?.active ?? threadId]);
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const drag = useWindowDragProps();
@@ -489,7 +513,9 @@ function ThreadHeader({ thread, threadId, activeId, timelineToggle }: {
             className="inline-flex min-w-0 shrink cursor-default items-center gap-1.5 rounded-sm text-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
           >
             <AgentIcon agentId={active.agentId} className="size-3.5 shrink-0" />
-            {active.live && !editing ? (
+            {attaching && !editing ? (
+              <Spinner className="size-3 shrink-0" aria-label={t("thread.attaching")} />
+            ) : active.live && !editing ? (
               <span className="size-1.5 shrink-0 rounded-full bg-success" aria-label={t("thread.live")} />
             ) : null}
             {projectLabel ? <>{!quickChat?<ProjectIcon path={cwd}/>:null}<span className="max-w-36 truncate">{projectLabel}</span></> : null}
@@ -526,6 +552,7 @@ function ThreadHeader({ thread, threadId, activeId, timelineToggle }: {
           </Tip>
         ) : null}
         {summary.archived ? <Badge variant="secondary">{t("sidebar.archived")}</Badge> : null}
+        <SidePill threadId={activeId} />
         <SubSessionsPill summary={active} />
         <ChangesPill threadId={threadId} cwd={cwd} />
         {local && cwd ? <OpenMenu cwd={cwd} /> : null}
@@ -596,13 +623,7 @@ function ThreadHeader({ thread, threadId, activeId, timelineToggle }: {
                 {t("open.copyPath")}
               </MenuItem>
             ) : null}
-            <MenuItem
-              disabled={!active.live}
-              onClick={() => void actions.detach(activeId).then((done) => done && toast.info(t("thread.detached")))}
-            >
-              <UnplugIcon />
-              {t("thread.detach")}
-            </MenuItem>
+            <ThreadConnectionMenuItem thread={active} />
             <ThreadDeleteMenuItem thread={summary} onDelete={() => setDeleting(true)} />
             {cwd || source ? (
               <>
@@ -749,6 +770,7 @@ function ThreadComposer({ root, activeThread, group, onGroup, choice, setChoice 
       onRefreshOptions={refreshOptions}
       onAgentChange={id=>{savedPending.current[agentId]=overrides;setChoice(id);}}
       cwd={summary.cwd}
+      nativeOutgoing={!switching && group?.members.length === 1 && activeId === summary.id && Object.keys(overrides).length === 0}
       options={options}
       commands={sideQuestion ? [...commands,{name:"btw",description:t("side.command"),inputHint:null}] : commands}
       onDiscoverCommands={()=>{if(!loading)setOptionAttempt(n=>n+1);}}

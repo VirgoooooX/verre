@@ -945,6 +945,7 @@ mod tests {
                     stop_reason: StopReason::EndTurn,
                     usage: None,
                     duration_ms: None,
+                    run: Default::default(),
                 }
             );
         }

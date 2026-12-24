@@ -48,7 +48,7 @@ describe("copy one current native conversation", () => {
     const pages = [user(1, delivered), user(2, literal), ...Array.from({ length: 501 }, (_, i) => answer(i + 3, `reply-${i + 3}.`))];
     fixture([group], { [pi.id]: pages });
     expect(await copyThreadAsMarkdown({ ...anchor, agentId: "pi" })).toBe(true);
-    expect(reads()).toEqual([{ threadId: pi.id, before: Number.MAX_SAFE_INTEGER, limit: 500 }, { threadId: pi.id, before: 4, limit: 500 }]);
+    expect(reads()).toEqual([{ threadId: pi.id, before: Number.MAX_SAFE_INTEGER, limit: 500, collapsed: true }, { threadId: pi.id, before: 4, limit: 500, collapsed: true }]);
     expect(request.mock.calls.map(([m]) => m)).toEqual(["handoff.groups", "threads.items", "threads.items"]);
     expect(markdown()).toContain("# Pi native title\n"); expect(markdown()).toContain("## Pi\n");
     expect(markdown()).toContain("Actual Pi question"); expect(markdown()).toContain(literal);
@@ -63,7 +63,7 @@ describe("copy one current native conversation", () => {
       [pi.id]: { summary: pi, items: p.slice(1), hasMore: true },
     });
     await copyThreadAsMarkdown(anchor);
-    expect(reads()).toEqual([{ threadId: pi.id, before: 2, limit: 500 }]);
+    expect(reads()).toEqual([{ threadId: pi.id, before: 2, limit: 500, collapsed: true }]);
     expect(markdown()).toMatch(/Pi first[\s\S]+Pi second[\s\S]+Pi third/); expect(markdown()).not.toContain("Do not copy");
   });
 

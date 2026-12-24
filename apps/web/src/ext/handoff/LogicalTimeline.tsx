@@ -36,8 +36,8 @@ function historySource(group: HandoffGroup) {
     }
     return projected;
   };
-  const loadOlder: TimelineSource["loadOlder"] = async () => {
-    const results = await Promise.all(group.members.map((id) => actions.loadOlder(id)));
+  const loadOlder: TimelineSource["loadOlder"] = async (wanted, keepLatest) => {
+    const results = await Promise.all(group.members.map((id) => actions.loadOlder(id, wanted, keepLatest)));
     if (results.includes("loaded")) return "loaded";
     return results.includes("failed") ? "failed" : "skipped";
   };
@@ -54,7 +54,7 @@ function historySource(group: HandoffGroup) {
     loadThrough,
     origin: (itemId: string) => {
       const row = read().origins.get(itemId);
-      return row && { threadId: row.thread.id, cwd: row.thread.cwd, live: row.thread.live };
+      return row && { nativeItemId: row.item.id, threadId: row.thread.id, cwd: row.thread.cwd, live: row.thread.live };
     },
     orderTime: (itemId: string) => read().origins.get(itemId)?.orderTime,
     anchorMatch: (itemId: string) => {

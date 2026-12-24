@@ -6,7 +6,7 @@ import { useT } from "~/i18n";
 import { basename, samePath, tildePath } from "~/lib/format";
 import { cn } from "~/lib/utils";
 import { getPrefs, savePrefs, usePrefs } from "~/state/prefs";
-import { actions, newDraftKey, useStore } from "~/state/store";
+import { actions, newDraftKey, useStore, shownOutgoing } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
 import { ProjectIcon } from "~/ext/project/ProjectIcon";
@@ -18,6 +18,7 @@ import { Menu, MenuGroupLabel, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTri
 import { useHeaderChromeClass, useWindowDragProps } from "../WindowChrome";
 import { Composer } from "./Composer";
 import { prependBranchContext } from "~/ext/handoff/handoff";
+import { OutgoingMessage } from "./OutgoingMessage";
 import { ProjectPicker, projectActivityAt } from "./ProjectPicker";
 import { composerControlClass } from "./OptionPicker";
 
@@ -234,6 +235,7 @@ export function NewThread({ projectPath, agentId: routeAgent, draftId }: {
         : loadingOptions || optionsReadyFor !== optionContext ? t("common.loading")
           : modelProblem;
   const agentName = agent?.name ?? "";
+  const outgoing = useStore((s) => shownOutgoing(s, draftKey));
   const drag = useWindowDragProps();
   const chromeClass = useHeaderChromeClass("main-full");
 
@@ -259,8 +261,13 @@ export function NewThread({ projectPath, agentId: routeAgent, draftId }: {
           ) : null}
         </div>
       </header>
-      <div className="flex min-h-0 flex-1 flex-col justify-center overflow-y-auto px-(--workspace-gutter) pb-[calc(1rem+env(safe-area-inset-bottom))] max-sm:justify-end">
-        <div className="mx-auto mb-6 w-full max-w-(--chat-content-max-width) text-center max-sm:mb-4 max-sm:text-left">
+      <div className={cn("flex min-h-0 flex-1 flex-col justify-center overflow-y-auto px-(--workspace-gutter) pb-[calc(1rem+env(safe-area-inset-bottom))] max-sm:justify-end", outgoing && "justify-end")}>
+        {outgoing ? (
+          <div className="mx-auto min-h-0 w-full max-w-(--chat-content-max-width) flex-1 overflow-y-auto px-(--workspace-gutter) pt-4 pb-8">
+            <OutgoingMessage key={outgoing.id} message={outgoing} agentName={agentName} />
+          </div>
+        ) : null}
+        <div className={cn("mx-auto mb-6 w-full max-w-(--chat-content-max-width) text-center max-sm:mb-4 max-sm:text-left", outgoing && "hidden")}>
           {effectiveCwd && selectedName ? (
             <>
               <h1
@@ -302,6 +309,7 @@ export function NewThread({ projectPath, agentId: routeAgent, draftId }: {
         <Composer
           key={draftKey}
           draftKey={draftKey}
+          nativeOutgoing={!pendingBranch}
           agentName={agentName}
           pickerAgents={pickerAgents.length ? pickerAgents : agents}
           onAgentChange={setAgentId}

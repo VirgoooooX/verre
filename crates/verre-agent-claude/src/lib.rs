@@ -246,6 +246,7 @@ impl Agent for ClaudeAgent {
                 history_edit: self.history_edit_capabilities(),
                 side_question: true,
                 manual_compaction: false,
+                side_question_history: false,
                 mention_targets: false,
                 session_management: session_management(),
             },
@@ -308,6 +309,7 @@ impl Agent for ClaudeAgent {
                 history_edit: self.history_edit_capabilities(),
                 side_question: true,
                 manual_compaction: false,
+                side_question_history: false,
                 mention_targets: false,
                 session_management: session_management(),
             },
@@ -399,10 +401,13 @@ impl Agent for ClaudeAgent {
     }
 
     async fn start(&self, req: StartRequest, sink: EventSink) -> Result<Arc<dyn Session>> {
-        let session = self
-            .launch(uuid()?, Some(req.cwd), LaunchMode::New, req.options, sink)
-            .await?;
-        if let Err(error) = session.send(req.content).await {
+        let launch = self.launch(uuid()?, Some(req.cwd), LaunchMode::New, req.options, sink);
+        let session = req.gate.unless_cancelled(launch).await?;
+        let sent = match req.gate.commit() {
+            Ok(()) => session.send(req.content).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = sent {
             session.detach().await;
             return Err(error);
         }

@@ -1,6 +1,6 @@
 # Verre X active fork features and optimizations
 
-This document is the current-state inventory of Verre X `0.8.1` features, optimizations, and regression invariants relative to the selectively synced [upstream v0.8.1 commit](https://github.com/EveningStudy/verre/commit/b06f082a8f0b748e5e886f623df11bf6ef32eda0) (`b06f082a`).
+This document is the current-state inventory of Verre X `0.8.6` features, optimizations, and regression invariants relative to the selectively synced [upstream v0.8.6 commit](https://github.com/EveningStudy/verre/commit/6c143272082faeb1ea7d0711ed8b1ab9a7ff9d6e) (`6c143272`).
 
 - **Sync decision policy:**
   - Preserve every active fork optimization and regression invariant below.
@@ -48,6 +48,8 @@ This document is the current-state inventory of Verre X `0.8.1` features, optimi
 - **Manual unread in a Handoff:** mark the logical anchor once, never every member. It stays marked in the current conversation until explicitly marked read or left and reopened. Sidebar dimensions and native-only copy are unchanged.
 
 ## 5. Conversation timeline, diffs, and previews
+
+- **Lazy tool details in linked histories:** History pages may omit large settled tool bodies. The combined timeline hydrates a tool by its original member thread and native item ID, retaining the projected ID for scrolling and branching. Handoff transfer continues to use full native history; copying remains native-member only. Folded diff summaries use the same bounded Myers counts as expanded diffs. Native and Handoff rows keep their existing geometry; live events retain full details.
 
 - **Shared timeline behavior:** [Timeline.tsx](../apps/web/src/components/chat/Timeline.tsx), [ThreadView.tsx](../apps/web/src/components/chat/ThreadView.tsx), [threadFind.tsx](../apps/web/src/components/chat/threadFind.tsx). Shared by both native threads and `LogicalTimeline`: keeps scroll position steady during message sends and tool updates, auto-loads older messages when scrolling to the top edge, anchors in-thread find across native and combined histories, and keeps all visible `agent_message` text and resolved interactive `questions` requests on the main timeline while folding `reasoning`, `tool_call`, informational `notice`, and resolved permission requests between replies.
 - **Nested Claude Code subagents:** `Items.tsx`, `Timeline.tsx`, and [`subagent.ts`](../apps/web/src/components/chat/subagent.ts) surface Claude Code `subagentItems` inside the parent tool row, keep the latest activity visible while running, settle open steps after cancellation, and keep those rows unfolded instead of folding them into the surrounding tool run; native and Handoff timeline scrolling and find behavior remain unchanged.
@@ -112,3 +114,7 @@ Capabilities originally built in Verre X that now use upstream implementations. 
 | Codex context occupancy, partial ACP usage, and fresh model catalogs | `0.7.13` (`a09c7e37`, `0c7a9582`) | Never substitute a cumulative token count for occupancy or an ACP-advertised Antigravity window for native effective context. Preserve per-turn statistics, the fork picker/explicit options and the separate native quota probe (quiet invocation: `07e070ed`). |
 | Live Antigravity subagent linking | `0.7.12` ([`7cf1b51`](https://github.com/EveningStudy/verre/commit/7cf1b518b627c7b3d565f5c655b4519fb356b812)) | Only real spawns can claim a child. With a known parent, a matching prompt outranks a workspace/time coincidence; unresolved ties stay parent-only. A late tool link refreshes the open parent even with an unchanged child count. Keep fork ACP role titles, Codex spawn aliases/structured activity and Pi CLI eligibility. |
 | Native per-turn edit validation and draft restoration | `0.7.6` (`9b9a403`) | Shares the native checkpoint and pagination checks, branch RPC, confirmation guard, and composer focus with upstream. Verre X keeps non-destructive editing, Handoff choices, and isolated branch drafts. |
+
+| Blocking native sends, resume, and bounded side answers | `0.8.3` (`70324f9c`, `f48d505e`, `6057d4ab`) | Uses native send gate and receipt recovery; Handoff switch delivery remains durable and never replays an ambiguous native request. |
+| ACP degraded options and startup quota separation | `0.8.4` (`9753a6e5`, `531b094b`) | Reject degraded results before manual cache synchronization, drain all quota tasks, preserve observation time, version refresh, native effective context and explicit fork options. |
+| History prefetch, on-demand tool bodies and recorded turn metadata | `0.8.3`–`0.8.6` (`d8a8d489`, `fc36d971`, `2db7b8c1`) | Shared transport, per-turn recorded metadata; fork retains native Handoff origin, Myers counts, answer-speed accounting, and custom timeline. |

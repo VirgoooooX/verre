@@ -93,6 +93,7 @@ impl Timeline {
                     },
                     usage: None,
                     duration_ms: None,
+                    run: Default::default(),
                 },
             }));
         }

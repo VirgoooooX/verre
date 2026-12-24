@@ -772,7 +772,7 @@ impl Session for ClaudeSession {
         })
     }
 
-    async fn side_question(&self, question: &str) -> Result<String> {
+    async fn side_question(&self, question: &str, _: &[verre_proto::SideAnswer]) -> Result<String> {
         let request = json!({"subtype":"side_question","question":question});
         let reply = self.control(request, Duration::from_secs(12 * 60)).await?;
         string(&reply, "response")
@@ -1046,6 +1046,7 @@ impl State {
             detail,
             body,
             blocking: true,
+            expires_at: None,
             resolution: None,
         };
         let draft = self.timeline.draft(
@@ -1176,6 +1177,7 @@ impl State {
                 stop_reason: reason,
                 usage: usage_this_turn,
                 duration_ms: row["duration_ms"].as_u64(),
+                run: Default::default(),
             },
         );
         turn_end.turn_id = assistant_uuid.or_else(|| self.timeline.turn.clone());

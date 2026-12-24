@@ -11,7 +11,7 @@ import { insertBlock } from "~/lib/quote";
 import { cn } from "~/lib/utils";
 import { usePrefs } from "~/state/prefs";
 import type { DraftAttachment } from "~/state/draftStorage";
-import { actions, attachmentErrorMessage, emptyDraft, nextAttachmentId, useStore } from "~/state/store";
+import { actions, attachmentErrorMessage, emptyDraft, isSending, shownOutgoing, nextAttachmentId, useStore } from "~/state/store";
 import { addAttachment, attachmentBlock, AttachmentError, IMAGE_TYPES, MAX_IMAGE_BYTES, MAX_MESSAGE_IMAGE_BYTES, removeAttachment } from "~/api/attachments";
 import { errorMessage, toast } from "~/state/toast";
 import { Dialog, DialogDescription, DialogPopup, DialogTitle, Menu, MenuItem, MenuItemHint, MenuPopup, MenuTrigger, Tip } from "../ui/overlay";
@@ -144,6 +144,7 @@ export interface ComposerProps {
   pickerRefreshing?: boolean;
   onRefreshOptions?: () => void;
   onOptionChange: (optionId: string, value: string) => void;
+  nativeOutgoing?: boolean;
   onSubmit: (content: ContentBlock[]) => Promise<void>;
   onStop?: () => void;
   queue?: QueuedMessage[];
@@ -184,7 +185,10 @@ export function Composer(props: ComposerProps) {
   const files = fileSearch && fileSearch.cwd === props.cwd && fileSearch.query === trigger?.query ? fileSearch.result : undefined;
   const findingFiles = trigger?.kind === "mention" && !!props.cwd && !files;
   const [targets, setTargets] = useState<{ key: string; list: MentionTarget[] }>({ key: "", list: [] });
-  const [sending, setSending] = useState(false);
+  const [localSending, setSending] = useState(false);
+  const outgoingSending = useStore((s) => isSending(s, props.draftKey));
+  const sending = localSending || outgoingSending;
+  const canTakeBack = useStore((s) => s.connection === "open" && isSending(s, props.draftKey) && !!shownOutgoing(s, props.draftKey));
   const [dragging, setDragging] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const triggerCaretRef = useRef<number | null>(null);
@@ -537,6 +541,7 @@ export function Composer(props: ComposerProps) {
   }, [props.readOnly]);
 
   const addFiles = (list: FileList | File[]) => {
+    if (isSending(useStore.getState(), props.draftKey)) return;
     const all = [...list];
     const images = all.filter(isImageFile);
     if (images.length < all.length) toast.info(t("composer.filesNeedDesktop"));
@@ -570,6 +575,10 @@ export function Composer(props: ComposerProps) {
   const submit = async () => {
     if (!canSend) return;
     const text = draft;
+    if (props.nativeOutgoing && !text.trimStart().startsWith("/")) {
+      await actions.sendDraft(props.draftKey, props.onSubmit);
+      return;
+    }
     setSending(true);
     try {
       const send = async () => {
@@ -889,6 +898,7 @@ export function Composer(props: ComposerProps) {
           value={draft}
           rows={1}
           disabled={props.readOnly && !props.conversation}
+          readOnly={outgoingSending}
           placeholder={props.placeholder}
           onChange={(event) => {
             caretRef.current = {
@@ -919,6 +929,7 @@ export function Composer(props: ComposerProps) {
             setTimeout(() => setTrigger(null), 120);
           }}
           onPaste={(event) => {
+            if (outgoingSending) { event.preventDefault(); return; }
             const data = event.clipboardData;
             const fromFiles = [...data.files].filter(isImageFile);
             const images =
@@ -970,7 +981,7 @@ export function Composer(props: ComposerProps) {
           <div className={cn("flex min-w-0 flex-1 items-center gap-x-0.5 gap-y-1",props.pickerAgents||codex?"flex-nowrap":"flex-wrap")}>
             <Menu>
               <Tip label={t("composer.add")}>
-                <MenuTrigger disabled={props.readOnly} className={cn(composerControlClass, "px-1.5")} aria-label={t("composer.add")}>
+                <MenuTrigger disabled={props.readOnly || outgoingSending} className={cn(composerControlClass, "px-1.5")} aria-label={t("composer.add")}>
                   <PlusIcon />
                 </MenuTrigger>
               </Tip>
@@ -1003,7 +1014,7 @@ export function Composer(props: ComposerProps) {
             <HarnessModelPicker agents={props.pickerAgents??(props.agent?[props.agent]:[])} agent={props.agent} agentName={props.agentName}
               options={props.options} defaults={props.defaultOptions} open={modelMenu} onOpenChange={setModelMenu}
               query={modelSearch} onQuery={setModelSearch} onAgentChange={props.onAgentChange} onOptionChange={props.onOptionChange}
-              loading={props.pickerLoading} refreshing={props.pickerRefreshing} disabled={props.pickerDisabled||props.readOnly} switching={props.switchingHarness}
+              loading={props.pickerLoading} refreshing={props.pickerRefreshing} disabled={props.pickerDisabled||props.readOnly||outgoingSending} switching={props.switchingHarness}
               hint={props.switchHint} error={props.pickerError} onDiscover={props.onDiscoverCommands} onRefresh={props.onRefreshOptions} extra={props.leading}/>
           </div>
           <input
@@ -1018,6 +1029,9 @@ export function Composer(props: ComposerProps) {
             }}
           />
           <div className="flex shrink-0 items-center gap-1.5">
+            {canTakeBack ? (
+              <button type="button" className="rounded-full p-2 text-xs text-muted-foreground hover:text-foreground" onClick={() => void actions.cancelSend(props.draftKey)}>{t("composer.cancelSend")}</button>
+            ) : null}
             {showStop ? (
               <Tip label={t("composer.stop")}>
                 <button

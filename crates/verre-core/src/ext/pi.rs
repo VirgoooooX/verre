@@ -637,6 +637,7 @@ impl Rpc {
             detail: str_at(&record, "message").map(str::to_owned),
             body,
             blocking: true,
+            expires_at: None,
             resolution: None,
         };
         live.dialogs.insert(
@@ -1095,7 +1096,14 @@ impl Agent for PiAgent {
         self.read(id, None).await.map(Some)
     }
     async fn start(&self, req: StartRequest, sink: EventSink) -> Result<Arc<dyn Session>> {
-        let session = self.open(&req.cwd, None, sink, &req.options).await?;
+        let session = req
+            .gate
+            .unless_cancelled(self.open(&req.cwd, None, sink, &req.options))
+            .await?;
+        if let Err(error) = req.gate.commit() {
+            session.detach().await;
+            return Err(error);
+        }
         session.send(req.content).await?;
         Ok(session)
     }

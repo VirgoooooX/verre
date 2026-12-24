@@ -28,7 +28,6 @@ import {
   SettingsIcon,
   SquarePenIcon,
   SquareTerminalIcon,
-  UnplugIcon,
   XIcon,
 } from "lucide-react";
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -49,7 +48,7 @@ import { FolderBrowser } from "../FolderBrowser";
 import { useNow } from "../hooks";
 import { RenameDialog } from "../RenameDialog";
 import { projectActivityAt } from "../chat/ProjectPicker";
-import { ThreadCopyMarkdownMenuItem, ThreadDeleteMenuItem, ThreadResumeMenuItem, ThreadUnreadMenuItem, toggleThreadArchive } from "../ThreadMenuActions";
+import { ThreadConnectionMenuItem, ThreadCopyMarkdownMenuItem, ThreadDeleteMenuItem, ThreadResumeMenuItem, ThreadUnreadMenuItem, toggleThreadArchive } from "../ThreadMenuActions";
 import { Button } from "../ui/button";
 import { OverlayScrollArea } from "~/ext/ui/OverlayScrollArea";
 import {
@@ -245,12 +244,7 @@ function ThreadMenuItems({ thread }: { thread: ThreadSummary }) {
         <ScrollTextIcon />
         {t("thread.rawLog")}
       </MenuItem>
-      {thread.live ? (
-        <MenuItem onClick={() => void actions.detach(thread.id).then((done) => done && toast.info(t("thread.detached")))}>
-          <UnplugIcon />
-          {t("thread.detach")}
-        </MenuItem>
-      ) : null}
+      <ThreadConnectionMenuItem thread={thread} />
       <ThreadDeleteMenuItem thread={thread} onDelete={remove} />
     </>
   );
@@ -279,6 +273,7 @@ const ThreadRow = memo(function ThreadRow({
   const t = useT();
   const busy = needsThreadAttention(thread);
   const unread = useStore((s) => !!s.unreadCompleted[thread.id]);
+  const attaching = useStore((s) => !!s.attaching[thread.id]);
   const toggle = (event: React.SyntheticEvent) => {
     event.preventDefault();
     event.stopPropagation();
@@ -361,7 +356,9 @@ const ThreadRow = memo(function ThreadRow({
           </span>
         ) : null}
         <span className="ml-auto flex h-6 shrink-0 items-center justify-end gap-1.5 tabular-nums text-secondary-label text-xs">
-          {busy ? (
+          {attaching ? (
+            <Spinner className="size-3.5 text-muted-foreground" aria-label={t("thread.attaching")} />
+          ) : busy ? (
             <StatusLabel thread={thread} iconOnly={!!context} />
           ) : (
             <>

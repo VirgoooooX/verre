@@ -953,7 +953,7 @@ pub(crate) async fn turn(
             ));
         }
         let target = receipt.target.ok_or_else(unknown)?;
-        let thread = core.thread(&target).await?.snapshot(Some(1)).thread;
+        let thread = core.thread(&target).await?.snapshot(Some(1), false).thread;
         return Ok(TurnResult {
             thread,
             group: group(core, &g.anchor),
@@ -966,7 +966,11 @@ pub(crate) async fn turn(
     if params.content.is_empty() {
         return Err(bad_request("Message is empty"));
     }
-    let root = core.thread(&g.anchor).await?.snapshot(Some(1)).thread;
+    let root = core
+        .thread(&g.anchor)
+        .await?
+        .snapshot(Some(1), false)
+        .thread;
     let cwd = root
         .cwd
         .clone()
@@ -994,7 +998,16 @@ pub(crate) async fn turn(
     // Desktop-only history is a source of context, not a writable native session.
     // Keep it in the app conversation and bind a new resumable session for that harness.
     let target_id = match &prior_target {
-        Some(id) if core.thread(id).await?.snapshot(Some(1)).thread.resumable => Some(id.clone()),
+        Some(id)
+            if core
+                .thread(id)
+                .await?
+                .snapshot(Some(1), false)
+                .thread
+                .resumable =>
+        {
+            Some(id.clone())
+        }
         _ => None,
     };
     let replacing_readonly = prior_target.is_some() && target_id.is_none();
@@ -1022,7 +1035,7 @@ pub(crate) async fn turn(
             thread.ensure_switchable().await?;
         }
         if target_id.as_ref() == Some(id) {
-            let snapshot = thread.snapshot(Some(1));
+            let snapshot = thread.snapshot(Some(1), false);
             let same_model = params.options.get("model").is_none_or(|model| {
                 snapshot
                     .options
@@ -1168,11 +1181,14 @@ pub(crate) async fn turn(
         s.handoff_deliveries.insert(key.clone(), receipt);
     })?;
     let (summary, sent) = if let Some(t) = existing {
-        let sent = t.send(wire, None).await.map_err(|e| {
-            core.home.log(&format!("Handoff send uncertain: {e}"));
-            unknown()
-        })?;
-        (t.snapshot(Some(1)).thread, sent)
+        let sent = t
+            .send(wire, None, verre_agent_api::SendGate::default())
+            .await
+            .map_err(|e| {
+                core.home.log(&format!("Handoff send uncertain: {e}"));
+                unknown()
+            })?;
+        (t.snapshot(Some(1), false).thread, sent)
     } else {
         let (summary, _) = core
             .start_handoff_member(ThreadStartParams {
@@ -1382,6 +1398,7 @@ mod v3_tests {
                     stop_reason: StopReason::Cancelled,
                     usage: None,
                     duration_ms: None,
+                    run: verre_proto::TurnRun::default(),
                 },
             ),
         ];
@@ -1614,6 +1631,7 @@ mod roundtrip_tests {
                 sink,
                 log: Arc::new(WireLog::default()),
             });
+            req.gate.commit()?;
             session.send(req.content).await?;
             Ok(session)
         }
@@ -1745,14 +1763,17 @@ mod roundtrip_tests {
         .unwrap();
         let core = Core::new(home, registry);
         let (start, _) = core
-            .start(ThreadStartParams {
-                agent_id: "alpha".into(),
-                cwd: cwd.to_string_lossy().into(),
-                content: text("goal 735120"),
-                options: BTreeMap::new(),
-                client_message_id: None,
-                recover_only: None,
-            })
+            .start(
+                ThreadStartParams {
+                    agent_id: "alpha".into(),
+                    cwd: cwd.to_string_lossy().into(),
+                    content: text("goal 735120"),
+                    options: BTreeMap::new(),
+                    client_message_id: None,
+                    recover_only: None,
+                },
+                verre_agent_api::SendGate::default(),
+            )
             .await
             .unwrap();
         let anchor = start.id;
@@ -1872,14 +1893,17 @@ mod roundtrip_tests {
         .unwrap();
         let core = Core::new(home, registry);
         let (root, _) = core
-            .start(ThreadStartParams {
-                agent_id: "alpha".into(),
-                cwd: cwd.to_string_lossy().into(),
-                content: text("First member"),
-                options: BTreeMap::new(),
-                client_message_id: None,
-                recover_only: None,
-            })
+            .start(
+                ThreadStartParams {
+                    agent_id: "alpha".into(),
+                    cwd: cwd.to_string_lossy().into(),
+                    content: text("First member"),
+                    options: BTreeMap::new(),
+                    client_message_id: None,
+                    recover_only: None,
+                },
+                verre_agent_api::SendGate::default(),
+            )
             .await
             .unwrap();
         idle(&core, &root.id, 1).await;
@@ -1998,14 +2022,17 @@ mod roundtrip_tests {
         .unwrap();
         let core = Core::new(home, registry);
         let (start, _) = core
-            .start(ThreadStartParams {
-                agent_id: "alpha".into(),
-                cwd: cwd.to_string_lossy().into(),
-                content: text("alpha-goal-111"),
-                options: BTreeMap::new(),
-                client_message_id: None,
-                recover_only: None,
-            })
+            .start(
+                ThreadStartParams {
+                    agent_id: "alpha".into(),
+                    cwd: cwd.to_string_lossy().into(),
+                    content: text("alpha-goal-111"),
+                    options: BTreeMap::new(),
+                    client_message_id: None,
+                    recover_only: None,
+                },
+                verre_agent_api::SendGate::default(),
+            )
             .await
             .unwrap();
         let anchor = start.id;
@@ -2092,14 +2119,17 @@ mod roundtrip_tests {
         .unwrap();
         let core = Core::new(home, registry);
         let (start, _) = core
-            .start(ThreadStartParams {
-                agent_id: "alpha".into(),
-                cwd: cwd.to_string_lossy().into(),
-                content: text("hop-1-alpha"),
-                options: BTreeMap::new(),
-                client_message_id: None,
-                recover_only: None,
-            })
+            .start(
+                ThreadStartParams {
+                    agent_id: "alpha".into(),
+                    cwd: cwd.to_string_lossy().into(),
+                    content: text("hop-1-alpha"),
+                    options: BTreeMap::new(),
+                    client_message_id: None,
+                    recover_only: None,
+                },
+                verre_agent_api::SendGate::default(),
+            )
             .await
             .unwrap();
         let anchor = start.id;

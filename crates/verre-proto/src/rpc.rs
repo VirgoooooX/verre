@@ -43,6 +43,8 @@ pub enum ErrorCode {
     /// Processes started by the thread are still running; retry with `force` to end them.
     BackgroundWork,
     DeliveryUnknown,
+    /// The user took the message back before it reached the agent.
+    Cancelled,
     Internal,
 }
 
@@ -379,6 +381,9 @@ pub struct ThreadOpenParams {
     pub thread_id: String,
     /// How many of the newest items to return. Default 200.
     pub limit: Option<u32>,
+    /// Leave out the bodies of finished tool calls (`ToolContent::Omitted`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collapsed: Option<bool>,
 }
 
 /// Opening a thread also subscribes the connection to its `thread.event`s after `seq`.
@@ -399,6 +404,9 @@ pub struct ThreadOpenResult {
     pub queue: Vec<QueuedMessage>,
     #[serde(default)]
     pub compacting: bool,
+    /// Oldest first.
+    #[serde(default)]
+    pub side_answers: Vec<SideAnswer>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -430,6 +438,9 @@ pub struct ThreadItemsParams {
     #[ts(optional, type = "number")]
     pub after: Option<u64>,
     pub limit: Option<u32>,
+    /// Leave out the bodies of finished tool calls (`ToolContent::Omitted`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collapsed: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -438,6 +449,21 @@ pub struct ThreadItemsParams {
 pub struct ThreadItemsResult {
     pub items: Vec<Item>,
     pub has_more: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ThreadItemParams {
+    pub thread_id: String,
+    pub item_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ThreadItemResult {
+    pub item: Item,
 }
 
 /// Find within one thread, including history the client has not loaded.
@@ -528,6 +554,22 @@ pub struct ThreadSendParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub recover_only: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ThreadCancelSendParams {
+    /// The `clientMessageId` of a `threads.start` or `threads.send` still waiting for its answer.
+    pub client_message_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ThreadCancelSendResult {
+    /// False when the message already went to the agent or no such request is waiting.
+    pub cancelled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

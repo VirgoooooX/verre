@@ -2,13 +2,14 @@ use std::{
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 use tokio::sync::watch;
-use verre_agent_api::{AgentError, Result};
-use verre_proto::{rpc::*, PROTOCOL_VERSION};
+use verre_agent_api::{AgentError, Result, SendGate};
+use verre_proto::{rpc::*, ContentBlock, ThreadSummary, PROTOCOL_VERSION};
 
 use super::{
     auth::{self, Client},
@@ -18,6 +19,7 @@ use crate::{
     attachments, bad_request, files, internal,
     service::{in_project, project_directory},
     sessions::Thread,
+    Core,
 };
 
 #[derive(Default)]
@@ -73,6 +75,61 @@ impl StartReceipts {
         let (sender, receipt) = watch::channel(None);
         receipts.push_back((key, receipt.clone()));
         Ok((receipt, Some(sender)))
+    }
+}
+
+/// Messages on their way to an agent, so that the client that sent one can take it back.
+#[derive(Default)]
+pub(super) struct Sending(Mutex<HashMap<MessageKey, SendGate>>);
+
+struct SendingMessage {
+    sending: Arc<Sending>,
+    key: Option<MessageKey>,
+    gate: SendGate,
+    since: Instant,
+}
+
+impl Sending {
+    fn begin(self: &Arc<Self>, key: Option<MessageKey>) -> SendingMessage {
+        let gate = key.clone().map_or_else(SendGate::default, |key| {
+            self.0.lock().unwrap().entry(key).or_default().clone()
+        });
+        SendingMessage {
+            sending: self.clone(),
+            key,
+            gate,
+            since: Instant::now(),
+        }
+    }
+
+    fn cancel(&self, key: &MessageKey) -> bool {
+        let gate = self.0.lock().unwrap().get(key).cloned();
+        gate.is_some_and(|gate| gate.cancel())
+    }
+}
+
+impl SendingMessage {
+    /// Records why a message took long or failed, never what it said.
+    fn log<T>(&self, core: &Core, target: &str, result: &Result<T>) {
+        const SLOW: Duration = Duration::from_secs(5);
+        let elapsed = self.since.elapsed();
+        let ms = elapsed.as_millis();
+        match result {
+            Err(error) => core.home.log(&format!(
+                "Sending to {target} failed after {ms} ms: {:?}: {error}",
+                error.code
+            )),
+            Ok(_) if elapsed >= SLOW => core.home.log(&format!("Sending to {target} took {ms} ms")),
+            Ok(_) => {}
+        }
+    }
+}
+
+impl Drop for SendingMessage {
+    fn drop(&mut self) {
+        if let Some(key) = &self.key {
+            self.sending.0.lock().unwrap().remove(key);
+        }
     }
 }
 
@@ -141,6 +198,29 @@ impl Connection {
         }
         replay
     }
+}
+
+async fn start(
+    core: &Arc<Core>,
+    params: ThreadStartParams,
+    sending: &SendingMessage,
+) -> Result<(ThreadSummary, Arc<Thread>)> {
+    let agent = params.agent_id.clone();
+    let result = core.start(params, sending.gate.clone()).await;
+    sending.log(core, &agent, &result);
+    result
+}
+
+async fn send(
+    core: &Core,
+    thread: &Arc<Thread>,
+    content: Vec<ContentBlock>,
+    attempt: Option<MessageKey>,
+    sending: &SendingMessage,
+) -> Result<bool> {
+    let result = thread.send(content, attempt, sending.gate.clone()).await;
+    sending.log(core, &thread.summary().id, &result);
+    result
 }
 
 pub(super) async fn dispatch(
@@ -250,7 +330,13 @@ async fn call(
         "threads.active" => output(core.active_threads()?),
         "threads.open" => {
             let params: ThreadOpenParams = parse(params)?;
-            let (snapshot, thread) = core.open(&params.thread_id, params.limit).await?;
+            let (snapshot, thread) = core
+                .open(
+                    &params.thread_id,
+                    params.limit,
+                    params.collapsed.unwrap_or(false),
+                )
+                .await?;
             connection.subscribe(params.thread_id, thread, snapshot.seq);
             output(snapshot)
         }
@@ -262,7 +348,19 @@ async fn call(
         "threads.items" => {
             let params: ThreadItemsParams = parse(params)?;
             let thread = core.thread(&params.thread_id).await?;
-            output(thread.items(params.before, params.after, params.limit))
+            output(thread.items(
+                params.before,
+                params.after,
+                params.limit,
+                params.collapsed.unwrap_or(false),
+            ))
+        }
+        "threads.item" => {
+            let params: ThreadItemParams = parse(params)?;
+            let thread = core.thread(&params.thread_id).await?;
+            output(ThreadItemResult {
+                item: thread.full_item(&params.item_id)?,
+            })
         }
         "threads.find" => {
             let params: ThreadFindParams = parse(params)?;
@@ -287,8 +385,11 @@ async fn call(
             }
             let device = client.device_key().to_owned();
             let (summary, thread) = if let Some(key) = key {
-                let (mut receipt, sender) = state.starts.reserve(key, recover_only)?;
+                let (mut receipt, sender) = state.starts.reserve(key.clone(), recover_only)?;
+                let mut gate = SendGate::default();
                 if let Some(sender) = sender {
+                    let sending = state.sending.begin(Some(key));
+                    gate = sending.gate.clone();
                     let core = core.clone();
                     let mut stopping = state.stopping.clone();
                     tokio::spawn(async move {
@@ -299,24 +400,28 @@ async fn call(
                             }
                             result = async {
                                 params.content = attachments::resolve_message(&core, &device, params.content).await?;
-                                core.start(params).await.map(|(summary, _)| summary.id)
+                                start(&core, params, &sending).await.map(|(summary, _)| summary.id)
                             } => result,
                         };
                         sender.send_replace(Some(result));
                     });
                 }
-                let outcome = receipt
-                    .wait_for(Option::is_some)
-                    .await
-                    .map_err(|_| delivery_unknown())?
-                    .clone();
+                let outcome = gate
+                    .unless_cancelled(async {
+                        receipt
+                            .wait_for(Option::is_some)
+                            .await
+                            .map(|outcome| outcome.clone())
+                            .map_err(|_| delivery_unknown())
+                    })
+                    .await?;
                 let id = outcome.ok_or_else(delivery_unknown)??;
                 let thread = core.thread(&id).await?;
-                (thread.snapshot(Some(1)).thread, thread)
+                (thread.snapshot(Some(1), false).thread, thread)
             } else {
                 params.content =
                     attachments::resolve_message(core, &device, params.content).await?;
-                core.start(params).await?
+                start(core, params, &state.sending.begin(None)).await?
             };
             connection.subscribe(summary.id.clone(), thread, 0);
             output(ThreadResult { thread: summary })
@@ -324,7 +429,7 @@ async fn call(
         "threads.fork" => {
             let params: ThreadForkParams = parse(params)?;
             let (summary, thread) = core.fork_thread(params).await?;
-            let seq = thread.snapshot(Some(1)).seq;
+            let seq = thread.snapshot(Some(1), false).seq;
             connection.subscribe(summary.id.clone(), thread, seq);
             output(ThreadResult { thread: summary })
         }
@@ -335,6 +440,11 @@ async fn call(
         }
         "threads.rewindFiles" => output(core.rewind_thread_files(parse(params)?).await?),
         "threads.sideQuestion" => output(core.side_question(parse(params)?).await?),
+        "threads.clearSideAnswers" => {
+            let params: ThreadIdParams = parse(params)?;
+            core.thread(&params.thread_id).await?.clear_side_answers();
+            empty()
+        }
         "threads.send" => {
             let mut params: ThreadSendParams = parse(params)?;
             let recover_only = params.recover_only.unwrap_or_default();
@@ -359,10 +469,12 @@ async fn call(
                     }
                 }
             }
+            let sending = state.sending.begin(key.clone());
             params.content =
                 attachments::resolve_message(core, client.device_key(), params.content).await?;
             let thread = core.thread(&params.thread_id).await?;
             let sent = if let Some(key) = key {
+                let core = core.clone();
                 let mut stopping = state.stopping.clone();
                 tokio::spawn(async move {
                     tokio::select! {
@@ -370,18 +482,25 @@ async fn call(
                         _ = stopping.wait_for(|stopping| *stopping) => {
                             Err(AgentError::new(ErrorCode::Busy, "Verre is shutting down"))
                         }
-                        result = thread.send(params.content, Some(key)) => result,
+                        result = send(&core, &thread, params.content, Some(key), &sending) => result,
                     }
                 })
                 .await
                 .map_err(internal)??
             } else {
-                thread.send(params.content, None).await?
+                send(core, &thread, params.content, None, &sending).await?
             };
             if sent {
                 core.wake_archived_thread(&params.thread_id);
             }
             empty()
+        }
+        "threads.cancelSend" => {
+            let params: ThreadCancelSendParams = parse(params)?;
+            let key = (client.device_key().to_owned(), params.client_message_id);
+            output(ThreadCancelSendResult {
+                cancelled: state.sending.cancel(&key),
+            })
         }
         "threads.cancelQueued" => {
             let params: ThreadQueueCancelParams = parse(params)?;
@@ -439,6 +558,11 @@ async fn call(
         "threads.acknowledgeFailure" => output(ThreadResult {
             thread: core.acknowledge_failure(parse(params)?)?,
         }),
+        "threads.attach" => {
+            let params: ThreadIdParams = parse(params)?;
+            core.thread(&params.thread_id).await?.resume().await?;
+            empty()
+        }
         "threads.detach" => {
             let params: ThreadDetachParams = parse(params)?;
             core.thread(&params.thread_id)

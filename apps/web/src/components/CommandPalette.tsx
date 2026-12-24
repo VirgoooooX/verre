@@ -21,6 +21,7 @@ import {
   SquarePenIcon,
   SquareTerminalIcon,
   SunIcon,
+  PlugIcon,
   UnplugIcon,
 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
@@ -28,7 +29,7 @@ import { client } from "~/api/client";
 import type { SearchHit, ThreadSummary } from "~/api/types";
 import { ensureLocale, loadedTranslations, useT } from "~/i18n";
 import { exportThreadAsMarkdown } from "~/lib/exportThread";
-import { copyThreadMarkdown } from "./ThreadMenuActions";
+import { canAttach, copyThreadMarkdown } from "./ThreadMenuActions";
 import { relativeTime, samePath } from "~/lib/format";
 import { binding, formatShortcut } from "~/lib/keyboard";
 import { canonicalBadgeThreadId } from "~/lib/notifications";
@@ -118,6 +119,7 @@ export function CommandPalette() {
   const t = useT();
   const open = useStore((s) => s.paletteOpen);
   const threads = useStore((s) => s.threads);
+  const handoffGroups = useStore((s) => s.handoffGroups);
   const openThreads = useStore((s) => s.open);
   const route = useStore((s) => s.route);
   const local = useIsLocalDesktop();
@@ -237,6 +239,8 @@ export function CommandPalette() {
     const activeThreadId = route.view === "thread" ? route.threadId : null;
     const activeOpen = activeThreadId ? openThreads[activeThreadId] : undefined;
     const activeSummary = activeThreadId ? (threads[activeThreadId] ?? activeOpen?.summary) : undefined;
+    const connectionThreadId = activeThreadId ? (handoffGroups[activeThreadId]?.active ?? activeThreadId) : null;
+    const connectionSummary = connectionThreadId ? threads[connectionThreadId] : undefined;
     const activeAgent = activeSummary ? agents.find((a) => a.id === activeSummary.agentId) : undefined;
     const activeCwd = activeSummary?.cwd?.trim() ? activeSummary.cwd : null;
 
@@ -405,7 +409,21 @@ export function CommandPalette() {
                   },
                 ]
               : []),
-            ...(activeSummary.live
+            ...(connectionSummary && canAttach(connectionSummary)
+              ? [
+                  {
+                    key: "attach",
+                    icon: <PlugIcon className="size-4 text-muted-foreground" />,
+                    title: t("thread.attach"),
+                    keywords: "attach resume connect",
+                    run: () => {
+                      close();
+                      if (connectionThreadId) void actions.attach(connectionThreadId);
+                    },
+                  },
+                ]
+              : []),
+            ...(connectionSummary?.live
               ? [
                   {
                     key: "detach",
@@ -414,7 +432,7 @@ export function CommandPalette() {
                     keywords: "detach release process 释放 进程",
                     run: () => {
                       close();
-                      void actions.detach(activeThreadId).then((done) => done && toast.info(t("thread.detached")));
+                      void actions.detach(connectionThreadId ?? activeThreadId).then((done) => done && toast.info(t("thread.detached")));
                     },
                   },
                 ]
@@ -474,7 +492,7 @@ export function CommandPalette() {
       { label: t("palette.recent"), entries: recent },
       { label: t("palette.actions"), entries: commands },
     ];
-  }, [search, commandsOnly, hits, threads, openThreads, route, local, t, visible, showInternal, agents, projects, app, query, themeId, customThemes, previewMode, projectPath, selectedProject]);
+  }, [search, commandsOnly, hits, threads, handoffGroups, openThreads, route, local, t, visible, showInternal, agents, projects, app, query, themeId, customThemes, previewMode, projectPath, selectedProject]);
 
   const flat = sections.flatMap((section) => section.entries);
   const selectedIndex = flat.length === 0 ? 0 : Math.min(active, flat.length - 1);

@@ -141,6 +141,7 @@ impl Agent for CodexAgent {
                 history_edit: self.history_edit_capabilities(),
                 side_question: true,
                 manual_compaction: true,
+                side_question_history: false,
                 mention_targets: true,
                 session_management: verre_proto::SessionManagement {
                     rename: true,
@@ -325,8 +326,11 @@ impl Agent for CodexAgent {
     async fn start(&self, req: StartRequest, sink: EventSink) -> Result<Arc<dyn Session>> {
         let content = mapping::without_file_hints(req.content);
         let goal = session::parse_new_goal(&content)?;
-        let app = self.app().await?;
-        let catalog = catalog::Catalog::load(&app, Some(&req.cwd)).await?;
+        let app = req.gate.unless_cancelled(self.app()).await?;
+        let catalog = req
+            .gate
+            .unless_cancelled(catalog::Catalog::load(&app, Some(&req.cwd)))
+            .await?;
         let input = catalog.input(content.clone())?;
         let (params, turn_options) = catalog.start_params(&req.cwd, &req.options)?;
         let response = app.call("thread/start", params).await?;
@@ -334,7 +338,9 @@ impl Agent for CodexAgent {
             .ok_or_else(|| unavailable("Codex returned a thread without an id"))?;
         let live = Live::register(app, id, Some(req.cwd.clone()), sink, catalog)?;
         live.hydrate(&response, 0, &req.options);
-        let started = if let Some(objective) = goal {
+        let started = if let Err(cancelled) = req.gate.commit() {
+            Err(cancelled)
+        } else if let Some(objective) = goal {
             live.activate_goal(
                 &objective,
                 false,

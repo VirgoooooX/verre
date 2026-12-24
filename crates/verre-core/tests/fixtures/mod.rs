@@ -18,6 +18,7 @@ pub(crate) struct Fake {
     pub cwd: PathBuf,
     pub prompts: Arc<Mutex<Vec<Vec<ContentBlock>>>>,
     pub attaches: AtomicUsize,
+    pub hold_attach: AtomicBool,
     pub detaches: Arc<AtomicUsize>,
     pub shutdowns: AtomicUsize,
     pub background: Arc<AtomicBool>,
@@ -71,6 +72,7 @@ impl Agent for Fake {
                 image_input: true,
                 history_edit: self.history_edit_capabilities(),
                 side_question: true,
+                side_question_history: true,
                 mention_targets: true,
                 session_management: SessionManagement {
                     delete: true,
@@ -241,6 +243,28 @@ impl Agent for Fake {
                 )
             })
             .collect();
+        if native_id == "readonly" {
+            items.push(draft(
+                "large-tool",
+                ItemKind::ToolCall(ToolCall {
+                    call_id: "large-tool".into(),
+                    kind: ToolKind::Execute,
+                    name: Some("test shell".into()),
+                    title: "Long completed output".into(),
+                    status: ToolStatus::Completed,
+                    input: Some(serde_json::json!({"command":"test"})),
+                    output: None,
+                    content: vec![ToolContent::Terminal {
+                        command: Some("test".into()),
+                        cwd: None,
+                        output: "output line\n".repeat(400),
+                        exit_code: Some(0),
+                    }],
+                    locations: Vec::new(),
+                    child_thread_ids: Vec::new(),
+                }),
+            ));
+        }
         if matches!(native_id, "history" | "external-child") {
             let path = if native_id == "history" {
                 self.history_path.clone()
@@ -324,6 +348,9 @@ impl Agent for Fake {
         _: Option<&Path>,
         sink: EventSink,
     ) -> Result<Arc<dyn Session>> {
+        while self.hold_attach.load(Ordering::Relaxed) {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
         self.attaches.fetch_add(1, Ordering::Relaxed);
         Ok(Arc::new(self.session(id, sink)))
     }
@@ -435,6 +462,7 @@ impl FakeSession {
                     ],
                 },
                 blocking: true,
+                expires_at: None,
                 resolution: None,
             }),
         );
@@ -462,6 +490,7 @@ impl FakeSession {
                 stop_reason,
                 usage: None,
                 duration_ms: None,
+                run: verre_proto::TurnRun::default(),
             },
         );
     }
@@ -540,6 +569,7 @@ impl Session for FakeSession {
                     ..Default::default()
                 }),
                 duration_ms: Some(4_000),
+                run: verre_proto::TurnRun::default(),
             },
         );
         for _ in 0..2 {
@@ -550,8 +580,9 @@ impl Session for FakeSession {
         Ok(())
     }
 
-    async fn side_question(&self, question: &str) -> Result<String> {
-        Ok(format!("Side answer: {question}"))
+    async fn side_question(&self, question: &str, earlier: &[SideAnswer]) -> Result<String> {
+        let earlier: Vec<_> = earlier.iter().map(|side| side.question.as_str()).collect();
+        Ok(format!("Side answer: {question} after {earlier:?}"))
     }
 
     async fn detach(&self) {

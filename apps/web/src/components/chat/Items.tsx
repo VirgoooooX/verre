@@ -27,26 +27,30 @@ import {
   XIcon,
 } from "lucide-react";
 import { memo, useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { Item, ItemOf, ToolKind } from "~/api/types";
+import type { ConfigOption, Item, ItemOf, ToolKind } from "~/api/types";
 import { AnswerStats } from "~/ext/answer-stats/AnswerStats";
 import { usePrefs } from "~/state/prefs";
 import { questionIdentity } from "./questionProgress";
 import { QuestionPanel } from "~/ext/questions/QuestionPanel";
 import { htmlLangTag, type Translate, useLang, useT } from "~/i18n";
-import { clockTime, formatDuration, formatTokens } from "~/lib/format";
+import { clockTime, formatDuration, formatTokens, startTime } from "~/lib/format";
 import { cn, copyText } from "~/lib/utils";
 import { actions, useStore } from "~/state/store";
 import { AgentIcon } from "../AgentIcon";
 import { Button } from "../ui/button";
-import { Tip } from "../ui/overlay";
+import { Popover, PopoverPopup, PopoverTrigger, Tip } from "../ui/overlay";
 import { Kbd, Spinner } from "../ui/primitives";
 import { ChildOutcome, exitCodeOf } from "./ChildOutcome";
 import { Markdown } from "./Markdown";
+import { recordedLabel } from "./optionChoices";
 import { useUnobservedBefore } from "./threadContext";
 import { useFindReveal } from "./threadFind";
-import { DiffBlock, JsonBlock, TerminalBlock, TextBlock, diffStats } from "./ToolDetails";
+import { diffStats } from "./diffLines";
+import { DiffBlock, JsonBlock, TerminalBlock, TextBlock } from "./ToolDetails";
 import { WorkLogDetails, WorkLogRow } from "./WorkLog";
-import { subagentActivity, subagentItems } from "./subagent";
+import { omittedBody, subagentActivity, subagentItems } from "./subagent";
+import { ToolBodyLoader } from "./toolBody";
+import type { TurnMeta } from "./turnMeta";
 
 const toolIcons: Record<ToolKind, typeof WrenchIcon> = {
   read: FileTextIcon,
@@ -142,7 +146,7 @@ export const UserMessage = memo(function UserMessage({
         <div className="flex max-w-[80%] flex-wrap justify-end gap-1.5">
           {images.map((image, index) => {
             if (image.type !== "image") return null;
-            const uri = image.uri && /^(?:https?:|data:image\/)/i.test(image.uri) ? image.uri : undefined;
+            const uri = image.uri && /^(?:https?:|blob:|data:image\/)/i.test(image.uri) ? image.uri : undefined;
             const src = image.data ? `data:${image.mimeType};base64,${image.data}` : uri;
             if (!src) return null;
             return (
@@ -307,9 +311,11 @@ function toolTitle(item: ItemOf<"tool_call">) {
     const lines = unwrapShell(item.title).split("\n").filter((line) => line.trim());
     return lines.length > 1 ? `${lines[0]} …` : (lines[0] ?? item.title);
   }
-  const diffs = item.content.filter((block) => block.type === "diff");
-  if (item.kind === "edit" && diffs.length > 0 && !/[./\\]/.test(item.title)) {
-    const names = diffs.map((block) => (block as { path: string }).path.split(/[\\/]/).at(-1) ?? block.path);
+  const paths = item.content.flatMap((block) =>
+    block.type === "diff" ? [block.path] : block.type === "omitted" ? block.files.map((file) => file.path) : [],
+  );
+  if (item.kind === "edit" && paths.length > 0 && !/[./\\]/.test(item.title)) {
+    const names = paths.map((path) => path.split(/[\\/]/).at(-1) ?? path);
     return `${item.title} · ${names.slice(0, 3).join(", ")}${names.length > 3 ? ` +${names.length - 3}` : ""}`;
   }
   return item.title;
@@ -326,7 +332,7 @@ function toolSummary(item: ItemOf<"tool_call">) {
   );
 }
 
-export const ToolCallRow = memo(function ToolCallRow({ item }: { item: ItemOf<"tool_call"> }) {
+export const ToolCallRow = memo(function ToolCallRow({ item, threadId, nativeItemId }: { item: ItemOf<"tool_call">; threadId: string; nativeItemId?: string }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const [showRaw, setShowRaw] = useState(false);
@@ -337,6 +343,7 @@ export const ToolCallRow = memo(function ToolCallRow({ item }: { item: ItemOf<"t
   const exitCode = failed ? exitCodeOf(item) : null;
   const steps = useMemo(() => subagentItems(item), [item]);
   const activity = steps && !open && running ? subagentActivity(steps) : "";
+  const omitted = !!omittedBody(item);
   const expandable = item.content.length > 0 || item.input !== null || item.output !== null;
   return (
     <div>
@@ -364,7 +371,8 @@ export const ToolCallRow = memo(function ToolCallRow({ item }: { item: ItemOf<"t
       >
         {open ? (
           <WorkLogDetails>
-            {steps?.length ? <SubagentSteps steps={steps} /> : null}
+            {omitted ? <ToolBodyLoader threadId={threadId} itemIds={[nativeItemId ?? item.id]} /> : null}
+            {steps?.length ? <SubagentSteps steps={steps} threadId={threadId} /> : null}
             {(steps?.length && !failed ? [] : item.content).map((block, index) => {
               switch (block.type) {
                 case "terminal":
@@ -411,7 +419,7 @@ export const ToolCallRow = memo(function ToolCallRow({ item }: { item: ItemOf<"t
   );
 });
 
-function SubagentSteps({ steps: latest }: { steps: Item[] }) {
+function SubagentSteps({ steps: latest, threadId }: { steps: Item[]; threadId: string }) {
   const steps = useDeferredValue(latest);
   const ref = useRef<HTMLDivElement>(null);
   const following = useRef(true);
@@ -438,7 +446,7 @@ function SubagentSteps({ steps: latest }: { steps: Item[] }) {
           case "reasoning":
             return <Reasoning key={step.id} item={step} />;
           case "tool_call":
-            return <ToolCallRow key={step.id} item={step} />;
+            return <ToolCallRow key={step.id} item={step} threadId={threadId} />;
           case "notice":
             return <NoticeRow key={step.id} item={step} />;
           default:
@@ -509,6 +517,7 @@ function resolutionLabel(item: ItemOf<"request">, t: Translate) {
   const resolution = item.resolution;
   if (!resolution) return null;
   if (resolution.type === "cancelled") return t("request.cancelled");
+  if (resolution.type === "timed_out") return t("request.timedOut");
   if (resolution.type === "answered") {
     const answers = Object.values(resolution.answers).flat().join(", ");
     return answers ? `${t("request.answered")}: ${answers}` : t("request.answered");
@@ -522,6 +531,7 @@ export const RequestItem = memo(function RequestItem({ item, threadId }: { item:
   if (item.resolution) {
     const rejected =
       item.resolution.type === "cancelled" ||
+      item.resolution.type === "timed_out" ||
       (item.resolution.type === "selected" &&
         item.body.type === "permission" &&
         item.body.options.find((o) => o.id === (item.resolution as { optionId: string }).optionId)?.kind.startsWith("reject"));
@@ -547,7 +557,9 @@ export const RequestItem = memo(function RequestItem({ item, threadId }: { item:
       <div className="flex items-start gap-2.5 px-3.5 pt-3">
         <ShieldQuestionIcon className="mt-0.5 size-4 shrink-0 text-warning-foreground" />
         <div className="min-w-0 flex-1">
-          <div className="text-xs font-medium text-warning-foreground">{t("request.waiting")}</div>
+          <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-xs font-medium text-warning-foreground">
+            <span>{t("request.waiting")}</span>
+          </div>
           <div className="mt-0.5 text-sm font-medium text-foreground">{item.title}</div>
           {item.detail ? (
             <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg border bg-background/70 px-2.5 py-1.5 font-mono text-xs text-foreground/90">
@@ -677,6 +689,8 @@ export const AnswerFooter = memo(function AnswerFooter({
 export const TurnEnd = memo(function TurnEnd({
   item,
   threadId,
+  turn,
+  options,
   answerText,
   isLast,
   onFork,
@@ -684,12 +698,15 @@ export const TurnEnd = memo(function TurnEnd({
 }: {
   item: ItemOf<"turn_end">;
   threadId?: string;
+  turn?: TurnMeta;
+  options?: ConfigOption[];
   answerText?: string;
   isLast?: boolean;
   onFork?: () => void;
   forkLabel?: string;
 }) {
   const t = useT();
+  const lang = useLang();
   const forkText = forkLabel ?? t("item.forkFromHere");
   const showStats = usePrefs((s) => s.showAnswerStats);
   const stopLabel = item.stopReason !== "end_turn" ? t(`item.stop.${item.stopReason}`) : null;
@@ -698,10 +715,21 @@ export const TurnEnd = memo(function TurnEnd({
     item.usage && (item.usage.input != null || item.usage.output != null)
       ? t("item.turnTokens", { input: formatTokens(item.usage.input), output: formatTokens(item.usage.output) })
       : null;
+  const { model, effort, thinkingMs } = item.run ?? {};
+  const setup = [
+    model && recordedLabel(options?.find((option) => option.category === "model"), model),
+    effort && recordedLabel(options?.find((option) => option.category === "thought_level"), effort),
+  ].filter(Boolean).join(" · ");
+  const started = turn?.startedAt != null ? t("item.turnStarted", { time: startTime(turn.startedAt, htmlLangTag(lang)) }) : null;
+  const details = [
+    [started, duration && t("item.turnTook", { duration })].filter(Boolean).join(" · "),
+    thinkingMs ? t("item.turnThinking", { duration: formatDuration(Math.max(1000, thinkingMs)) }) : "",
+    tokens ?? "",
+  ].filter(Boolean);
   const hasCopy = !!answerText?.trim();
-  if (!stopLabel && !duration && !tokens && !hasCopy && !onFork) return null;
+  if (!stopLabel && !setup && !duration && !tokens && !hasCopy && !onFork) return null;
 
-  const meta = duration ?? tokens;
+  const meta = [turn?.changed ? setup : "", duration ?? tokens ?? ""].filter(Boolean).join(" · ") || setup;
   return (
     <div className="group/turn-footer flex flex-wrap items-center gap-x-2 gap-y-0 px-0.5 pt-0.5 text-xs tabular-nums text-muted-foreground/75">
       {stopLabel ? (
@@ -726,16 +754,23 @@ export const TurnEnd = memo(function TurnEnd({
           ) : null}
         </div>
       ) : null}
-      {showStats && (duration || item.usage?.input != null || item.usage?.output != null) ? (
-        <AnswerStats item={item} threadId={threadId} />
+      {showStats && (meta || setup) ? (
+        <AnswerStats item={item} threadId={threadId} setup={setup} showSetup={!!turn?.changed} started={started} thinking={thinkingMs ? t("item.turnThinking", { duration: formatDuration(Math.max(1000, thinkingMs)) }) : null} />
       ) : meta ? (
-        duration && tokens ? (
-          <Tip label={tokens}>
-            <span className="cursor-default select-none">{duration}</span>
-          </Tip>
-        ) : (
-          <span className="select-none">{meta}</span>
-        )
+        <Popover>
+          <PopoverTrigger
+            openOnHover
+            delay={200}
+            aria-label={`${t("item.turnDetails")}: ${meta}`}
+            className="cursor-pointer select-none rounded-sm outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-popup-open:text-foreground pointer-coarse:-my-2 pointer-coarse:py-2"
+          >
+            {meta}
+          </PopoverTrigger>
+          <PopoverPopup side="top" className="gap-0.5 px-3 py-2 text-xs tabular-nums text-muted-foreground">
+            {setup ? <span className="font-medium text-foreground">{setup}</span> : null}
+            {details.map((line) => <span key={line}>{line}</span>)}
+          </PopoverPopup>
+        </Popover>
       ) : null}
     </div>
   );

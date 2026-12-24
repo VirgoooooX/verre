@@ -137,6 +137,7 @@ async fn test() {
                     },
                 ],
                 options: BTreeMap::new(),
+                gate: Default::default(),
             },
             sink,
         )
@@ -238,7 +239,7 @@ async fn test() {
         };
         if step == "always" {
             assert_eq!(
-                session.side_question("What now?").await.unwrap(),
+                session.side_question("What now?", &[]).await.unwrap(),
                 "Side answer"
             );
             let checkpoint = prompt_id.as_deref().unwrap();
@@ -276,6 +277,7 @@ async fn test() {
                     stop_reason: StopReason::EndTurn,
                     duration_ms: Some(123),
                     usage: Some(usage),
+                    ..
                 } => {
                     assert_eq!(usage.input, Some(7));
                     assert_eq!(item.turn_id.as_deref(), Some(ASSISTANT_ID));
@@ -353,11 +355,15 @@ async fn test() {
     assert_eq!(unavailable.error.as_deref(), Some("No checkpoint"));
     assert!(unavailable.files_changed.is_empty());
     assert_eq!(
-        session.side_question("And then?").await.unwrap(),
+        session.side_question("And then?", &[]).await.unwrap(),
         "Side answer"
     );
     assert_eq!(
-        session.side_question("no answer").await.unwrap_err().code,
+        session
+            .side_question("no answer", &[])
+            .await
+            .unwrap_err()
+            .code,
         ErrorCode::Internal
     );
     assert!(session

@@ -80,7 +80,7 @@ function SpeedHairline({ rate }: { rate: number }) {
   );
 }
 
-export function AnswerStats({ item, threadId }: { item: ItemOf<"turn_end">; threadId?: string }) {
+export function AnswerStats({ item, threadId, setup, showSetup, started, thinking }: { item: ItemOf<"turn_end">; threadId?: string; setup?: string; showSetup?: boolean; started?: string | null; thinking?: string | null }) {
   const t = useT();
   const locale = htmlLangTag(useLang());
   const input = item.usage?.input ?? null;
@@ -106,6 +106,7 @@ export function AnswerStats({ item, threadId }: { item: ItemOf<"turn_end">; thre
   return (
     <Popover>
       <PopoverTrigger openOnHover className="-mx-1 min-h-6 cursor-pointer whitespace-nowrap rounded-sm px-1 text-left text-xs/none text-muted-foreground hover:bg-accent/60 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring data-[popup-open]:bg-accent/60 pointer-coarse:min-h-11">
+        {setup && (showSetup || (duration == null && speedText == null && fallbackTokens == null)) ? <span>{setup}{duration != null || speedText != null || fallbackTokens != null ? " · " : ""}</span> : null}
         {duration != null || speedText != null || fallbackTokens != null ? (
           <>
             {duration}
@@ -117,7 +118,7 @@ export function AnswerStats({ item, threadId }: { item: ItemOf<"turn_end">; thre
             )}
           </>
         ) : (
-          t("answerStats.title")
+          setup ? null : t("answerStats.title")
         )}
       </PopoverTrigger>
       <PopoverPopup side="top" align="start" initialFocus={false} className="w-60 max-w-[calc(100vw-2rem)] overflow-hidden p-0">
@@ -125,6 +126,13 @@ export function AnswerStats({ item, threadId }: { item: ItemOf<"turn_end">; thre
           <span className="font-medium text-xs text-foreground">{t("answerStats.title")}</span>
         </div>
         <div className="divide-y divide-border/50">
+          {setup || started || thinking ? (
+            <div className="flex flex-col gap-1 px-3 py-2.5 text-xs">
+              {setup ? <span className="font-medium text-foreground">{setup}</span> : null}
+              {started ? <span className="text-muted-foreground">{started}</span> : null}
+              {thinking ? <span className="text-muted-foreground">{thinking}</span> : null}
+            </div>
+          ) : null}
           {hasTokenSection ? (
             <div className="flex flex-col gap-1.5 px-3 py-2.5 text-xs tabular-nums">
               {tokenRows.map(([label, value]) => (

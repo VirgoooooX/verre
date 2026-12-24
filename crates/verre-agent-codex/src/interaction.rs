@@ -210,6 +210,7 @@ impl Pending {
                     detail,
                     body,
                     blocking: true,
+                    expires_at: None,
                     resolution: None,
                 }),
             },
@@ -323,6 +324,7 @@ pub(crate) fn async_questions(message: &Value, turn: Option<&str>) -> Option<Ite
             detail: None,
             body: RequestBody::Questions { questions },
             blocking: false,
+            expires_at: None,
             resolution: None,
         }),
     })

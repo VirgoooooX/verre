@@ -34,3 +34,15 @@ test("small file edit keeps full context without extra hunk header", () => {
     { kind: "ctx", text: "c" },
   ]);
 });
+
+test("collapsed tool file counts match rendered large diffs", () => {
+  const oldText = "line\n".repeat(2500);
+  const variants = [oldText, "line\n".repeat(1250) + "changed\n" + "line\n".repeat(1249), "other\n".repeat(2500)];
+  const expected = [{ additions: 0, deletions: 0 }, { additions: 1, deletions: 1 }, { additions: 2500, deletions: 2500 }];
+  variants.forEach((newText, index) => {
+    const full = diffStats([{ type: "diff", path: "big.rs", oldText, newText, unified: null }]);
+    assert.deepEqual(full, expected[index]);
+    const collapsed = diffStats([{ type: "omitted", files: [{ path: "big.rs", ...expected[index] }], exitCode: null, subagent: false }]);
+    assert.deepEqual(collapsed, full);
+  });
+});

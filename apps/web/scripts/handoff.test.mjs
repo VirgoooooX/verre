@@ -91,6 +91,23 @@ test("the shared timeline keeps message and turn identities across paging and ov
   assert.equal(paged.origins.get(before[1].id).item, sameId);
 });
 
+test("collapsed tool bodies are restored to their own native member with stable display identity", () => {
+  const group = { anchor: source.id, active: target.id, members: [source.id, target.id], markers: [] };
+  const tool = { id: "same-tool", ordinal: 2, turnId: "turn", ts: 200, type: "tool_call", status: "completed",
+    content: [{ type: "omitted", files: [], exitCode: 0, subagent: false }] };
+  const a = { summary: { ...source, createdAt: 100 }, items: [tool], hasMore: true };
+  const b = { summary: { ...target, createdAt: 200 }, items: [tool] };
+  const first = projectHistory(group, [a, b]);
+  const originA = first.origins.get(first.thread.items[0].id);
+  const originB = first.origins.get(first.thread.items[1].id);
+  assert.deepEqual([originA.thread.id, originA.item.id], [source.id, "same-tool"]);
+  assert.deepEqual([originB.thread.id, originB.item.id], [target.id, "same-tool"]);
+  const restored = projectHistory(group, [{...a, items: [{...tool, content: [{type: "text", text: "only A"}]}]}, b]);
+  assert.deepEqual(restored.thread.items.map(i => i.id), first.thread.items.map(i => i.id));
+  assert.equal(restored.thread.items[0].content[0].text, "only A");
+  assert.equal(restored.thread.items[1].content[0].type, "omitted");
+});
+
 test("logical timeline includes tool calls, streaming reasoning, and compaction from linked sessions", () => {
   const rows = logicalRows([
     { summary: { ...source, createdAt: 100 }, items: [

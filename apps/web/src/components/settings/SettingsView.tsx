@@ -1962,12 +1962,16 @@ function NotificationsSection() {
   const modeLabel = (mode: NotificationMode) => t(`settings.notificationsMode.${mode}`);
   const patchNotif = (patch: Partial<NotificationSettings>) => void update({ notifications: patch });
   const testAlert = () => {
-    unlockNotificationAudio();
     if (alertsOff) {
       toast.info(t("settings.notificationsTestOff"));
       return;
     }
-    if (hasSound(notif.mode)) void playNotificationChime("complete");
+    if (hasSound(notif.mode)) {
+      void playNotificationChime("complete").then((result) => {
+        if (result === "failed") toast.error(t("settings.notificationsTestSoundFailed"));
+        if (result === "scheduled" && notif.mode === "sound") toast.success(t("settings.notificationsTestSound"));
+      });
+    }
     if (hasPopup(notif.mode)) {
       if (!remoteClient) {
         void client()
@@ -1979,8 +1983,6 @@ function NotificationsSection() {
       } else {
         toast.info(t("settings.notificationsTestHost"));
       }
-    } else if (notif.mode === "sound") {
-      toast.success(t("settings.notificationsTestSound"));
     }
   };
   return (

@@ -8,7 +8,8 @@ import { toast } from "~/state/toast";
 import { AgentIcon } from "~/components/AgentIcon";
 import { Menu, MenuGroupLabel, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger, Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/overlay";
 import { Spinner } from "~/components/ui/primitives";
-import { composerControlClass, isDangerChoice, prepare } from "~/components/chat/OptionPicker";
+import { composerControlClass } from "~/components/chat/OptionPicker";
+import { isDangerChoice, prepare } from "~/components/chat/optionChoices";
 
 export type FavoriteModel = { agentId: string; value: string; label: string };
 type Props = {

@@ -35,42 +35,106 @@ const CHIME_NOTES: Record<NotificationKind, readonly [number, number]> = {
   error: [392.0, 311.13],
 };
 
-let audioCtx: AudioContext | null = null;
-const lastPlayedAt: Partial<Record<NotificationKind, number>> = {};
+const CHIME_LIFETIME_MS = 1000;
+/** Time for a fresh start of each audio context tried. */
+const START_BUDGETS_MS = [500, 400];
+/** How long a sleeping output device, such as a Bluetooth headset, may hold a chime back. */
+const DEVICE_WAKE_MS = 3000;
+const lastRequestedAt: Partial<Record<NotificationKind, number>> = {};
+let audioCtx: AudioContext | undefined;
+let preparing: Promise<AudioContext | undefined> | undefined;
+let warned = false;
 
-function getAudioContext(): AudioContext | null {
-  if (typeof window === "undefined") return null;
-  const Ctor = window.AudioContext;
-  if (!Ctor) return null;
-  if (!audioCtx) {
-    try {
-      audioCtx = new Ctor();
-    } catch {
-      return null;
-    }
-  }
+function warnAudio(error: unknown) {
+  if (!warned) console.warn("Verre notification audio", audioCtx?.state, error);
+  warned = true;
+}
+
+async function discardAudio(ctx: AudioContext) {
+  if (ctx === audioCtx) audioCtx = undefined;
+  if (ctx.state !== "closed") await ctx.close();
+}
+
+function getAudioContext() {
+  if (typeof window === "undefined" || !window.AudioContext) throw new Error("Web Audio unavailable");
+  if (!audioCtx || audioCtx.state === "closed") audioCtx = new window.AudioContext();
   return audioCtx;
 }
 
 export function unlockNotificationAudio(): void {
-  const ctx = getAudioContext();
-  if (!ctx) return;
   try {
-    if (ctx.state === "suspended") void ctx.resume().catch(() => undefined);
-  } catch {
-    // Ignore restricted autoplay environments.
+    const ctx = getAudioContext();
+    if (ctx.state !== "running") void ctx.resume().catch(warnAudio);
+  } catch (error) {
+    warnAudio(error);
   }
 }
 
-export async function playNotificationChime(kind: NotificationKind): Promise<void> {
-  const ctx = getAudioContext();
-  if (!ctx) return;
-  const nowMs = Date.now();
-  if (nowMs - (lastPlayedAt[kind] ?? 0) < 400) return;
-  lastPlayedAt[kind] = nowMs;
+async function checkRendering(ctx: AudioContext, budget: number) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("Audio start timed out")), budget);
+  });
   try {
-    if (ctx.state === "suspended") await ctx.resume();
-    if (ctx.state !== "running") return;
+    if (ctx.state !== "running") await Promise.race([ctx.resume(), timeout]);
+    if (ctx.state !== "running") throw new Error("Audio did not resume");
+    // A running context can stall. Wait for one silent sample before queuing audible nodes.
+    const source = ctx.createBufferSource();
+    source.buffer = ctx.createBuffer(1, 1, ctx.sampleRate);
+    source.connect(ctx.destination);
+    try {
+      const rendered = new Promise<void>((resolve) => { source.onended = () => resolve(); });
+      source.start();
+      await Promise.race([rendered, timeout]);
+    } finally {
+      source.onended = null;
+      source.disconnect();
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Drops a chime its device has not begun to play, so that it cannot sound much later. */
+function dropUnlessPlaying(ctx: AudioContext) {
+  const stoppedAt = ctx.currentTime;
+  setTimeout(() => {
+    if (ctx.currentTime === stoppedAt) void discardAudio(ctx).catch(warnAudio);
+  }, DEVICE_WAKE_MS);
+}
+
+async function prepareAudio(requestedAt: number) {
+  for (const [attempt, budget] of START_BUDGETS_MS.entries()) {
+    const remaining = requestedAt + CHIME_LIFETIME_MS - Date.now();
+    if (remaining <= 0) break;
+    const ctx = getAudioContext();
+    try {
+      await checkRendering(ctx, Math.min(remaining, budget));
+      if (ctx.state !== "running") throw new Error("Audio interrupted during startup");
+      return ctx;
+    } catch (error) {
+      warnAudio(error);
+      if (attempt === START_BUDGETS_MS.length - 1 && ctx.state === "running") {
+        dropUnlessPlaying(ctx);
+        return ctx;
+      }
+      void discardAudio(ctx).catch(warnAudio);
+    }
+  }
+}
+
+export async function playNotificationChime(kind: NotificationKind): Promise<"scheduled" | "skipped" | "failed"> {
+  const nowMs = Date.now();
+  if (nowMs - (lastRequestedAt[kind] ?? -Infinity) < 400) return "skipped";
+  lastRequestedAt[kind] = nowMs;
+  let ctx: AudioContext | undefined;
+  try {
+    preparing ??= prepareAudio(nowMs).finally(() => { preparing = undefined; });
+    ctx = await preparing;
+    if (lastRequestedAt[kind] !== nowMs) return "skipped";
+    if (!ctx) return "failed";
+    if (Date.now() - nowMs > CHIME_LIFETIME_MS) return "skipped";
+    if (ctx !== audioCtx || ctx.state !== "running") throw new Error("Audio unavailable before scheduling");
     const [first, second] = CHIME_NOTES[kind];
     const start = ctx.currentTime;
     for (const [index, freq] of [first, second].entries()) {
@@ -87,8 +151,12 @@ export async function playNotificationChime(kind: NotificationKind): Promise<voi
       osc.start(t0);
       osc.stop(t0 + 0.21);
     }
-  } catch {
-    // Audio playback is best-effort.
+    warned = false;
+    return "scheduled";
+  } catch (error) {
+    warnAudio(error);
+    if (ctx && ctx === audioCtx) void discardAudio(ctx).catch(warnAudio);
+    return "failed";
   }
 }
 

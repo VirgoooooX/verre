@@ -213,7 +213,7 @@ async fn handoff_turn(
         let summary = core
             .thread(&params.thread_id)
             .await?
-            .snapshot(Some(1))
+            .snapshot(Some(1), false)
             .thread;
         let cwd = summary
             .cwd
@@ -248,12 +248,12 @@ async fn handoff_link(core: &Arc<Core>, params: Value) -> Result<ExtReply> {
     let source = core
         .thread(&params.source_id)
         .await?
-        .snapshot(Some(1))
+        .snapshot(Some(1), false)
         .thread;
     let target = core
         .thread(&params.target_id)
         .await?
-        .snapshot(Some(1))
+        .snapshot(Some(1), false)
         .thread;
     if source.id == target.id || source.agent_id == target.agent_id || source.cwd != target.cwd {
         return Err(bad_request(

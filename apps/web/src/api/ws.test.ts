@@ -133,10 +133,9 @@ describe("WsTransport", () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
     socket.receive(brokenEvent);
     socket.receive(nextEvent);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await vi.waitFor(() => expect(seen).toEqual(["agents.updated"]), { timeout: 1000 });
 
     expect(transport.status()).toBe("open");
-    expect(seen).toEqual(["agents.updated"]);
     expect(errorSpy).toHaveBeenCalledTimes(1);
   });
 

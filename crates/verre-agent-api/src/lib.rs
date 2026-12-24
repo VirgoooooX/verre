@@ -1,6 +1,8 @@
 use std::{
     collections::BTreeMap,
-    fs, io,
+    fs,
+    future::Future,
+    io,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -9,12 +11,12 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use verre_proto::{
     rpc::{AuthenticateResult, ErrorCode, RewindFilesResult, RpcError},
     AgentInfo, ConfigCategory, ConfigOption, ContentBlock, HistoryEditCapabilities, ItemKind,
-    MentionTarget, QueuedMessage, RequestResolution, SlashCommand, ThreadSource, ThreadStatus,
-    ThreadUsage, ToolStatus,
+    MentionTarget, QueuedMessage, RequestResolution, SideAnswer, SlashCommand, ThreadSource,
+    ThreadStatus, ThreadUsage, ToolStatus,
 };
 
 pub use async_trait::async_trait;
@@ -278,6 +280,88 @@ impl AgentError {
     }
 }
 
+/// Lets the user take a message back while its agent is still starting. A message is either taken
+/// back or handed to the agent, never both.
+#[derive(Debug, Clone)]
+pub struct SendGate(Arc<watch::Sender<SendState>>);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SendState {
+    Waiting,
+    Sent,
+    Cancelled,
+}
+
+impl Default for SendGate {
+    fn default() -> Self {
+        Self(Arc::new(watch::Sender::new(SendState::Waiting)))
+    }
+}
+
+impl SendGate {
+    fn settle(&self, to: SendState) -> SendState {
+        let mut settled = to;
+        self.0.send_if_modified(|state| {
+            let waiting = *state == SendState::Waiting;
+            if waiting {
+                *state = to;
+            }
+            settled = *state;
+            waiting
+        });
+        settled
+    }
+
+    /// Call right before the message goes to the agent. Fails when the user took it back.
+    pub fn commit(&self) -> Result<()> {
+        match self.settle(SendState::Sent) {
+            SendState::Cancelled => Err(cancelled()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether the message was taken back before it went to the agent.
+    pub fn cancel(&self) -> bool {
+        self.settle(SendState::Cancelled) == SendState::Cancelled
+    }
+
+    /// Runs `work`, dropping it as soon as the user takes the message back.
+    pub async fn unless_cancelled<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
+        let mut state = self.0.subscribe();
+        tokio::select! {
+            biased;
+            _ = state.wait_for(|state| *state == SendState::Cancelled) => Err(cancelled()),
+            result = work => result,
+        }
+    }
+}
+
+fn cancelled() -> AgentError {
+    AgentError::new(ErrorCode::Cancelled, "The message was not sent")
+}
+
+#[tokio::test]
+async fn a_message_is_either_sent_or_taken_back() {
+    let sent = SendGate::default();
+    sent.commit().unwrap();
+    assert!(!sent.cancel());
+    sent.commit().unwrap();
+    assert_eq!(sent.unless_cancelled(async { Ok(1) }).await.unwrap(), 1);
+
+    let taken = SendGate::default();
+    let waiting = taken.clone();
+    let start = tokio::spawn(async move {
+        waiting
+            .unless_cancelled(std::future::pending::<Result<()>>())
+            .await
+    });
+    tokio::task::yield_now().await;
+    assert!(taken.cancel());
+    assert!(taken.cancel());
+    assert_eq!(taken.commit().unwrap_err().code, ErrorCode::Cancelled);
+    assert_eq!(start.await.unwrap().unwrap_err().code, ErrorCode::Cancelled);
+}
+
 impl From<AgentError> for RpcError {
     fn from(error: AgentError) -> Self {
         Self {
@@ -360,8 +444,17 @@ impl ItemDraft {
                 stop_reason,
                 duration_ms,
                 usage,
+                run: verre_proto::TurnRun::default(),
             },
         }
+    }
+
+    #[must_use]
+    pub fn with_run(mut self, turn_run: verre_proto::TurnRun) -> Self {
+        if let ItemKind::TurnEnd { run, .. } = &mut self.kind {
+            *run = turn_run;
+        }
+        self
     }
 }
 
@@ -424,6 +517,7 @@ pub struct StartRequest {
     pub content: Vec<ContentBlock>,
     /// Only choices the user changed from the agent's defaults.
     pub options: BTreeMap<String, String>,
+    pub gate: SendGate,
 }
 
 #[derive(Debug, Clone)]
@@ -437,6 +531,14 @@ pub trait Agent: Send + Sync + 'static {
     fn id(&self) -> &str;
     /// Fast non-spawning binary check used to seed UI state before `info()` probes finish.
     fn snapshot(&self) -> Option<AgentInfo> {
+        None
+    }
+    /// Fast version lookup used to key cached options without waiting for full startup probes.
+    async fn version(&self) -> Option<String> {
+        self.snapshot().and_then(|info| info.version)
+    }
+    /// Reads account rate limits in the background without blocking `info()`.
+    async fn rate_limits(&self) -> Option<(Vec<verre_proto::RateLimit>, i64)> {
         None
     }
     async fn info(&self) -> AgentInfo;
@@ -752,8 +854,9 @@ pub trait Session: Send + Sync + 'static {
         ))
     }
     /// Answers from the session's context through the agent's own side-question call. The exchange
-    /// never enters the conversation, and a running turn continues.
-    async fn side_question(&self, _question: &str) -> Result<String> {
+    /// never enters the conversation, and a running turn continues. `earlier` holds the thread's
+    /// previous side questions, for agents whose call takes them.
+    async fn side_question(&self, _question: &str, _earlier: &[SideAnswer]) -> Result<String> {
         Err(AgentError::new(
             ErrorCode::BadRequest,
             "Agent does not support side questions",
