@@ -1,6 +1,19 @@
 import type { ExtMessageKey } from "./en";
 
 export const zhHant: Record<ExtMessageKey, string> = {
+  "automation.task": "排程任務",
+  "automation.list": "列出排程任務",
+  "automation.next": "下次執行",
+  "automation.snapshot": "回覆時狀態",
+  "automation.active": "已啟用",
+  "automation.paused": "已暫停",
+  "automation.finished": "已結束",
+  "automation.missing": "本則回覆沒有任務詳情",
+  "automation.empty": "回覆時沒有任務",
+  "automation.draft": "點選填入輸入框，確認後傳送",
+  "automation.check": "查詢任務狀態",
+  "automation.pause": "暫停任務",
+  "automation.resume": "恢復任務",
   "usage.refreshPending": "待更新",
   "artifactImages.title": "已授權圖片目錄",
   "artifactImages.explain": "已有的圖片目錄共享繼續適用於對應專案及配對裝置，直至在此撤銷。",

@@ -1,6 +1,19 @@
 import type { ExtMessageKey } from "./en";
 
 export const ja: Record<ExtMessageKey, string> = {
+  "automation.task": "予約タスク",
+  "automation.list": "予約タスクを一覧表示",
+  "automation.next": "次回実行",
+  "automation.snapshot": "返信時の状態",
+  "automation.active": "有効",
+  "automation.paused": "一時停止中",
+  "automation.finished": "終了",
+  "automation.missing": "この返信には詳細がありません",
+  "automation.empty": "返信時のタスクはありません",
+  "automation.draft": "入力欄で確認してから送信してください",
+  "automation.check": "タスクの状態を確認",
+  "automation.pause": "タスクを一時停止",
+  "automation.resume": "タスクを再開",
   "usage.refreshPending": "更新待ち",
   "artifactImages.title": "許可した画像フォルダー",
   "artifactImages.explain": "既存の画像フォルダー共有は、ここで取り消すまで対象プロジェクトとペアリング済みデバイスで利用できます。",

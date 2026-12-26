@@ -1,6 +1,19 @@
 import type { ExtMessageKey } from "./en";
 
 export const ko: Record<ExtMessageKey, string> = {
+  "automation.task": "예약 작업",
+  "automation.list": "예약 작업 목록 보기",
+  "automation.next": "다음 실행",
+  "automation.snapshot": "답변 당시 상태",
+  "automation.active": "활성",
+  "automation.paused": "일시 중지됨",
+  "automation.finished": "종료됨",
+  "automation.missing": "이 답변에 작업 정보가 없습니다",
+  "automation.empty": "답변 당시 작업 없음",
+  "automation.draft": "입력창에서 확인한 후 보내세요",
+  "automation.check": "작업 상태 확인",
+  "automation.pause": "작업 일시 중지",
+  "automation.resume": "작업 재개",
   "usage.refreshPending": "갱신 대기",
   "artifactImages.title": "허용된 이미지 폴더",
   "artifactImages.explain": "기존 이미지 폴더 공유는 여기에서 취소할 때까지 해당 프로젝트와 페어링된 기기에서 사용할 수 있습니다.",

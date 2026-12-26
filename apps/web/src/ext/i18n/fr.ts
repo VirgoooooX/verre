@@ -1,6 +1,19 @@
 import type { ExtMessageKey } from "./en";
 
 export const fr: Record<ExtMessageKey, string> = {
+  "automation.task": "Tâche planifiée",
+  "automation.list": "Lister les tâches planifiées",
+  "automation.next": "Prochaine exécution",
+  "automation.snapshot": "État lors de la réponse",
+  "automation.active": "Active",
+  "automation.paused": "En pause",
+  "automation.finished": "Terminée",
+  "automation.missing": "Aucun détail dans cette réponse",
+  "automation.empty": "Aucune tâche lors de la réponse",
+  "automation.draft": "Relisez le message avant de l’envoyer",
+  "automation.check": "Vérifier la tâche",
+  "automation.pause": "Suspendre la tâche",
+  "automation.resume": "Reprendre la tâche",
   "usage.refreshPending": "Mise à jour attendue",
   "artifactImages.title": "Dossiers d’images autorisés",
   "artifactImages.explain": "Les partages de dossiers d’images existants restent disponibles pour leurs projets et les appareils associés jusqu’à leur révocation ici.",

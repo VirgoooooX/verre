@@ -41,6 +41,7 @@ import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger, Tip } from "../ui/overlay";
 import { Kbd, Spinner } from "../ui/primitives";
 import { ChildOutcome, exitCodeOf } from "./ChildOutcome";
+import { AutomationMessage } from "~/ext/chat/AutomationCard";
 import { Markdown } from "./Markdown";
 import { recordedLabel } from "./optionChoices";
 import { useUnobservedBefore } from "./threadContext";
@@ -220,7 +221,7 @@ export const AgentMessage = memo(function AgentMessage({ item }: { item: ItemOf<
   const text = useDeferredValue(item.text);
   return (
     <div data-find-text data-quote-source className="min-w-0 px-0.5 text-sm leading-relaxed text-foreground">
-      {text ? <Markdown text={text} agentMessage streaming={item.streaming || text !== item.text} className={item.streaming ? "streaming" : undefined} /> : null}
+      {text ? <AutomationMessage value={item}><Markdown text={text} agentMessage streaming={item.streaming || text !== item.text} className={item.streaming ? "streaming" : undefined} /></AutomationMessage> : null}
       {item.streaming && !item.text ? <span className="inline-block h-3.5 w-1.5 animate-pulse rounded-[1px] bg-foreground/55" /> : null}
     </div>
   );

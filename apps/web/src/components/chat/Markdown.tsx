@@ -1,5 +1,7 @@
 import { CheckIcon, CodeIcon, CopyIcon, ExternalLinkIcon, EyeIcon, FolderOpenIcon, WrapTextIcon } from "lucide-react";
 import { type Token, type Tokens, walkTokens } from "marked";
+import { AutomationCard } from "~/ext/chat/AutomationCard";
+import type { AutomationToken } from "~/ext/chat/automation";
 import { InlineImage } from "~/ext/chat/InlineImage";
 import { acquireImage, currentHostImageEpoch, imageFailure, imageFailureKey } from "~/ext/chat/inlineImageResource";
 import { decoded, IMAGE_BYTES, isImageAddress, pathIdentity, sourceFor, type ImagePathContext, type ImageSource } from "~/ext/chat/imageSource";
@@ -661,6 +663,10 @@ function blocks(tokens: Token[], renderMath: MathRenderFn | null, keyPrefix = ""
     switch (token.type) {
       case "space":
         return null;
+      case "pendingAutomation":
+        return null;
+      case "automation":
+        return <AutomationCard key={key} id={(token as AutomationToken).automationId} />;
       case "visualization": {
         const visual = token as VisualizationToken;
         return (
@@ -760,7 +766,7 @@ export const Markdown = memo(function Markdown({
   streaming?: boolean;
   agentMessage?: boolean;
 }) {
-  const tokens = useMemo(() => lexMarkdown(text, agentMessage), [text, agentMessage]);
+  const tokens = useMemo(() => lexMarkdown(text, agentMessage, streaming), [text, agentMessage, streaming]);
   const cwd = useThreadCwd();
   const home = useStore((s) => s.app?.homeDir);
   const platform = useStore((s) => s.app?.platform);

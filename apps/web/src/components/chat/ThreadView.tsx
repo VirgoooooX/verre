@@ -46,7 +46,8 @@ import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger, Tip } from "../u
 import { Badge, Spinner } from "../ui/primitives";
 import { useHeaderChromeClass, useIntegratedTitleBar, useWindowDragProps } from "../WindowChrome";
 import { RpcFailure } from "~/api/protocol";
-import { Composer } from "./Composer";
+import { Composer, insertComposerBlock } from "./Composer";
+import { AutomationDraft } from "~/ext/chat/AutomationCard";
 import { ProjectIcon } from "~/ext/project/ProjectIcon";
 import { RequestItem } from "./Items";
 import { SignInCard } from "./NewThread";
@@ -210,7 +211,9 @@ export function ThreadView({ threadId }: { threadId: string }) {
           </div>
         ) : (
           <>
-            <LogicalTimeline key={threadId} threadId={threadId} group={group ?? { anchor: threadId, active: threadId, members: [threadId], markers: [] }} nativeView={nativeView} isPrimary />
+            <AutomationDraft value={thread?.summary.resumable && !answering ? (text) => insertComposerBlock(threadId, text) : undefined}>
+              <LogicalTimeline key={threadId} threadId={threadId} group={group ?? { anchor: threadId, active: threadId, members: [threadId], markers: [] }} nativeView={nativeView} isPrimary />
+            </AutomationDraft>
             <div className="shrink-0 px-(--workspace-gutter) pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
               {thread ? (
                 <>

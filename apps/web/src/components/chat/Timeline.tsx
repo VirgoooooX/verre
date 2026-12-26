@@ -15,6 +15,7 @@ import { Spinner } from "../ui/primitives";
 import { NativeImageThreadContext, ThreadCwdContext, UnobservedCallsContext } from "./threadContext";
 import { AnswerFooter, AgentMessage, CompactionProgressRow, CompactionRow, NoticeRow, PlanCard, Reasoning, RequestItem, ToolCallRow, TurnEnd, UserMessage } from "./Items";
 import { OutgoingMessage } from "./OutgoingMessage";
+import { AutomationTimeline } from "~/ext/chat/AutomationCard";
 import { SelectionActions } from "./SelectionActions";
 import { historyActionsBusy, historyAgentAvailable, planEditFromMessage, planForkFromItem } from "~/ext/handoff/branchDecision";
 import { BranchHandoffDialog, executeImmediateBranchPlan, type BranchDialogPlan } from "~/ext/handoff/BranchHandoffDialog";
@@ -1978,11 +1979,14 @@ function ScrollingTimeline({
               </div>
             )
           ) : (
-            <Fragment>
+            <AutomationTimeline value={{
+              items,
+              origin: source ? source.origin : (nativeItemId) => ({ threadId, nativeItemId }),
+            }}>
               <FindRevealContext value={revealContext}>
                 <TimelineRows rows={rows} model={model} items={items} threadId={threadId} source={source} />
               </FindRevealContext>
-            </Fragment>
+            </AutomationTimeline>
           )}
           {outgoing ? <OutgoingMessage key={outgoing.id} message={outgoing} agentName={agentName} /> : null}
           <CompactionProgressRow active={!hasNewer && (thread?.compacting ?? false)} />

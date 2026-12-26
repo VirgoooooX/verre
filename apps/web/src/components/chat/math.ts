@@ -1,3 +1,4 @@
+import { parseAutomation, pendingAutomation } from "~/ext/chat/automation";
 import { Marked, type MarkedExtension, type Token, type Tokens } from "marked";
 import { useEffect, useState } from "react";
 
@@ -141,10 +142,12 @@ function formatCodeSpan(content: string): string {
 export function answerMarkdown(text: string): string {
   if (!/<ref_(?:file|snippet)\b|\uE200/i.test(text)) return text;
   const protectedAndRefs =
-    /(^[ ]{0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ ]{0,3}\2[ \t]*(?=\r?\n|$)|$))|(`+)([\s\S]*?)\3|\\<|(<ref_(?:file|snippet)\b[^<>]*?\/?>(?:<\/ref_(?:file|snippet)>)?)|\uE200(?:cite|visualize)\uE202[^\r\n\uE201]{1,8192}\uE201/gim;
+    /(^[ ]{0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ ]{0,3}\2[ \t]*(?=\r?\n|$)|$))|(`+)([\s\S]*?)\3|\\<|(<ref_(?:file|snippet)\b[^<>]*?\/?>(?:<\/ref_(?:file|snippet)>)?)|\uE200(?:cite|visualize|genui)\uE202[^\r\n\uE201]{1,8192}\uE201/gim;
   return text.replace(protectedAndRefs, (whole, fence, _fenceMarker, inlineTicks, _inlineBody, refTag) => {
     if (fence || inlineTicks || whole === "\\<") return whole;
     if (!refTag) {
+      const automation = parseAutomation(whole);
+      if (automation) return automation.automationId ? formatCodeSpan(automation.automationId) : "Automations";
       const visual = parseVisualization(whole);
       if (visual) return formatCodeSpan(visual.path);
       const citation = parseCitation(whole);
@@ -355,28 +358,43 @@ function parseCitation(src: string): CitationToken | undefined {
 }
 
 const markdownParser = new Marked(markdownOptions);
-const agentParser = new Marked(markdownOptions, {
-  extensions: [
-    {
-      name: "visualization",
-      level: "block",
-      start(src) {
-        const index = src.search(/^ {0,3}\uE200visualize\uE202/m);
-        return index < 0 ? undefined : index;
+function makeAgentParser(streaming: boolean) {
+  return new Marked(markdownOptions, {
+    extensions: [
+      {
+        name: "automation",
+        level: "block",
+        start(src) {
+          const index = src.search(/^ {0,3}\uE200genui\uE202/m);
+          return index < 0 ? undefined : index;
+        },
+        tokenizer(src) {
+          return parseAutomation(src) ?? (streaming ? pendingAutomation(src) : undefined);
+        },
       },
-      tokenizer: parseVisualization,
-    },
-    {
-      name: "citation",
-      level: "inline",
-      start(src) {
-        const index = src.indexOf("\uE200cite\uE202");
-        return index < 0 ? undefined : index;
+      {
+        name: "visualization",
+        level: "block",
+        start(src) {
+          const index = src.search(/^ {0,3}\uE200visualize\uE202/m);
+          return index < 0 ? undefined : index;
+        },
+        tokenizer: parseVisualization,
       },
-      tokenizer: parseCitation,
-    },
-  ],
-});
+      {
+        name: "citation",
+        level: "inline",
+        start(src) {
+          const index = src.indexOf("\uE200cite\uE202");
+          return index < 0 ? undefined : index;
+        },
+        tokenizer: parseCitation,
+      },
+    ],
+  });
+}
+const agentParser = makeAgentParser(false);
+const streamingAgentParser = makeAgentParser(true);
 
 export function isMathCodeLang(lang: string | undefined): boolean {
   return lang?.trim().split(/\s/)[0]?.toLowerCase() === "math";
@@ -414,11 +432,12 @@ export function tokensContainMath(tokens: readonly Token[]): boolean {
   return false;
 }
 
-export function lexMarkdown(text: string, agentMessage = false): Token[] {
+export function lexMarkdown(text: string, agentMessage = false, streaming = false): Token[] {
   if (!agentMessage || !text.includes("\uE200")) return markdownParser.lexer(text);
-  const tokens = agentParser.lexer(text);
+  const parser = streaming ? streamingAgentParser : agentParser;
+  const tokens = parser.lexer(text);
   const sources = new Map<string, number>();
-  agentParser.walkTokens(tokens, (token) => {
+  parser.walkTokens(tokens, (token) => {
     if (token.type !== "citation") return;
     const citation = token as CitationToken;
     citation.numbers = citation.sources.map((source) => {

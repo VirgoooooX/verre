@@ -1,6 +1,19 @@
 import type { ExtMessageKey } from "./en";
 
 export const de: Record<ExtMessageKey, string> = {
+  "automation.task": "Geplante Aufgabe",
+  "automation.list": "Geplante Aufgaben auflisten",
+  "automation.next": "Nächste Ausführung",
+  "automation.snapshot": "Stand bei Antwort",
+  "automation.active": "Aktiv",
+  "automation.paused": "Pausiert",
+  "automation.finished": "Beendet",
+  "automation.missing": "Keine Details in dieser Antwort",
+  "automation.empty": "Zum Zeitpunkt der Antwort keine Aufgaben",
+  "automation.draft": "Vor dem Senden im Eingabefeld prüfen",
+  "automation.check": "Aufgabenstatus prüfen",
+  "automation.pause": "Aufgabe pausieren",
+  "automation.resume": "Aufgabe fortsetzen",
   "usage.refreshPending": "Aktualisierung ausstehend",
   "artifactImages.title": "Freigegebene Bildordner",
   "artifactImages.explain": "Vorhandene Bildordnerfreigaben gelten weiterhin für ihre Projekte und gekoppelte Geräte, bis sie hier widerrufen werden.",

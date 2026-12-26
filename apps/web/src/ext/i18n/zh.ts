@@ -1,6 +1,19 @@
 import type { ExtMessageKey } from "./en";
 
 export const zh: Record<ExtMessageKey, string> = {
+  "automation.task": "定时任务",
+  "automation.list": "列出定时任务",
+  "automation.next": "下次执行",
+  "automation.snapshot": "回复时状态",
+  "automation.active": "已启用",
+  "automation.paused": "已暂停",
+  "automation.finished": "已结束",
+  "automation.missing": "本条回复中没有任务详情",
+  "automation.empty": "回复时暂无任务",
+  "automation.draft": "点击填入输入框，确认发送后生效",
+  "automation.check": "查询任务状态",
+  "automation.pause": "暂停任务",
+  "automation.resume": "恢复任务",
   "usage.refreshPending": "待刷新",
   "artifactImages.title": "已授权图片目录",
   "artifactImages.explain": "已有的图片目录共享继续适用于对应项目和配对设备，直至在此撤销。",
