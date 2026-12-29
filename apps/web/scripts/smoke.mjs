@@ -768,13 +768,19 @@ try {
         };
         const pinch = async (span0, span1, offset, keepLeft = false) => {
           const points = span => [{id:11,x:cx+offset-span/2,y:cy},{id:12,x:cx+offset+span/2,y:cy}];
+          const startPose = await pose();
           await send("Input.dispatchTouchEvent", {type:"touchStart",touchPoints:points(span0)});
           await send("Input.dispatchTouchEvent", {type:"touchMove",touchPoints:points((span0+span1)/2)});
           await send("Input.dispatchTouchEvent", {type:"touchMove",touchPoints:points(span1)});
           if (keepLeft) {
-            const before = await pose();
+            const expected = Math.min(16, Math.max(1, startPose.scale * span1 / span0));
+            const before = await waitFor(async () => {
+              const state = await pose();
+              return Math.abs(state.scale - expected) < 0.08 && state;
+            }, "final pinch frame committed");
             const [left,right] = points(span1);
             await send("Input.dispatchTouchEvent", {type:"touchEnd",touchPoints:[right]});
+            await evaluate(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))`);
             const after = await pose();
             assert(Math.abs(before.x-after.x)<1 && Math.abs(before.y-after.y)<1 && Math.abs(before.scale-after.scale)<0.01,
               "releasing a single finger does not jump the image");
