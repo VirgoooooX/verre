@@ -134,10 +134,22 @@ fn main() {
         fs::write(cwd.join("design.html"), static_page).unwrap();
         fs::write(
             cwd.join("shell.html"),
-            "<main></main><script>document.querySelector('main').textContent='dynamic';</script>",
+            r#"<main></main><link rel="stylesheet" href="shell.css"><script src="shell.js"></script><script type="application/json" data-verre-assets>["preview-cover.png"]</script>"#,
         )
         .unwrap();
-        let figure_line = "[Open layout](./design.html) [Script-built design](./shell.html) [Unshared file](C:/Unshared/example.html) [Compare designs](./%E5%9B%BE%20example.PNG) ![Design options](./%E5%9B%BE%20example.PNG) ![Wide figure](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAABkAAAACgAQAAAAB8452yAAAANklEQVR42u3BAQ0AAADCoPdPbQ43oAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA+DH2gAAFhmH1ZAAAAAElFTkSuQmCC)";
+        fs::write(cwd.join("shell.css"), "main { color: rgb(12, 34, 56); } main button { display:block; } main img { width:64px; }").unwrap();
+        fs::copy(cwd.join("图 example.PNG"), cwd.join("preview-cover.png")).unwrap();
+        fs::write(cwd.join("shell.js"), r#"
+            const root=document.querySelector('main'), button=document.createElement('button'), img=new Image();
+            button.textContent='Increase'; img.src='preview-cover.png'; root.append(button,img);
+            let count=0; function report(){let opaque=false;try{void parent.document.body}catch{opaque=true}
+              parent.postMessage({fixtureHtml:true,count,opaque,image:img.naturalWidth,color:getComputedStyle(root).color},'*');}
+            button.onclick=()=>{count++;report()};img.decode().then(report);
+            fetch('/must-not-load').then(()=>parent.postMessage({fixtureHtml:true,networkLeak:true},'*'),()=>parent.postMessage({fixtureHtml:true,networkBlocked:true},'*'));
+        "#).unwrap();
+
+        fs::write(cwd.join("preview.pdf"), "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n4 0 obj << /Length 44 >> stream\nBT /F1 18 Tf 40 80 Td (Verre PDF Preview) Tj ET\nendstream endobj\n5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\nxref\n0 6\n0000000000 65535 f\r\n0000000009 00000 n\r\n0000000058 00000 n\r\n0000000115 00000 n\r\n0000000241 00000 n\r\n0000000335 00000 n\r\ntrailer << /Size 6 /Root 1 0 R >>\nstartxref\n405\n%%EOF").unwrap();
+        let figure_line = "[Open layout](./design.html) [Open PDF fixture](./preview.pdf) [Script-built design](./shell.html) [Unshared file](C:/Unshared/example.html) [Compare designs](./%E5%9B%BE%20example.PNG) ![Design options](./%E5%9B%BE%20example.PNG) ![Wide figure](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAABkAAAACgAQAAAAB8452yAAAANklEQVR42u3BAQ0AAADCoPdPbQ43oAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA+DH2gAAFhmH1ZAAAAAElFTkSuQmCC)";
         transcript.push_str(figure_line);
         transcript.push('\n');
         let artifact_root = artifact_temp

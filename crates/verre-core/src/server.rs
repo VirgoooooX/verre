@@ -1155,6 +1155,17 @@ async fn static_ui(State(state): State<Arc<HttpState>>, request: Request) -> Res
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
+    if mime.essence_str() == "text/html" {
+        // srcdoc is allowed, but its own navigations cannot fetch arbitrary web pages.
+        // Blob URLs retain the existing PDF preview; worker policy remains unchanged.
+        response.headers_mut().insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("frame-src blob: about:"),
+        );
+        response
+            .headers_mut()
+            .insert("x-dns-prefetch-control", HeaderValue::from_static("off"));
+    }
     let cache_control = if name.starts_with("assets/") {
         HeaderValue::from_static("public, max-age=31536000, immutable")
     } else {

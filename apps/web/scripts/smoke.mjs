@@ -188,6 +188,12 @@ try {
   const fixtureImageInstrumentation = `(() => {
     const original = WebSocket.prototype.send;
     window.__fixtureImageReads = [];
+    window.__fixtureHtmlReports = []; window.__fixtureWorkspaceReads=[];
+    window.addEventListener("message", (event) => {
+      const frame = document.querySelector("iframe[data-interactive-preview]");
+      if (frame && event.source === frame.contentWindow && event.origin === "null" && event.data?.fixtureHtml)
+        window.__fixtureHtmlReports.push(event.data);
+    });
     const fetchOriginal = window.fetch;
     window.fetch = async function(url, options) {
       const address = new URL(String(url), location.href);
@@ -209,7 +215,7 @@ try {
       if (typeof data === "string") {
         try {
           const frame = JSON.parse(data);
-          window.__fixtureSocket = this;
+          window.__fixtureSocket = this; if(frame.method === "workspace.readFile") window.__fixtureWorkspaceReads.push(frame.params);
           if (frame.method === "imagePreview.read") window.__fixtureImageReads.push({...frame.params, variant:"legacy"});
         } catch {}
       }
@@ -860,6 +866,45 @@ try {
     await activate('button', "Script-built design");
     await textOnScreen("This page has no static content to preview");
     assert(await evaluate(`!document.querySelector('iframe[title="shell.html"]')`), "no misleading empty interactive preview");
+    await evaluate("window.__fixtureHtmlReports = []; window.__fixtureWorkspaceReads=[]");
+    await activate("button", "Run interactive preview");
+    await textOnScreen("Run only a file you trust");
+    assert(await evaluate("document.querySelector('[data-right-drawer=preview] textarea')?.value.includes('preview-cover.png')"), "explicit manifest is suggested");
+    assert(await evaluate("!document.querySelector('iframe[data-interactive-preview]')"), "scripts wait for trust");
+    const refs = await evaluate("document.querySelector('[data-right-drawer=preview] textarea').value");
+    const setRefs = async (value) => evaluate(`(() => {const input=document.querySelector("[data-right-drawer=preview] textarea");Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(input,${JSON.stringify(value)});input.dispatchEvent(new Event("input",{bubbles:true}));})()`);
+    await setRefs("../.git/config");
+    await activate("button", "I trust this file; run");
+    await textOnScreen("Use only valid, in-project relative");
+    assert(await evaluate("!document.querySelector('iframe[data-interactive-preview]')"), "traversal never starts scripts");
+    await setRefs(refs);
+    await activate("button", "I trust this file; run");
+    await waitFor(() => evaluate("window.__fixtureHtmlReports.some(r=>r.count===0 && r.image>0 && r.opaque && r.color==='rgb(12, 34, 56)')"), "trusted relative CSS, JS, and dynamic image render");
+    await waitFor(() => evaluate("window.__fixtureHtmlReports.some(r=>r.networkBlocked)"), "frame network fetch blocked");
+    assert(await evaluate("!window.__fixtureHtmlReports.some(r=>r.networkLeak)"), "no network leak in test");
+    const childPoint = await evaluate("(() => {const r=document.querySelector('iframe[data-interactive-preview]').getBoundingClientRect();return {x:r.left+35,y:r.top+18}})()");
+    if (mobile) {
+      await send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[childPoint]});
+      await send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+    } else {
+      await send("Input.dispatchMouseEvent",{type:"mousePressed",button:"left",clickCount:1,...childPoint});
+      await send("Input.dispatchMouseEvent",{type:"mouseReleased",button:"left",clickCount:1,...childPoint});
+    }
+    await waitFor(() => evaluate("window.__fixtureHtmlReports.some(r=>r.count===1)"), "interactive button input");
+    const approvedReads = await evaluate("window.__fixtureWorkspaceReads.filter(r=>r.workspaceOnly).map(r=>r.path)");
+    assert.deepEqual([...new Set(approvedReads)].sort(), ["preview-cover.png","shell.css","shell.html","shell.js"], "only named project resources and source read");
+    console.log(`Trusted HTML (${mobile ? "paired mobile" : "desktop"}): interaction, relative resources, isolation and traversal passed`);
+    await activate("button", "Return to static preview");
+    await waitFor(() => evaluate("!document.querySelector('iframe[data-interactive-preview]')"), "stopped interactive preview");
+    await textOnScreen("This page has no static content to preview");
+    await activate('[data-right-drawer="preview"] button[aria-label="Close"]');
+    await activate("button", "Open PDF fixture");
+    const pdfMode = await waitFor(() => evaluate("document.querySelector('iframe[title=\\\"preview.pdf\\\"]')?.src.startsWith('blob:') ? 'inline' : document.body.innerText.includes('Inline PDF preview is not supported in this browser.') ? 'download' : null"), "PDF blob preview or compatible download");
+    if(pdfMode === "inline") {
+      const fetched = await evaluate("fetch(document.querySelector('iframe[title=\\\"preview.pdf\\\"]').src).then(r=>r.text()).then(t=>t.startsWith('%PDF-1.4'))");
+      assert(fetched, "original valid PDF bytes in the blob iframe");
+    }
+    console.log(`PDF preview (${mobile ? "paired mobile" : "desktop"}): ${pdfMode}`);
     await activate('[data-right-drawer="preview"] button[aria-label="Close"]');
     if (mobile) {
       await activate('button', "Unshared file");

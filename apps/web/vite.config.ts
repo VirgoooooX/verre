@@ -28,13 +28,14 @@ export default defineConfig({
   },
   server: {
     host: "127.0.0.1",
+    headers: { "Content-Security-Policy": "frame-src blob: about:", "X-DNS-Prefetch-Control": "off" },
     port: 5733,
     strictPort: false,
     proxy: {
       "/api": { target: coreUrl, changeOrigin: false, ws: true },
     },
   },
-  preview: { host: "127.0.0.1" },
+  preview: { host: "127.0.0.1", headers: { "Content-Security-Policy": "frame-src blob: about:", "X-DNS-Prefetch-Control": "off" } },
   build: {
     target: "es2022",
     chunkSizeWarningLimit: 900,

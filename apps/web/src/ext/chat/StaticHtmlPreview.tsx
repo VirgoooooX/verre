@@ -3,6 +3,7 @@ import { fetchWorkspaceHtml } from "~/api/client";
 import { base64Image } from "./imageSource";
 import { useT } from "~/i18n";
 import { saveBlob } from "~/lib/download";
+import { InteractiveHtmlPreview } from "./InteractiveHtmlPreview";
 import { errorMessage, toast } from "~/state/toast";
 
 const TAGS = new Set(("address article aside b blockquote br caption code col colgroup dd details div dl dt em fieldset figure figcaption footer h1 h2 h3 h4 h5 h6 header hr i img input label li main mark nav ol p pre section small span strong style sub summary sup table tbody td th thead tr ul").split(" "));
@@ -65,10 +66,11 @@ export function StaticHtmlPreview({ cwd, path, text, size, truncated, name }: {
   const t = useT();
   const [result, setResult] = useState<{doc: string | null; raw: string} | null>(null);
   const [failed, setFailed] = useState(false);
+  const [running,setRunning]=useState(false);
   useEffect(() => {
     let active = true;
     const abort = new AbortController();
-    setResult(null); setFailed(false);
+    setResult(null); setFailed(false); setRunning(false);
     void (async () => {
       if (size > LIMIT) throw Error("HTML too large");
       const full = truncated ? await fetchWorkspaceHtml(cwd, path, abort.signal) : text;
@@ -77,11 +79,12 @@ export function StaticHtmlPreview({ cwd, path, text, size, truncated, name }: {
     return () => { active = false; abort.abort(); };
   }, [cwd, path, text, size, truncated]);
   return <div className="flex h-full min-h-52 flex-col">
-    <p className="px-3 py-2 text-xs text-muted-foreground">{failed ? t("preview.loadFailed") : result && !result.doc ? t("preview.htmlNeedsScript") : t("preview.staticHtml")}
+    <p className="px-3 py-2 text-xs text-muted-foreground">{running ? null : failed ? t("preview.loadFailed") : result && !result.doc ? t("preview.htmlNeedsScript") : t("preview.staticHtml")}
       {result && <button type="button" className="ms-2 cursor-pointer underline" onClick={() => void saveBlob(name, new Blob([result.raw], {type:"application/octet-stream"}))
         .catch(error => toast.error(errorMessage(error)))}>{t("image.download")}</button>}
     </p>
-    {result?.doc ? <iframe sandbox="" referrerPolicy="no-referrer" title={name} srcDoc={result.doc} className="w-full min-w-0 flex-1 border-0 bg-white" /> :
-      !failed && !result && <span className="px-3 text-xs text-muted-foreground">{t("common.loading")}</span>}
+    {result && <InteractiveHtmlPreview key={cwd+"\0"+path} cwd={cwd} path={path} raw={result.raw} name={name} onRunning={setRunning} />}
+    {!running && (result?.doc ? <iframe sandbox="" referrerPolicy="no-referrer" title={name} srcDoc={result.doc} className="w-full min-w-0 flex-1 border-0 bg-white" /> :
+      !failed && !result && <span className="px-3 text-xs text-muted-foreground">{t("common.loading")}</span>)}
   </div>;
 }
