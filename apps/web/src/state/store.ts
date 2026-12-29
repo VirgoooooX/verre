@@ -186,6 +186,7 @@ export interface LightboxImage {
   revokeOnClose?: boolean;
   /** Host preview URLs are scoped to the current image access epoch. */
   hostImageEpoch?: number;
+  originalSource?: Extract<import("~/ext/chat/imageSource").ImageSource, {kind: "host"}>;
 }
 
 interface State {

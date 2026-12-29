@@ -213,17 +213,31 @@ fn main() {
             "![Private runtime image]({})\n",
             as_href(&private)
         ));
+        // Genuine deterministic 4K assets, not padding on a small image.
+        let mut state = 0x315f_17d9u32;
+        let noisy = image::RgbImage::from_fn(3840, 2160, |_, _| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            image::Rgb([(state >> 16) as u8, (state >> 8) as u8, state as u8])
+        });
         let large = run.join("large.png");
-        fs::write(&large, &bytes).unwrap();
-        fs::File::options()
-            .write(true)
-            .open(&large)
-            .unwrap()
-            .set_len(4 * 1024 * 1024 + 1)
+        noisy
+            .save_with_format(&large, image::ImageFormat::Png)
             .unwrap();
+        assert!(fs::metadata(&large).unwrap().len() > 4 * 1024 * 1024);
+        assert!(fs::metadata(&large).unwrap().len() < 32 * 1024 * 1024);
+        let small = run.join("small-4k.jpg");
+        image::RgbImage::from_fn(3840, 2160, |x, y| {
+            image::Rgb([(x / 16) as u8, (y / 9) as u8, ((x + y) / 24) as u8])
+        })
+        .save_with_format(&small, image::ImageFormat::Jpeg)
+        .unwrap();
+        assert!(fs::metadata(&small).unwrap().len() < 4 * 1024 * 1024);
         fs::write(run.join("fake.png"), "<svg>not raster</svg>").unwrap();
-        transcript
-            .push_str("![Large image](./.run/large.png)\n![Invalid raster](./.run/fake.png)\n");
+        transcript.push_str(
+            "![Large image](./.run/large.png)\n![Small 4K JPEG](./.run/small-4k.jpg)\n![Invalid raster](./.run/fake.png)\n",
+        );
         let marker = |file: &Path| {
             let args = json!({"path": file.to_string_lossy().replace('\\', "/"), "mode": "wide"});
             format!("\u{e200}visualize\u{e202}{args}\u{e201}")
@@ -838,6 +852,18 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
         ("Origin", REMOTE_ORIGIN),
         ("Authorization", remote_auth.as_str()),
     ];
+    for variant in ["thumbnail", "original"] {
+        let image_query = format!(
+            "/api/image-preview?threadId=nonexistent%3Afixture&path=output.png&variant={variant}"
+        );
+        assert_eq!(http(addr, "GET", &image_query, &[], None).await.status, 401);
+        let denied = http(addr, "GET", &image_query, &remote_pdf_headers, None).await;
+        assert_eq!(denied.status, 404);
+        assert!(denied
+            .headers
+            .to_ascii_lowercase()
+            .contains("x-verre-image-error: source_unavailable"));
+    }
     let pdf_reply = http(addr, "GET", &pdf_query, &remote_pdf_headers, None).await;
     assert_eq!(pdf_reply.status, 200);
     assert!(pdf_reply

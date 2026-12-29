@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
-import { client } from "~/api/client";
+import { hostImage, type ImageVariant } from "./hostImage";
 import type { ImagePreviewFailure } from "~/api/protocol";
-import { base64Image, IMAGE_BYTES, ImageReadError, type ImageSource, networkImage } from "./imageSource";
+import { base64Image, ImageReadError, type ImageSource, networkImage } from "./imageSource";
 
 export type Ready = { blob: Blob; url: string; hostEpoch?: number };
 export function imageFailure(error: unknown): ImagePreviewFailure {
@@ -17,7 +17,7 @@ export function imageFailureKey(reason: ImagePreviewFailure) { return reasons[re
 
 interface Entry {
   users: number; abort: AbortController; ready: Promise<Ready>;
-  started: () => boolean; host: boolean; disposed?: boolean; cleanup?: ReturnType<typeof setTimeout>;
+  settled: () => boolean; host: boolean; disposed?: boolean; cleanup?: ReturnType<typeof setTimeout>;
 }
 let hostEpoch = 0;
 const subscribers = new Set<() => void>();
@@ -25,12 +25,13 @@ const subscribe = (listener: () => void) => { subscribers.add(listener); return 
 export const currentHostImageEpoch = () => hostEpoch;
 export const useHostImageEpoch = () => useSyncExternalStore(subscribe, currentHostImageEpoch, () => 0);
 
-export function imageKey(source: ImageSource | null, epoch = hostEpoch): string | null {
-  return !source ? null : source.kind === "host" ? JSON.stringify(["host", epoch, source.threadId, source.identity]) :
+export function imageKey(source: ImageSource | null, epoch = hostEpoch, variant: ImageVariant = "thumbnail"): string | null {
+  return !source ? null : source.kind === "host" ? JSON.stringify(["host", epoch, source.threadId, source.identity, variant]) :
     source.kind === "data" ? source.value : source.url;
 }
 const active = new Map<string, Entry>();
 const pending = new Set<() => void>();
+const priority = new Set<() => void>();
 let running = 0;
 function dispose(key: string, entry: Entry) {
   if (entry.disposed) return;
@@ -49,12 +50,13 @@ export function invalidateHostImages() {
   subscribers.forEach(listener => listener());
 }
 
-async function bounded<T>(signal: AbortSignal, work: () => Promise<T>) {
+async function bounded<T>(signal: AbortSignal, work: () => Promise<T>, urgent = false) {
   if (signal.aborted) throw Error("Cancelled");
-  if (running >= 3) await new Promise<void>((resolve, reject) => {
+  if (running >= 2) await new Promise<void>((resolve, reject) => {
+    const queue = urgent ? priority : pending;
     const start = () => { signal.removeEventListener("abort", cancel); running++; resolve(); };
-    const cancel = () => { pending.delete(start); reject(Error("Cancelled")); };
-    pending.add(start);
+    const cancel = () => { queue.delete(start); reject(Error("Cancelled")); };
+    queue.add(start);
     signal.addEventListener("abort", cancel, {once: true});
   });
   else running++;
@@ -63,13 +65,14 @@ async function bounded<T>(signal: AbortSignal, work: () => Promise<T>) {
     return await work();
   } finally {
     running--;
-    const next = pending.values().next().value;
-    if (next) { pending.delete(next); next(); }
+    const queue = priority.size ? priority : pending;
+    const next = queue.values().next().value;
+    if (next) { queue.delete(next); next(); }
   }
 }
 
-export function acquireImage(source: ImageSource, retry = false) {
-  const key = imageKey(source)!;
+export function acquireImage(source: ImageSource, retry = false, variant: ImageVariant = "thumbnail") {
+  const key = imageKey(source, hostEpoch, variant)!;
   let entry = active.get(key);
   if (retry && entry) {
     // Keep other mounted callers' URLs alive until they release their handles.
@@ -79,21 +82,14 @@ export function acquireImage(source: ImageSource, retry = false) {
   }
   if (!entry) {
     const abort = new AbortController();
-    let started = false;
+    let settled = false;
     const epoch = source.kind === "host" ? hostEpoch : undefined;
     const ready = bounded(abort.signal, async () => {
-      started = true;
       let blob: Blob;
       if (source.kind === "host") {
-        const result = await client().request("imagePreview.read", { threadId: source.threadId, path: source.path });
-        if (result.status === "unavailable") throw new ImageReadError(result.reason);
-        const {content, sizeBytes} = result.file;
-        if (sizeBytes > IMAGE_BYTES) throw new ImageReadError("too_large");
-        if (content.kind !== "image") throw new ImageReadError("unsupported");
-        if (abort.signal.aborted) throw Error("Cancelled");
-        try { blob = base64Image("data:" + content.mimeType + ";base64," + content.base64); }
-        catch (error) { throw new ImageReadError(error instanceof ImageReadError ? error.reason : "unsupported"); }
-        if (sizeBytes !== blob.size) throw new ImageReadError("read_failed");
+        const timeout = setTimeout(() => abort.abort(), variant === "original" ? 60000 : 30000);
+        try { blob = await hostImage(source, variant, abort.signal); }
+        finally { clearTimeout(timeout); }
       } else if (source.kind === "data") {
         try { blob = base64Image(source.value); }
         catch (error) { throw new ImageReadError(error instanceof ImageReadError ? error.reason : "unsupported"); }
@@ -104,8 +100,8 @@ export function acquireImage(source: ImageSource, retry = false) {
       }
       if (abort.signal.aborted || (epoch !== undefined && epoch !== hostEpoch)) throw Error("Cancelled");
       return { blob, url: URL.createObjectURL(blob), hostEpoch: epoch };
-    });
-    entry = { users: 0, ready, abort, started: () => started, host: source.kind === "host" };
+    }, variant === "original").finally(() => { settled = true; });
+    entry = { users: 0, ready, abort, settled: () => settled, host: source.kind === "host" };
     active.set(key, entry);
   }
   const held = entry;
@@ -115,6 +111,6 @@ export function acquireImage(source: ImageSource, retry = false) {
     if (--held.users || held.disposed) return;
     // A restored turn can be re-mounted once as host metadata arrives. Coalesce this short
     // handoff without keeping a disk cache. Queued, unstarted work is cancelled immediately.
-    if (held.started()) held.cleanup = setTimeout(() => dispose(key, held), 350); else dispose(key, held);
+    if (held.settled() && variant !== "original") held.cleanup = setTimeout(() => dispose(key, held), 350); else dispose(key, held);
   }};
 }

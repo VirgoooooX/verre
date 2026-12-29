@@ -137,7 +137,8 @@ async function waitFor(check, description, timeout = 10_000) {
 
 try {
   const lines = createInterface({ input: fixture.stdout });
-  const [url] = await once(lines, "line", { signal: AbortSignal.timeout(10_000) });
+  // The fixture creates real 4K image assets before serving; do not count generation as page latency.
+  const [url] = await once(lines, "line", { signal: AbortSignal.timeout(30_000) });
   const endpoint = new URL(url);
   if (process.env.VERRE_SMOKE_TLS_PROXY === "1") remoteProxy = await startRemoteProxy(endpoint);
   browser = spawn(browserPath, [
@@ -187,12 +188,29 @@ try {
   const fixtureImageInstrumentation = `(() => {
     const original = WebSocket.prototype.send;
     window.__fixtureImageReads = [];
+    const fetchOriginal = window.fetch;
+    window.fetch = async function(url, options) {
+      const address = new URL(String(url), location.href);
+      if (address.pathname !== "/api/image-preview") return fetchOriginal.call(this, url, options);
+      const entry = {path:address.searchParams.get("path"), variant:address.searchParams.get("variant"), start:performance.now()};
+      window.__fixtureImageReads.push(entry);
+      try {
+        const response = await fetchOriginal.call(this, url, options);
+        entry.status = response.status;
+        entry.size = Number(response.headers.get("content-length"));
+        entry.headerMs = performance.now() - entry.start;
+        return response;
+      } catch (error) {
+        entry.aborted = options?.signal?.aborted;
+        throw error;
+      }
+    };
     WebSocket.prototype.send = function(data) {
       if (typeof data === "string") {
         try {
           const frame = JSON.parse(data);
           window.__fixtureSocket = this;
-          if (frame.method === "imagePreview.read") window.__fixtureImageReads.push(frame.params);
+          if (frame.method === "imagePreview.read") window.__fixtureImageReads.push({...frame.params, variant:"legacy"});
         } catch {}
       }
       return original.call(this, data);
@@ -661,7 +679,7 @@ try {
     await send("Input.dispatchMouseEvent", {type:"mouseWheel",...center,deltaX:0,deltaY:-420});
     await delay(150);
     await renderedImage("Design options");
-    assert.equal(await evaluate(`document.querySelectorAll('[data-inline-image]').length`), 11, "distinct local/raster images; ordinary links plus Markdown are deduplicated");
+    assert.equal(await evaluate(`document.querySelectorAll('[data-inline-image]').length`), 12, "distinct local/raster images; ordinary links plus Markdown are deduplicated");
     const dimensions = (alt) => evaluate(`(() => {
       const host = document.querySelector(${JSON.stringify(imageBox(alt))});
       const img = host?.querySelector("img");
@@ -684,17 +702,142 @@ try {
     await renderedImage("Sky after day");
     await renderedImage("Sky after night");
     await renderedImage("Sky before day");
-    const reads = () => evaluate(`window.__fixtureImageReads.filter(r => r.path.endsWith("sky-before-day.png")).length`);
-    const beforeClick = await reads();
-    assert(beforeClick >= 1);
+    const reads = (variant) => evaluate(`window.__fixtureImageReads.filter(r => r.path.endsWith("sky-before-day.png") && r.variant === ${JSON.stringify(variant)}).length`);
+    assert(await reads("thumbnail") >= 1, "inline requested thumbnail");
+    assert.equal(await reads("original"), 0, "inline history does not preload original");
     await activate('button', "Original sky");
-    await waitFor(() => evaluate(`document.querySelector('[role="dialog"] img')?.naturalWidth > 0`), "original sky link shares the already loaded image and opens lightbox");
-    assert.equal(await reads(), beforeClick, "original image link never requests an already loaded image a second time");
+    await waitFor(() => evaluate(`document.querySelector('[role="dialog"] img')?.naturalWidth > 0`), "original sky link loads original on demand");
+    assert.equal(await reads("original"), 1, "one original request after explicit open");
     await activate('[role="dialog"] button[aria-label="Close"]');
     await renderedImage("Shared project image");
     await unavailableImage("Missing old image", "missing");
     await unavailableImage("Private runtime image", "unsafe");
-    await unavailableImage("Large image", "too_large");
+    // Both a >4 MiB PNG and a <4 MiB JPEG are rendered at thumbnail resolution.
+    for (const [alt, filename] of [["Large image", "large.png"], ["Small 4K JPEG", "small-4k.jpg"]]) {
+      await renderedImage(alt);
+      const thumbnail = await evaluate(`(() => {
+        const img = document.querySelector(${JSON.stringify(imageBox(alt) + " img")} );
+        return [img.naturalWidth, img.naturalHeight];
+      })()`);
+      assert(Math.max(...thumbnail) <= 1280 && thumbnail[0] / thumbnail[1] > 1.7, "bounded 4K thumbnail dimensions");
+      const originalReads = () => evaluate(`window.__fixtureImageReads.filter(r => r.path.endsWith(${JSON.stringify(filename)}) && r.variant === "original").length`);
+      assert.equal(await originalReads(), 0, "large original not transferred before click");
+      const fileBytes = readFileSync(join(projectPath, ".run", filename));
+      const expectedHash = createHash("sha256").update(fileBytes).digest("hex");
+      const start = performance.now();
+      await activate(`button[aria-label="View full image: ${alt}"]`);
+      await waitFor(() => evaluate(`document.querySelector('[role="dialog"] img[alt="${alt}"]')?.naturalWidth === 3840`), "full 4K original loaded on demand", 30_000);
+      assert.equal(await originalReads(), 1);
+      const original = await evaluate(`(async () => {
+        const img = document.querySelector('[role="dialog"] img[alt="${alt}"]');
+        const bytes = await (await fetch(img.src)).arrayBuffer();
+        const digest = await crypto.subtle.digest("SHA-256", bytes);
+        return {width:img.naturalWidth,height:img.naturalHeight,size:bytes.byteLength,hash:[...new Uint8Array(digest)].map(n=>n.toString(16).padStart(2,"0")).join("")};
+      })()`);
+      assert.deepEqual(original, {width:3840,height:2160,size:fileBytes.length,hash:expectedHash}, "original is byte-exact, not upscaled thumbnail");
+      if (filename === "large.png") {
+        const pose = () => evaluate(`(() => {
+          const box = document.querySelector('[data-image-viewport]');
+          const rect = box.getBoundingClientRect();
+          const image = box.querySelector("img");
+          return {scale:Number(box.dataset.imageScale),x:Number(box.dataset.imageX),y:Number(box.dataset.imageY),cx:rect.x+rect.width/2,cy:rect.y+rect.height/2,w:rect.width,h:rect.height,fw:parseFloat(image.style.width),fh:parseFloat(image.style.height)};
+        })()`);
+        const fit = await waitFor(async () => {
+          const state = await pose();
+          return state.fw > 1 && state.fh > 1 && state.scale === 1 && state;
+        }, "4K image fitted in viewport");
+        const cx = fit.cx, cy = fit.cy;
+        const stateWithinBounds = (state) => {
+          assert(Math.abs(state.x) <= Math.max(0, (state.fw*state.scale-state.w)/2)+1, "symmetric horizontal bound");
+          assert(Math.abs(state.y) <= Math.max(0, (state.fh*state.scale-state.h)/2)+1, "symmetric vertical bound");
+        };
+        const mouseDrag = async (dx, dy) => {
+          await send("Input.dispatchMouseEvent", {type:"mousePressed",x:cx,y:cy,button:"left",buttons:1,clickCount:1});
+          await send("Input.dispatchMouseEvent", {type:"mouseMoved",x:cx+dx/2,y:cy+dy/2,button:"left",buttons:1});
+          await send("Input.dispatchMouseEvent", {type:"mouseMoved",x:cx+dx,y:cy+dy,button:"left",buttons:1});
+          await send("Input.dispatchMouseEvent", {type:"mouseReleased",x:cx+dx,y:cy+dy,button:"left",buttons:0,clickCount:1});
+        };
+        let remainingTouch = null;
+        const touchDrag = async (dx, dy) => {
+          const start = remainingTouch ?? {id:10,x:cx,y:cy};
+          if (!remainingTouch) await send("Input.dispatchTouchEvent", {type:"touchStart",touchPoints:[start]});
+          await send("Input.dispatchTouchEvent", {type:"touchMove",touchPoints:[{id:start.id,x:start.x+dx/2,y:start.y+dy/2}]});
+          await send("Input.dispatchTouchEvent", {type:"touchMove",touchPoints:[{id:start.id,x:start.x+dx,y:start.y+dy}]});
+          await send("Input.dispatchTouchEvent", {type:"touchEnd",touchPoints:[]});
+          remainingTouch = null;
+        };
+        const pinch = async (span0, span1, offset, keepLeft = false) => {
+          const points = span => [{id:11,x:cx+offset-span/2,y:cy},{id:12,x:cx+offset+span/2,y:cy}];
+          await send("Input.dispatchTouchEvent", {type:"touchStart",touchPoints:points(span0)});
+          await send("Input.dispatchTouchEvent", {type:"touchMove",touchPoints:points((span0+span1)/2)});
+          await send("Input.dispatchTouchEvent", {type:"touchMove",touchPoints:points(span1)});
+          if (keepLeft) {
+            const before = await pose();
+            const [left,right] = points(span1);
+            await send("Input.dispatchTouchEvent", {type:"touchEnd",touchPoints:[right]});
+            const after = await pose();
+            assert(Math.abs(before.x-after.x)<1 && Math.abs(before.y-after.y)<1 && Math.abs(before.scale-after.scale)<0.01,
+              "releasing a single finger does not jump the image");
+            remainingTouch = left;
+          } else await send("Input.dispatchTouchEvent", {type:"touchEnd",touchPoints:[]});
+        };
+        if (mobile) await pinch(36, 240, 15, true);
+        else await send("Input.dispatchMouseEvent", {type:"mouseWheel",x:cx+15,y:cy,deltaX:0,deltaY:-900});
+        const zoom = await waitFor(async () => {
+          const state = await pose();
+          return state.scale > 4.8 && state;
+        }, mobile ? "two-finger zoom" : "mouse wheel zoom");
+        stateWithinBounds(zoom);
+        assert(zoom.x < -1, "zoom anchors the image at an offset cursor or pinch center");
+        const drag = mobile ? touchDrag : mouseDrag;
+        await drag(50, 50);
+        const positive = await waitFor(async () => {
+          const state = await pose();
+          return state.x > zoom.x+20 && state.y > zoom.y+20 && state;
+        }, "pan right and down");
+        stateWithinBounds(positive);
+        await drag(-100, -100);
+        const negative = await waitFor(async () => {
+          const state = await pose();
+          return state.x < positive.x-40 && state.y < positive.y-40 && state;
+        }, "pan left and up");
+        stateWithinBounds(negative);
+        if (mobile) await pinch(240, 20, 0);
+        else await send("Input.dispatchMouseEvent", {type:"mouseWheel",x:cx,y:cy,deltaX:0,deltaY:1800});
+        await waitFor(async () => {
+          const state = await pose();
+          return state.scale === 1 && state.x === 0 && state.y === 0;
+        }, "shrink to fit resets pan");
+        await activate('[role="dialog"] button[aria-label="Actual size"]');
+        await waitFor(async () => (await pose()).scale > 1, "toolbar zoom still works");
+        await activate('[role="dialog"] button[aria-label="Fit to screen"]');
+        await waitFor(async () => {
+          const state = await pose();
+          return state.scale === 1 && state.x === 0 && state.y === 0;
+        }, "toolbar fits and recenters");
+      }
+
+
+      if (!mobile && filename === "large.png") {
+        const downloads = join(profile, "image-original-download");
+        await send("Browser.setDownloadBehavior", {behavior:"allow",downloadPath:downloads}, null);
+        await activate('[role="dialog"] button[aria-label="Download"]');
+        const downloaded = await waitFor(() => {
+          const file = join(downloads, filename);
+          if (!existsSync(file)) return null;
+          try {
+            const bytes = readFileSync(file);
+            return bytes.length === fileBytes.length && bytes;
+          } catch { return null; }
+        }, "downloaded full original", 30_000);
+        assert.equal(createHash("sha256").update(downloaded).digest("hex"), expectedHash, "download preserves original bytes");
+      }
+      const transfer = await evaluate(`window.__fixtureImageReads.filter(r => r.path.endsWith(${JSON.stringify(filename)}) && r.status === 200).map(r => ({variant:r.variant,size:r.size,headerMs:r.headerMs}))`);
+      const thumbTransfers = transfer.filter(r => r.variant === "thumbnail");
+      assert(thumbTransfers.length > 0 && thumbTransfers.every(r => r.size > 0 && r.size <= 1.5 * 1024 * 1024));
+      console.log(`4K image preview (${mobile ? "paired touch" : "desktop"}) ${filename}: ${JSON.stringify({thumbnail,transfer,originalMs:Math.round(performance.now()-start)})}`);
+      await activate('[role="dialog"] button[aria-label="Close"]');
+    }
     await unavailableImage("Invalid raster", "unsupported");
     assert(!await evaluate(`document.querySelector('[data-artifact-directory]') || [...document.querySelectorAll('button')].some(b=>b.textContent === "Allow image folder")`), "no image authorization UI");
     await renderedImage("Design options");

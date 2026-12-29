@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { base64Image, IMAGE_BYTES, isImageAddress, networkImage, pathIdentity, publicImageUrl, rasterType, sourceFor } from "./imageSource";
 
 const {request} = vi.hoisted(() => ({request: vi.fn()}));
-vi.mock("~/api/client", () => ({ client: () => ({request}) }));
+vi.mock("~/api/client", () => ({ client: () => ({request}), isMock: true }));
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 afterEach(() => { vi.unstubAllGlobals(); invalidateHostImages(); request.mockReset(); });
 describe("assistant image sources", () => {

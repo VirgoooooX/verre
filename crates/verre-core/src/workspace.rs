@@ -373,6 +373,41 @@ pub(crate) fn read_verified_image(
     read_file_inner(Some(root), relative, true, Some(exact))
 }
 
+pub(crate) fn read_verified_raster_bytes(
+    root: &Path,
+    actual: &Path,
+    limit: usize,
+) -> Result<Vec<u8>> {
+    files::reject_links_under(root, actual)?;
+    check_preview_target(actual, Some(root))?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    }
+    let file = options.open(actual).map_err(internal)?;
+    let metadata = file.metadata().map_err(internal)?;
+    if !metadata.is_file() {
+        return Err(bad_request("Expected a regular image"));
+    }
+    let resolved = files::display_path(opened_file_path(&file).map_err(internal)?);
+    check_preview_target(&resolved, Some(root))?;
+    if files::lexical(&resolved) != files::lexical(actual) {
+        return Err(bad_request("Image path changed while opening"));
+    }
+    let mut data = Vec::new();
+    if metadata.len() <= limit as u64 {
+        file.take(limit as u64 + 1)
+            .read_to_end(&mut data)
+            .map_err(internal)?;
+    } else {
+        return Err(bad_request("Image exceeds byte limit"));
+    }
+    Ok(data)
+}
+
 fn read_file_inner(
     cwd: Option<&Path>,
     raw: &str,

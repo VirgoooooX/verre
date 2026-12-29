@@ -33,8 +33,8 @@ pub(crate) struct ReadImage {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReadPreview {
-    pub(super) thread_id: String,
-    pub(super) path: String,
+    pub(crate) thread_id: String,
+    pub(crate) path: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -652,7 +652,7 @@ fn verified_directory(path: &Path) -> Preview<PathBuf> {
     Ok(path)
 }
 
-fn read_raster(root: &Path, target: &Path) -> Preview<WorkspaceFileResult> {
+fn verified_raster_path(root: &Path, target: &Path) -> Preview<(PathBuf, PathBuf)> {
     if !under(target, root) || !local_path_structure(root) {
         return Err(Failure::Unsafe);
     }
@@ -663,6 +663,12 @@ fn read_raster(root: &Path, target: &Path) -> Preview<WorkspaceFileResult> {
     if files::lexical(&allowed) != files::lexical(root) {
         return Err(Failure::Unsafe);
     }
+    actual.strip_prefix(&allowed).map_err(|_| Failure::Unsafe)?;
+    Ok((allowed, actual))
+}
+
+fn read_raster(root: &Path, target: &Path) -> Preview<WorkspaceFileResult> {
+    let (allowed, actual) = verified_raster_path(root, target)?;
     let relative = actual.strip_prefix(&allowed).map_err(|_| Failure::Unsafe)?;
     let metadata = fs::metadata(&actual).map_err(io_failure)?;
     if !metadata.is_file() {
@@ -892,19 +898,20 @@ impl Core {
         Ok(project.clone())
     }
 
-    async fn read_scope(
+    async fn read_scope<T: Send + 'static>(
         &self,
         scope: Scope,
         target: PathBuf,
         registry: std::sync::Arc<Registry>,
-    ) -> Preview<WorkspaceFileResult> {
+        reader: impl FnOnce(&Path, &Path) -> Preview<T> + Send + 'static,
+    ) -> Preview<T> {
         if let Scope::Grant(grant) = &scope {
             if !grant_directory_is_specific(Path::new(&grant.directory), &self.home) {
                 return Err(Failure::Unsafe);
             }
         }
         let check = scope.clone();
-        let result = tokio::task::spawn_blocking(move || read_raster(scope.root(), &target))
+        let result = tokio::task::spawn_blocking(move || reader(scope.root(), &target))
             .await
             .map_err(|_| Failure::ReadFailed)??;
         match check {
@@ -938,12 +945,13 @@ impl Core {
         Ok(result)
     }
 
-    async fn preview(
+    async fn preview<T: Send + 'static>(
         &self,
         params: ReadPreview,
         remote: bool,
         native_only: bool,
-    ) -> Preview<WorkspaceFileResult> {
+        reader: impl FnOnce(&Path, &Path) -> Preview<T> + Send + 'static,
+    ) -> Preview<T> {
         let thread = self.image_thread(&params.thread_id)?;
         let registry = self.registry();
         let target = normalized_target(&params.path, thread.cwd.as_deref(), self.home.user_home())?;
@@ -1025,7 +1033,32 @@ impl Core {
                 Scope::Grant(grant)
             }
         };
-        self.read_scope(scope, target, registry).await
+        self.read_scope(scope, target, registry, reader).await
+    }
+
+    pub(crate) async fn read_binary_image(
+        &self,
+        params: ReadPreview,
+        remote: bool,
+        variant: super::image_payload::Variant,
+        permit: std::sync::Arc<tokio::sync::OwnedSemaphorePermit>,
+    ) -> Preview<super::image_payload::Payload> {
+        self.preview(params, remote, false, move |root, target| {
+            let _permit = permit;
+            let (allowed, actual) = verified_raster_path(root, target)?;
+            let metadata = fs::metadata(&actual).map_err(io_failure)?;
+            if !metadata.is_file() {
+                return Err(Failure::Unsupported);
+            }
+            let limit = super::image_payload::ORIGINAL_LIMIT;
+            if metadata.len() > limit as u64 {
+                return Err(Failure::TooLarge);
+            }
+            let bytes = workspace::read_verified_raster_bytes(&allowed, &actual, limit)
+                .map_err(|_| Failure::ReadFailed)?;
+            super::image_payload::render(&actual, bytes, variant)
+        })
+        .await
     }
 
     pub(crate) async fn read_image_preview(
@@ -1033,7 +1066,7 @@ impl Core {
         params: ReadPreview,
         remote: bool,
     ) -> PreviewResult {
-        match self.preview(params, remote, false).await {
+        match self.preview(params, remote, false, read_raster).await {
             Ok(file) => PreviewResult::Ready { file },
             Err(reason) => PreviewResult::Unavailable { reason },
         }
@@ -1049,7 +1082,7 @@ impl Core {
         if !local_path_structure(Path::new(&params.path)) {
             return Err(denied());
         }
-        self.preview(params, remote, true)
+        self.preview(params, remote, true, read_raster)
             .await
             .map_err(legacy_error)
     }
@@ -1072,7 +1105,7 @@ impl Core {
             })
             .max_by_key(|grant| Path::new(&grant.directory).components().count())
             .ok_or_else(denied)?;
-        self.read_scope(Scope::Grant(grant), target, registry)
+        self.read_scope(Scope::Grant(grant), target, registry, read_raster)
             .await
             .map_err(legacy_error)
     }
@@ -1115,7 +1148,15 @@ mod tests {
 
     fn png(path: &Path) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, b"\x89PNG\r\n\x1a\nfixture").unwrap();
+        image::save_buffer_with_format(
+            path,
+            &[100, 125, 150],
+            1,
+            1,
+            image::ColorType::Rgb8,
+            image::ImageFormat::Png,
+        )
+        .unwrap();
     }
 
     fn read(id: &str, path: &Path) -> ReadPreview {
@@ -1132,6 +1173,28 @@ mod tests {
         remote: bool,
         failure: Option<Failure>,
     ) {
+        use crate::ext::image_payload::Variant;
+        for variant in [Variant::Thumbnail, Variant::Original] {
+            let permit = std::sync::Arc::new(
+                std::sync::Arc::new(tokio::sync::Semaphore::new(1))
+                    .try_acquire_owned()
+                    .unwrap(),
+            );
+            let result = core
+                .read_binary_image(read(id, path), remote, variant, permit)
+                .await;
+            let expected = if failure == Some(Failure::TooLarge) {
+                // The legacy oversized fixture has no valid raster signature.
+                Some(Failure::Unsupported)
+            } else {
+                failure
+            };
+            match (result, expected) {
+                (Ok(payload), None) => assert_eq!(payload.mime, "image/png"),
+                (Err(reason), Some(expected)) => assert_eq!(reason, expected, "{path:?}"),
+                _ => panic!("binary image scope differs: {path:?}, expected {expected:?}"),
+            }
+        }
         let result = core.read_image_preview(read(id, path), remote).await;
         match (result, failure) {
             (PreviewResult::Ready { file }, None) => {

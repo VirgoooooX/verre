@@ -139,7 +139,15 @@ mod tests {
 
     fn write_png(path: &Path) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, b"\x89PNG\r\n\x1a\nimage").unwrap();
+        image::save_buffer_with_format(
+            path,
+            &[100, 125, 150],
+            1,
+            1,
+            image::ColorType::Rgb8,
+            image::ImageFormat::Png,
+        )
+        .unwrap();
     }
 
     #[tokio::test]
@@ -194,6 +202,39 @@ mod tests {
             path: path.to_string_lossy().into_owned(),
         };
         for remote in [false, true] {
+            use crate::ext::image_payload::Variant;
+            for variant in [Variant::Thumbnail, Variant::Original] {
+                for (id, candidate, expected) in [
+                    (&thread.id, &path, None),
+                    (&thread.id, &sibling, None),
+                    (&agy_thread.id, &agy_pic, None),
+                    (&pi.id, &path, Some(Failure::Unsafe)),
+                    (&thread.id, &other, Some(Failure::Unsafe)),
+                    (&thread.id, &foreign, Some(Failure::Unsafe)),
+                    (&thread.id, &secret, Some(Failure::Unsafe)),
+                    (&thread.id, &fake, Some(Failure::Unsafe)),
+                    (&thread.id, &agy_pic, Some(Failure::Unsafe)),
+                ] {
+                    let permit = std::sync::Arc::new(
+                        std::sync::Arc::new(tokio::sync::Semaphore::new(1))
+                            .try_acquire_owned()
+                            .unwrap(),
+                    );
+                    match (
+                        core.read_binary_image(read(id, candidate), remote, variant, permit)
+                            .await,
+                        expected,
+                    ) {
+                        (Ok(payload), None) => assert_eq!(payload.mime, "image/png"),
+                        (Err(reason), Some(expected)) => {
+                            assert_eq!(reason, expected, "{candidate:?}")
+                        }
+                        _ => panic!(
+                            "binary native scope differs: {candidate:?}, expected {expected:?}"
+                        ),
+                    }
+                }
+            }
             for valid in [&path, &sibling] {
                 assert!(matches!(
                     core.read_native_artifact_image(read(&thread.id, valid), remote)

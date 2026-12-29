@@ -332,6 +332,10 @@ function registeredFileTarget(path: string, cwd: string | null, projects: readon
 }
 
 function openResolvedImage(source: ImageSource, alt: string, filename: string, failed: (reason: ReturnType<typeof imageFailure>) => void) {
+  if (source.kind === "host" && !/\.avif$/i.test(source.path)) {
+    actions.openLightbox({src: "", alt, filename, hostImageEpoch: currentHostImageEpoch(), originalSource: source});
+    return;
+  }
   const handle = acquireImage(source);
   void handle.ready.then(value => {
     if (value.hostEpoch !== undefined && value.hostEpoch !== currentHostImageEpoch()) return;

@@ -72,7 +72,7 @@ export function InlineImage({ source, alt, name, streaming, caption, unavailable
       aria-label={t("image.expand") + ": " + (alt || name)} onClick={() => {
         if (image.hostEpoch !== undefined && image.hostEpoch !== currentHostImageEpoch()) return;
         actions.openLightbox({src: URL.createObjectURL(image.blob), alt: alt || name, filename: name,
-          revokeOnClose: true, hostImageEpoch: image.hostEpoch});
+          revokeOnClose: true, hostImageEpoch: image.hostEpoch, originalSource: source?.kind === "host" && !/\.avif$/i.test(source.path) ? source : undefined});
       }}>
       <img src={image.url} alt={alt} decoding="async" onError={() => key && setResult({key, failure: "unsupported"})}
         onLoad={(event) => setHeight(Math.ceil(event.currentTarget.getBoundingClientRect().height))}

@@ -44,6 +44,7 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "nat
 memchr = "2.8.3"
 ring = "0.17"
 pulldown-cmark = { version = "0.13", default-features = false }
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

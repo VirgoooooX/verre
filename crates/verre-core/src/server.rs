@@ -77,6 +77,8 @@ struct HttpState {
     starts: rpc::StartReceipts,
     sending: Arc<rpc::Sending>,
     document_streams: Arc<Semaphore>,
+    image_streams: Arc<Semaphore>,
+    image_requests: Semaphore,
     uploads: Semaphore,
     /// The app as served on the LAN listener while serving. It holds this state, so it is
     /// taken out at shutdown to break the cycle.
@@ -110,6 +112,8 @@ impl Server {
             starts: rpc::StartReceipts::default(),
             sending: Arc::default(),
             document_streams: Arc::new(Semaphore::new(MAX_CONCURRENT_DOCUMENT_STREAMS)),
+            image_streams: Arc::new(Semaphore::new(2)),
+            image_requests: Semaphore::new(6),
             uploads: Semaphore::new(MAX_CONCURRENT_UPLOADS),
             lan_router: Mutex::new(None),
         });
@@ -148,6 +152,7 @@ impl Server {
             .route("/api/auth/pair", post(auth::pair))
             .route("/api/auth/session", get(auth::session))
             .route("/api/workspace/file", get(workspace_file))
+            .route("/api/image-preview", get(image_preview))
             .route("/api/attachments", post(add_attachment))
             .route(
                 "/api/attachments/{id}",
@@ -896,6 +901,112 @@ async fn remove_attachment(
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => attachment_error(error),
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ImagePreviewQuery {
+    thread_id: String,
+    path: String,
+    variant: crate::ext::image_payload::Variant,
+}
+
+fn image_preview_error(reason: crate::ext::artifact_images::Failure) -> Response {
+    use crate::ext::artifact_images::Failure;
+    let (status, name) = match reason {
+        Failure::Missing => (StatusCode::NOT_FOUND, "missing"),
+        Failure::NotShared => (StatusCode::FORBIDDEN, "not_shared"),
+        Failure::Unsafe => (StatusCode::FORBIDDEN, "unsafe"),
+        Failure::Unsupported => (StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported"),
+        Failure::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
+        Failure::ReadFailed => (StatusCode::SERVICE_UNAVAILABLE, "read_failed"),
+        Failure::SourceUnavailable => (StatusCode::NOT_FOUND, "source_unavailable"),
+    };
+    (
+        status,
+        [
+            ("x-verre-image-error", name),
+            ("cache-control", "private, no-store"),
+        ],
+    )
+        .into_response()
+}
+
+async fn image_preview(
+    State(state): State<Arc<HttpState>>,
+    axum::Extension(host): axum::Extension<RequestHost>,
+    headers: HeaderMap,
+    Query(query): Query<ImagePreviewQuery>,
+) -> Response {
+    use crate::ext::artifact_images::{Failure, ReadPreview};
+    let Some(client) = auth::bearer_client(&state, &host, &headers) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let Ok(_request) = state.image_requests.try_acquire() else {
+        return image_preview_error(Failure::ReadFailed);
+    };
+    let Ok(Ok(permit)) = tokio::time::timeout(
+        Duration::from_secs(10),
+        state.image_streams.clone().acquire_owned(),
+    )
+    .await
+    else {
+        return image_preview_error(Failure::ReadFailed);
+    };
+    if !client.valid(&state) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let permit = Arc::new(permit);
+    let result = state
+        .core
+        .read_binary_image(
+            ReadPreview {
+                thread_id: query.thread_id,
+                path: query.path,
+            },
+            client.remote(),
+            query.variant,
+            permit.clone(),
+        )
+        .await;
+    if !client.valid(&state) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let payload = match result {
+        Ok(payload) => payload,
+        Err(reason) => return image_preview_error(reason),
+    };
+    let size = payload.bytes.len();
+    let chunks = stream::unfold(
+        (axum::body::Bytes::from(payload.bytes), permit, 0usize),
+        |(data, permit, offset)| async move {
+            let end = (offset + DOCUMENT_STREAM_CHUNK).min(data.len());
+            if offset == end {
+                return None;
+            }
+            Some((
+                Ok::<_, io::Error>(data.slice(offset..end)),
+                (data, permit, end),
+            ))
+        },
+    );
+    let mut response = Response::new(Body::from_stream(chunks));
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(payload.mime));
+    response.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    response.headers_mut().insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from_str(&size.to_string()).unwrap(),
+    );
+    response
 }
 
 async fn workspace_file(
