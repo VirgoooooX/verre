@@ -24,6 +24,7 @@ export const ja: Record<ExtMessageKey, string> = {
   "inlineImage.notShared": "この画像はホストで共有されているフォルダーの範囲外です。",
   "inlineImage.unsafe": "この画像パスは安全にプレビューできません。",
   "inlineImage.unsupported": "非対応または無効な画像形式です。",
+  "inlineImage.displayConverted": "フル解像度の表示用プレビューです。ダウンロードは元のファイルを保持します。",
   "inlineImage.zoomIn": "拡大",
   "inlineImage.tooLarge": "画像のサイズまたは解像度が上限を超えています。",
   "inlineImage.sourceUnavailable": "画像の元の会話を特定できません。",

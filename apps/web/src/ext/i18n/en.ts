@@ -22,6 +22,7 @@ export const en = {
   "inlineImage.notShared": "This image is outside the folders shared by the host.",
   "inlineImage.unsafe": "This image path is not safe to preview.",
   "inlineImage.unsupported": "Unsupported or invalid image format.",
+  "inlineImage.displayConverted": "Full-resolution display preview. Download keeps the original file.",
   "inlineImage.zoomIn": "Zoom in",
   "inlineImage.tooLarge": "Image exceeds the size or resolution limit.",
   "inlineImage.sourceUnavailable": "The originating conversation is unavailable.",

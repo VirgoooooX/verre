@@ -25,6 +25,27 @@ fn filter_for_extension(ext: &str) -> Option<(&'static str, &'static [&'static s
     }
 }
 
+pub(crate) fn download_filter(
+    name: &str,
+) -> Result<(&'static str, &'static [&'static str]), String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed != name
+        || trimmed.len() > 200
+        || name
+            .chars()
+            .any(|c| c.is_control() || "/\\:*?\"<>|".contains(c))
+    {
+        return Err("Invalid file name".into());
+    }
+    let (stem, raw_ext) = name.rsplit_once('.').ok_or("Missing extension")?;
+    if stem.trim_matches(['.', ' ']).is_empty() {
+        return Err("Invalid file name".into());
+    }
+    let ext = raw_ext.to_ascii_lowercase();
+    filter_for_extension(&ext).ok_or_else(|| "Unsupported file type".into())
+}
+
 fn open_remote_external(app: &AppHandle, url: &Url) {
     if matches!(url.scheme(), "http" | "https") {
         open_external(app, url);
@@ -45,22 +66,7 @@ pub async fn save_download(window: WebviewWindow, request: Request<'_>) -> Resul
         return Err("File is too large to save".into());
     }
     let name = std::str::from_utf8(&body[..end]).map_err(|e| e.to_string())?;
-    let trimmed = name.trim();
-    if trimmed.is_empty()
-        || trimmed != name
-        || trimmed.len() > 200
-        || name
-            .chars()
-            .any(|c| c.is_control() || "/\\:*?\"<>|".contains(c))
-    {
-        return Err("Invalid file name".into());
-    }
-    let (stem, raw_ext) = name.rsplit_once('.').ok_or("Missing extension")?;
-    if stem.trim_matches(['.', ' ']).is_empty() {
-        return Err("Invalid file name".into());
-    }
-    let ext = raw_ext.to_ascii_lowercase();
-    let (filter_label, extensions) = filter_for_extension(&ext).ok_or("Unsupported file type")?;
+    let (filter_label, extensions) = download_filter(name)?;
     let dialog = window
         .dialog()
         .file()

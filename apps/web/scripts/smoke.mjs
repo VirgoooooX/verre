@@ -685,7 +685,7 @@ try {
     await send("Input.dispatchMouseEvent", {type:"mouseWheel",...center,deltaX:0,deltaY:-420});
     await delay(150);
     await renderedImage("Design options");
-    assert.equal(await evaluate(`document.querySelectorAll('[data-inline-image]').length`), 12, "distinct local/raster images; ordinary links plus Markdown are deduplicated");
+    assert.equal(await evaluate(`document.querySelectorAll('[data-inline-image]').length`), 13, "distinct local/raster images; ordinary links plus Markdown are deduplicated");
     const dimensions = (alt) => evaluate(`(() => {
       const host = document.querySelector(${JSON.stringify(imageBox(alt))});
       const img = host?.querySelector("img");
@@ -719,7 +719,7 @@ try {
     await unavailableImage("Missing old image", "missing");
     await unavailableImage("Private runtime image", "unsafe");
     // Both a >4 MiB PNG and a <4 MiB JPEG are rendered at thumbnail resolution.
-    for (const [alt, filename] of [["Large image", "large.png"], ["Small 4K JPEG", "small-4k.jpg"]]) {
+    for (const [alt, filename] of [["Large image", "large.png"], ["Small 4K JPEG", "small-4k.jpg"], ["Large 16-bit 4K PNG", "large-16bit.png"]]) {
       await renderedImage(alt);
       const thumbnail = await evaluate(`(() => {
         const img = document.querySelector(${JSON.stringify(imageBox(alt) + " img")} );
@@ -740,7 +740,13 @@ try {
         const digest = await crypto.subtle.digest("SHA-256", bytes);
         return {width:img.naturalWidth,height:img.naturalHeight,size:bytes.byteLength,hash:[...new Uint8Array(digest)].map(n=>n.toString(16).padStart(2,"0")).join("")};
       })()`);
-      assert.deepEqual(original, {width:3840,height:2160,size:fileBytes.length,hash:expectedHash}, "original is byte-exact, not upscaled thumbnail");
+      const converted = filename === "large-16bit.png";
+      if (converted) {
+        assert(fileBytes.length > 32 * 1024 * 1024);
+        assert(original.width === 3840 && original.height === 2160 && original.size <= 32 * 1024 * 1024);
+        assert.notEqual(original.hash, expectedHash, "oversized source is converted only for display");
+        await textOnScreen("Full-resolution display preview. Download keeps the original file.");
+      } else assert.deepEqual(original, {width:3840,height:2160,size:fileBytes.length,hash:expectedHash}, "original is byte-exact, not upscaled thumbnail");
       if (filename === "large.png") {
         const pose = () => evaluate(`(() => {
           const box = document.querySelector('[data-image-viewport]');
@@ -830,8 +836,10 @@ try {
       }
 
 
-      if (!mobile && filename === "large.png") {
-        const downloads = join(profile, "image-original-download");
+      if ((!mobile && filename === "large.png") || converted) {
+        const downloads = join(profile, "image-original-download-" + (mobile ? "mobile" : "desktop"));
+        // Chromium's native save picker blocks headless; exercise fallback actual browser download.
+        if (converted) await evaluate("(Object.defineProperty(window,'showSaveFilePicker',{value:undefined,configurable:true}), true)");
         await send("Browser.setDownloadBehavior", {behavior:"allow",downloadPath:downloads}, null);
         await activate('[role="dialog"] button[aria-label="Download"]');
         const downloaded = await waitFor(() => {
@@ -843,6 +851,11 @@ try {
           } catch { return null; }
         }, "downloaded full original", 30_000);
         assert.equal(createHash("sha256").update(downloaded).digest("hex"), expectedHash, "download preserves original bytes");
+        if (converted) {
+          const rawRequests = await evaluate(`window.__fixtureImageReads.filter(r => r.path.endsWith(${JSON.stringify(filename)}) && r.variant === "download" && r.status === 200).length`);
+          assert.equal(rawRequests, 1, "converted display requests raw source on explicit download");
+          await evaluate("delete window.showSaveFilePicker");
+        }
       }
       const transfer = await evaluate(`window.__fixtureImageReads.filter(r => r.path.endsWith(${JSON.stringify(filename)}) && r.status === 200).map(r => ({variant:r.variant,size:r.size,headerMs:r.headerMs}))`);
       const thumbTransfers = transfer.filter(r => r.variant === "thumbnail");

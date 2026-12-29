@@ -1,9 +1,10 @@
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { CheckIcon, CopyIcon, DownloadIcon, XIcon, ZoomInIcon, ZoomOutIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useT } from "~/i18n";
 import { acquireImage, imageFailure, imageFailureKey, useHostImageEpoch } from "~/ext/chat/inlineImageResource";
 import type { ImagePreviewFailure } from "~/api/protocol";
+import { downloadHostImage } from "~/ext/chat/downloadHostImage";
 import { saveBlob } from "~/lib/download";
 import { useImageViewport } from "~/ext/chat/useImageViewport";
 import { actions, useStore } from "~/state/store";
@@ -57,15 +58,21 @@ export function ImageLightbox() {
   const lightbox = stale ? null : storedImage;
   useEffect(() => { if (stale) actions.closeLightbox(); }, [stale, hostEpoch]);
   const [copied, setCopied] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const activeDownload = useRef<AbortController | null>(null);
+  useEffect(() => {
+    setSaving(false);
+    return () => { activeDownload.current?.abort(); activeDownload.current = null; };
+  }, [lightbox]);
   const [retry, setRetry] = useState(0);
-  const [original, setOriginal] = useState<{image: typeof lightbox; src?: string; failure?: ImagePreviewFailure} | null>(null);
+  const [original, setOriginal] = useState<{image: typeof lightbox; src?: string; converted?: boolean; sourceSha256?: string; failure?: ImagePreviewFailure} | null>(null);
   useEffect(() => {
     if (!lightbox?.originalSource) return;
     let alive = true;
     const handle = acquireImage(lightbox.originalSource, retry > 0, "original");
     setOriginal(null);
     void handle.ready.then(value => {
-      if (alive) setOriginal({image: lightbox, src: value.url});
+      if (alive) setOriginal({image: lightbox, src: value.url, converted: value.converted, sourceSha256: value.sourceSha256});
     }, error => {
       if (alive) setOriginal({image: lightbox, failure: imageFailure(error)});
     });
@@ -99,9 +106,16 @@ export function ImageLightbox() {
   };
 
   const downloadImage = async () => {
-    if (!lightbox || !src) return;
+    if (!lightbox || !src || activeDownload.current) return;
+    const abort = new AbortController();
+    activeDownload.current = abort;
+    setSaving(true);
     try {
-      const response = await fetch(src);
+      if (originalResult?.converted && lightbox.originalSource) {
+        await downloadHostImage(lightbox.originalSource, lightbox.filename || "image.png", originalResult.sourceSha256!, abort.signal);
+        return;
+      }
+      const response = await fetch(src,{signal:abort.signal});
       if (!response.ok) throw new Error("HTTP " + response.status);
       const blob = await response.blob();
       if (!blob.type.startsWith("image/")) throw new Error("Not an image");
@@ -109,7 +123,12 @@ export function ImageLightbox() {
       const name = lightbox.filename || "image";
       await saveBlob(/\.(png|jpe?g|webp|gif|avif|bmp|ico|svg)$/i.test(name) ? name : `${name}.${ext}`, blob);
     } catch (error) {
-      toast.error(errorMessage(error));
+      if (!abort.signal.aborted) toast.error(errorMessage(error));
+    } finally {
+      if (activeDownload.current === abort) {
+        activeDownload.current = null;
+        setSaving(false);
+      }
     }
   };
 
@@ -151,7 +170,7 @@ export function ImageLightbox() {
                   variant="ghost"
                   className="text-white/85 hover:bg-white/15 hover:text-white"
                   aria-label={t("image.download")}
-                  disabled={!src}
+                  disabled={!src || saving}
                   onClick={() => void downloadImage()}
                 >
                   <DownloadIcon />
@@ -196,6 +215,7 @@ export function ImageLightbox() {
               />
             ) : null}
           </div>
+          {src && originalResult?.converted && <div role="status" className="pointer-events-none fixed bottom-[max(1rem,env(safe-area-inset-bottom))] inset-x-4 mx-auto w-fit max-w-[calc(100%-2rem)] rounded-lg bg-black/85 p-3 text-xs text-white">{t("inlineImage.displayConverted")}</div>}
           {lightbox?.originalSource && !src && <div role="status" className="pointer-events-auto fixed bottom-[max(1rem,env(safe-area-inset-bottom))] inset-x-4 mx-auto w-fit max-w-[calc(100%-2rem)] rounded-lg bg-black/85 p-3 text-sm text-white">
             {originalFailure ? <>{t(imageFailureKey(originalFailure))} <button type="button" className="underline" onClick={() => setRetry(n => n + 1)}>{t("common.retry")}</button></> : t("common.loading")}
           </div>}

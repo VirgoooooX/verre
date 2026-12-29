@@ -387,7 +387,7 @@ pub(crate) fn read_verified_raster_bytes(
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
     }
-    let file = options.open(actual).map_err(internal)?;
+    let mut file = options.open(actual).map_err(internal)?;
     let metadata = file.metadata().map_err(internal)?;
     if !metadata.is_file() {
         return Err(bad_request("Expected a regular image"));
@@ -397,13 +397,21 @@ pub(crate) fn read_verified_raster_bytes(
     if files::lexical(&resolved) != files::lexical(actual) {
         return Err(bad_request("Image path changed while opening"));
     }
-    let mut data = Vec::new();
-    if metadata.len() <= limit as u64 {
-        file.take(limit as u64 + 1)
-            .read_to_end(&mut data)
-            .map_err(internal)?;
-    } else {
+    if metadata.len() > limit as u64 {
         return Err(bad_request("Image exceeds byte limit"));
+    }
+    let mut data = Vec::with_capacity(metadata.len() as usize);
+    (&mut file)
+        .take(limit as u64 + 1)
+        .read_to_end(&mut data)
+        .map_err(internal)?;
+    let after = file.metadata().map_err(internal)?;
+    if after.len() != metadata.len()
+        || after.modified().map_err(internal)? != metadata.modified().map_err(internal)?
+        || data.len() as u64 != metadata.len()
+        || data.len() > limit
+    {
+        return Err(bad_request("Image changed while reading"));
     }
     Ok(data)
 }

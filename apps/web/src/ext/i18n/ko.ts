@@ -24,6 +24,7 @@ export const ko: Record<ExtMessageKey, string> = {
   "inlineImage.notShared": "이미지가 호스트에서 공유한 폴더 범위 밖에 있습니다.",
   "inlineImage.unsafe": "이 이미지 경로는 안전하게 미리 볼 수 없습니다.",
   "inlineImage.unsupported": "지원되지 않거나 잘못된 이미지 형식입니다.",
+  "inlineImage.displayConverted": "원본 해상도의 표시용 미리보기입니다. 다운로드 시 원본 파일을 유지합니다.",
   "inlineImage.zoomIn": "확대",
   "inlineImage.tooLarge": "이미지가 크기 또는 해상도 제한을 초과했습니다.",
   "inlineImage.sourceUnavailable": "이미지의 원래 대화를 확인할 수 없습니다.",

@@ -3,7 +3,7 @@ import { hostImage, type ImageVariant } from "./hostImage";
 import type { ImagePreviewFailure } from "~/api/protocol";
 import { base64Image, ImageReadError, type ImageSource, networkImage } from "./imageSource";
 
-export type Ready = { blob: Blob; url: string; hostEpoch?: number };
+export type Ready = { blob: Blob; url: string; hostEpoch?: number; converted?: boolean; sourceSha256?: string };
 export function imageFailure(error: unknown): ImagePreviewFailure {
   return error instanceof ImageReadError ? error.reason : "read_failed";
 }
@@ -86,9 +86,11 @@ export function acquireImage(source: ImageSource, retry = false, variant: ImageV
     const epoch = source.kind === "host" ? hostEpoch : undefined;
     const ready = bounded(abort.signal, async () => {
       let blob: Blob;
+      let converted = false;
+      let sourceSha256: string | undefined;
       if (source.kind === "host") {
         const timeout = setTimeout(() => abort.abort(), variant === "original" ? 60000 : 30000);
-        try { blob = await hostImage(source, variant, abort.signal); }
+        try { ({blob, converted, sourceSha256} = await hostImage(source, variant, abort.signal)); }
         finally { clearTimeout(timeout); }
       } else if (source.kind === "data") {
         try { blob = base64Image(source.value); }
@@ -99,7 +101,7 @@ export function acquireImage(source: ImageSource, retry = false, variant: ImageV
         finally { clearTimeout(timeout); }
       }
       if (abort.signal.aborted || (epoch !== undefined && epoch !== hostEpoch)) throw Error("Cancelled");
-      return { blob, url: URL.createObjectURL(blob), hostEpoch: epoch };
+      return { blob, url: URL.createObjectURL(blob), hostEpoch: epoch, converted, sourceSha256 };
     }, variant === "original").finally(() => { settled = true; });
     entry = { users: 0, ready, abort, settled: () => settled, host: source.kind === "host" };
     active.set(key, entry);

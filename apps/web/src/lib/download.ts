@@ -3,7 +3,7 @@ import { resolvedLanguage, usePrefs } from "~/state/prefs";
 import { toast } from "~/state/toast";
 import { getDesktopChrome } from "./desktopChrome";
 
-function sanitizeFilename(filename: string) {
+export function sanitizeFilename(filename: string) {
   const cleaned = filename.trim().replace(/[<>:"/\\|?*\x00-\x1f]+/g, "-").replace(/[. ]+$/, "");
   const dot = cleaned.lastIndexOf(".");
   if (dot <= 0) {
@@ -27,6 +27,11 @@ export async function saveBlob(filename: string, blob: Blob) {
     }
     return;
   }
+  saveBrowserBlob(name, blob);
+}
+
+export function saveBrowserBlob(filename: string, blob: Blob) {
+  const name = sanitizeFilename(filename);
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;

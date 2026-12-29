@@ -246,9 +246,37 @@ fn main() {
         .save_with_format(&small, image::ImageFormat::Jpeg)
         .unwrap();
         assert!(fs::metadata(&small).unwrap().len() < 4 * 1024 * 1024);
+        let large16 = run.join("large-16bit.png");
+        if let Some(source) = std::env::var_os("VERRE_SMOKE_LARGE_PNG") {
+            fs::copy(source, &large16).expect("copy isolated large PNG fixture");
+            assert_eq!(
+                image::ImageReader::open(&large16)
+                    .unwrap()
+                    .into_dimensions()
+                    .unwrap(),
+                (3840, 2160),
+                "large PNG fixture is 4K"
+            );
+        } else {
+            let mut sample = || {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as u16
+            };
+            let noisy16 =
+                image::ImageBuffer::<image::Rgb<u16>, Vec<u16>>::from_fn(3840, 2160, |_, _| {
+                    image::Rgb([sample(), sample(), sample()])
+                });
+            image::DynamicImage::ImageRgb16(noisy16)
+                .save_with_format(&large16, image::ImageFormat::Png)
+                .unwrap();
+        }
+        assert!(fs::metadata(&large16).unwrap().len() > 32 * 1024 * 1024);
+        assert!(fs::metadata(&large16).unwrap().len() < 64 * 1024 * 1024);
         fs::write(run.join("fake.png"), "<svg>not raster</svg>").unwrap();
         transcript.push_str(
-            "![Large image](./.run/large.png)\n![Small 4K JPEG](./.run/small-4k.jpg)\n![Invalid raster](./.run/fake.png)\n",
+            "![Large image](./.run/large.png)\n![Small 4K JPEG](./.run/small-4k.jpg)\n![Large 16-bit 4K PNG](./.run/large-16bit.png)\n![Invalid raster](./.run/fake.png)\n",
         );
         let marker = |file: &Path| {
             let args = json!({"path": file.to_string_lossy().replace('\\', "/"), "mode": "wide"});

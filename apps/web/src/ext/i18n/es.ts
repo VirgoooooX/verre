@@ -24,6 +24,7 @@ export const es: Record<ExtMessageKey, string> = {
   "inlineImage.notShared": "Esta imagen está fuera de las carpetas compartidas por el equipo anfitrión.",
   "inlineImage.unsafe": "No es seguro previsualizar esta ruta de imagen.",
   "inlineImage.unsupported": "Formato de imagen no compatible o inválido.",
+  "inlineImage.displayConverted": "Vista previa en resolución completa. La descarga conserva el archivo original.",
   "inlineImage.zoomIn": "Ampliar",
   "inlineImage.tooLarge": "La imagen supera el límite de tamaño o resolución.",
   "inlineImage.sourceUnavailable": "La conversación original no está disponible.",

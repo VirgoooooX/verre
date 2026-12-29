@@ -26,6 +26,14 @@ describe("binary host image delivery",()=>{
     expect(new Uint8Array(await crypto.subtle.digest("SHA-256",await b.blob.arrayBuffer()))).toEqual(new Uint8Array(await crypto.subtle.digest("SHA-256",original)));
     full.release();preview.release();
   });
+  it("distinguishes converted display from original bytes", async()=>{
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(png,{
+      headers:{"content-type":"image/png","x-verre-image-converted":"true","x-verre-image-source-sha256":"a".repeat(64)}
+    })));
+    const full=acquireImage(source,false,"original");
+    expect((await full.ready)).toMatchObject({converted:true,sourceSha256:"a".repeat(64)});
+    full.release();
+  });
   it("enforces response bounds and reports a structured denial",async()=>{
     const fetcher=vi.fn()
       .mockResolvedValueOnce(new Response(png,{headers:{"content-type":"image/png","content-length":String(HOST_THUMBNAIL_BYTES+1)}}))

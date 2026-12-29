@@ -101,6 +101,7 @@ pub fn run() -> Result<()> {
     let app = builder
         .invoke_handler(tauri::generate_handler![
             files::save_download,
+            ext::image_download::save_original_image,
             files::open_host,
             files::desktop_recovery,
             list_font_families,

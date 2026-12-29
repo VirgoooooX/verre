@@ -909,6 +909,7 @@ struct ImagePreviewQuery {
     thread_id: String,
     path: String,
     variant: crate::ext::image_payload::Variant,
+    expected_sha256: Option<String>,
 }
 
 fn image_preview_error(reason: crate::ext::artifact_images::Failure) -> Response {
@@ -966,6 +967,7 @@ async fn image_preview(
             },
             client.remote(),
             query.variant,
+            query.expected_sha256,
             permit.clone(),
         )
         .await;
@@ -977,23 +979,64 @@ async fn image_preview(
         Err(reason) => return image_preview_error(reason),
     };
     let size = payload.bytes.len();
+    let converted = payload.converted;
+    let download = matches!(query.variant, crate::ext::image_payload::Variant::Download);
+    let source_sha256 = payload.source_sha256;
     let chunks = stream::unfold(
-        (axum::body::Bytes::from(payload.bytes), permit, 0usize),
-        |(data, permit, offset)| async move {
+        (
+            axum::body::Bytes::from(payload.bytes),
+            permit,
+            0usize,
+            state.clone(),
+            client,
+        ),
+        |(data, permit, offset, state, client)| async move {
             let end = (offset + DOCUMENT_STREAM_CHUNK).min(data.len());
             if offset == end {
                 return None;
             }
+            if !client.valid(&state) {
+                let size = data.len();
+                return Some((
+                    Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "Image session revoked",
+                    )),
+                    (data, permit, size, state, client),
+                ));
+            }
             Some((
                 Ok::<_, io::Error>(data.slice(offset..end)),
-                (data, permit, end),
+                (data, permit, end, state, client),
             ))
         },
     );
     let mut response = Response::new(Body::from_stream(chunks));
-    response
-        .headers_mut()
-        .insert(header::CONTENT_TYPE, HeaderValue::from_static(payload.mime));
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(if download {
+            "application/octet-stream"
+        } else {
+            payload.mime
+        }),
+    );
+    if download {
+        response.headers_mut().insert(
+            header::CONTENT_DISPOSITION,
+            HeaderValue::from_static("attachment"),
+        );
+    }
+    if let Some(digest) = source_sha256 {
+        response.headers_mut().insert(
+            "x-verre-image-source-sha256",
+            HeaderValue::from_str(&digest).unwrap(),
+        );
+    }
+    if converted {
+        response
+            .headers_mut()
+            .insert("x-verre-image-converted", HeaderValue::from_static("true"));
+    }
     response.headers_mut().insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),

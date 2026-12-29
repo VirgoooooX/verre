@@ -4,9 +4,11 @@ use image::{
     codecs::jpeg::JpegEncoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits,
 };
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
 use super::artifact_images::Failure;
 
+pub(crate) const SOURCE_LIMIT: usize = 64 * 1024 * 1024;
 pub(crate) const ORIGINAL_LIMIT: usize = 32 * 1024 * 1024;
 const THUMBNAIL_LIMIT: usize = 1536 * 1024;
 const MAX_EDGE: u32 = 8192;
@@ -18,11 +20,26 @@ const THUMBNAIL_EDGE: u32 = 1280;
 pub(crate) enum Variant {
     Thumbnail,
     Original,
+    Download,
 }
 
 pub(crate) struct Payload {
     pub(crate) mime: &'static str,
     pub(crate) bytes: Vec<u8>,
+    pub(crate) converted: bool,
+    pub(crate) source_sha256: Option<String>,
+}
+
+pub(crate) fn verify_source_sha256(bytes: &[u8], expected: Option<&str>) -> Result<(), Failure> {
+    if let Some(expected) = expected {
+        if expected.len() != 64
+            || !expected.bytes().all(|b| b.is_ascii_hexdigit())
+            || !format!("{:x}", Sha256::digest(bytes)).eq_ignore_ascii_case(expected)
+        {
+            return Err(Failure::ReadFailed);
+        }
+    }
+    Ok(())
 }
 
 fn failed(error: image::ImageError) -> Failure {
@@ -57,7 +74,7 @@ fn animated(format: ImageFormat, bytes: &[u8]) -> bool {
 }
 
 pub(crate) fn render(path: &Path, bytes: Vec<u8>, variant: Variant) -> Result<Payload, Failure> {
-    if bytes.len() > ORIGINAL_LIMIT {
+    if bytes.len() > SOURCE_LIMIT {
         return Err(Failure::TooLarge);
     }
     let (format, mime) = match path
@@ -104,16 +121,42 @@ pub(crate) fn render(path: &Path, bytes: Vec<u8>, variant: Variant) -> Result<Pa
         && bytes.len() <= THUMBNAIL_LIMIT
         && !animation
         && matches!(format, ImageFormat::Jpeg | ImageFormat::Png);
-    if matches!(variant, Variant::Original) || already_small {
-        return Ok(Payload { mime, bytes });
+    if matches!(variant, Variant::Download)
+        || (matches!(variant, Variant::Original) && bytes.len() <= ORIGINAL_LIMIT)
+        || already_small
+    {
+        return Ok(Payload {
+            mime,
+            bytes,
+            converted: false,
+            source_sha256: None,
+        });
     }
+    let source_sha256 =
+        matches!(variant, Variant::Original).then(|| format!("{:x}", Sha256::digest(&bytes)));
+    drop(bytes);
     let mut original = original;
     original.apply_orientation(orientation);
     // Preserve alpha where present, including GIF's transparent first frame.
     let alpha = original.color().has_alpha();
-    let mut edge = THUMBNAIL_EDGE.min(original.width().max(original.height()));
+    let display = matches!(variant, Variant::Original);
+    let limit = if display {
+        ORIGINAL_LIMIT
+    } else {
+        THUMBNAIL_LIMIT
+    };
+    let source_edge = original.width().max(original.height());
+    let mut edge = if display {
+        source_edge
+    } else {
+        THUMBNAIL_EDGE.min(source_edge)
+    };
     loop {
-        let resized = original.thumbnail(edge, edge);
+        let resized = if edge == source_edge {
+            std::borrow::Cow::Borrowed(&original)
+        } else {
+            std::borrow::Cow::Owned(original.thumbnail(edge, edge))
+        };
         let mut output = Vec::new();
         let lossless = alpha || format == ImageFormat::Png;
         if lossless {
@@ -124,10 +167,12 @@ pub(crate) fn render(path: &Path, bytes: Vec<u8>, variant: Variant) -> Result<Pa
             };
             png.write_to(&mut Cursor::new(&mut output), ImageFormat::Png)
                 .map_err(failed)?;
-            if output.len() <= THUMBNAIL_LIMIT {
+            if output.len() <= limit {
                 return Ok(Payload {
                     mime: "image/png",
                     bytes: output,
+                    converted: display,
+                    source_sha256,
                 });
             }
         }
@@ -140,10 +185,12 @@ pub(crate) fn render(path: &Path, bytes: Vec<u8>, variant: Variant) -> Result<Pa
                 .map_err(failed)?;
             "image/jpeg"
         };
-        if output.len() <= THUMBNAIL_LIMIT {
+        if output.len() <= limit {
             return Ok(Payload {
                 mime,
                 bytes: output,
+                converted: display,
+                source_sha256,
             });
         }
         if edge <= 160 {
@@ -157,7 +204,6 @@ pub(crate) fn render(path: &Path, bytes: Vec<u8>, variant: Variant) -> Result<Pa
 mod tests {
     use super::*;
     use image::{ImageBuffer, Rgba};
-    use sha2::{Digest, Sha256};
 
     #[test]
     fn four_k_png_has_bounded_alpha_thumbnail_and_lossless_original() {
@@ -190,6 +236,50 @@ mod tests {
         assert_eq!(hash, Sha256::digest(&original.bytes));
         eprintln!("4K PNG: source {original_size} bytes; preview {} bytes {}x{} in {thumbnail_ms}ms; original {}ms; total {}ms",
             thumb.bytes.len(), decoded.width(), decoded.height(), orig_start.elapsed().as_millis(), started.elapsed().as_millis());
+    }
+
+    #[test]
+    fn sixteen_bit_4k_png_preview_display_and_exact_download() {
+        let mut seed = 0x12345678u32;
+        let bitmap = image::ImageBuffer::from_fn(3840, 2160, |_, _| {
+            let mut sample = || {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                seed as u16
+            };
+            image::Rgb([sample(), sample(), sample()])
+        });
+        let mut bytes = Vec::new();
+        DynamicImage::ImageRgb16(bitmap)
+            .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
+            .unwrap();
+        assert!(bytes.len() > ORIGINAL_LIMIT && bytes.len() <= SOURCE_LIMIT);
+        let source_size = bytes.len();
+        let digest = Sha256::digest(&bytes);
+        let start = std::time::Instant::now();
+        let preview = render(Path::new("4k16.png"), bytes.clone(), Variant::Thumbnail).unwrap();
+        assert!(preview.bytes.len() <= THUMBNAIL_LIMIT);
+        let decoded = image::load_from_memory(&preview.bytes).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (1280, 720));
+        let preview_ms = start.elapsed().as_millis();
+        let start = std::time::Instant::now();
+        let display = render(Path::new("4k16.png"), bytes.clone(), Variant::Original).unwrap();
+        assert!(display.converted && display.bytes.len() <= ORIGINAL_LIMIT);
+        assert_eq!(
+            display.source_sha256.as_deref(),
+            Some(format!("{digest:x}").as_str())
+        );
+        let decoded = image::load_from_memory(&display.bytes).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (3840, 2160));
+        assert_eq!(decoded.color(), image::ColorType::Rgb8);
+        let display_ms = start.elapsed().as_millis();
+        let start = std::time::Instant::now();
+        let download = render(Path::new("4k16.png"), bytes, Variant::Download).unwrap();
+        assert_eq!(Sha256::digest(&download.bytes), digest);
+        assert!(!download.converted);
+        eprintln!("16-bit 4K PNG: source {source_size} B, thumbnail {} B/{preview_ms}ms, display {} B/{display_ms}ms, exact download {}ms",
+            preview.bytes.len(), display.bytes.len(), start.elapsed().as_millis());
     }
 
     #[test]
@@ -356,7 +446,7 @@ mod tests {
         assert!(matches!(
             render(
                 Path::new("file.png"),
-                vec![0; ORIGINAL_LIMIT + 1],
+                vec![0; SOURCE_LIMIT + 1],
                 Variant::Thumbnail
             ),
             Err(Failure::TooLarge)

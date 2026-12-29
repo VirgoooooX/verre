@@ -24,6 +24,7 @@ export const de: Record<ExtMessageKey, string> = {
   "inlineImage.notShared": "Dieses Bild liegt außerhalb der vom Host freigegebenen Ordner.",
   "inlineImage.unsafe": "Dieser Bildpfad kann nicht sicher angezeigt werden.",
   "inlineImage.unsupported": "Ungültiges oder nicht unterstütztes Bildformat.",
+  "inlineImage.displayConverted": "Anzeigevorschau in voller Auflösung. Der Download behält die Originaldatei.",
   "inlineImage.zoomIn": "Vergrößern",
   "inlineImage.tooLarge": "Das Bild überschreitet die Größen- oder Auflösungsgrenze.",
   "inlineImage.sourceUnavailable": "Die ursprüngliche Unterhaltung ist nicht verfügbar.",

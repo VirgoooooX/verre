@@ -24,6 +24,7 @@ export const zhHant: Record<ExtMessageKey, string> = {
   "inlineImage.notShared": "圖片不在主機已共享的範圍內。",
   "inlineImage.unsafe": "此圖片路徑無法安全預覽。",
   "inlineImage.unsupported": "圖片格式不支援或檔案已損毀。",
+  "inlineImage.displayConverted": "原始解析度預覽（僅顯示轉換），下載保留原始檔案。",
   "inlineImage.zoomIn": "放大",
   "inlineImage.tooLarge": "圖片超過大小或解析度限制。",
   "inlineImage.sourceUnavailable": "無法確定這張圖片的來源工作階段。",

@@ -221,7 +221,7 @@ mod tests {
                             .unwrap(),
                     );
                     match (
-                        core.read_binary_image(read(id, candidate), remote, variant, permit)
+                        core.read_binary_image(read(id, candidate), remote, variant, None, permit)
                             .await,
                         expected,
                     ) {

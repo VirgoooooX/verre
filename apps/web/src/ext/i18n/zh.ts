@@ -24,6 +24,7 @@ export const zh: Record<ExtMessageKey, string> = {
   "inlineImage.notShared": "图片不在主机已共享的范围内。",
   "inlineImage.unsafe": "此图片路径不能安全预览。",
   "inlineImage.unsupported": "图片格式不支持或文件已损坏。",
+  "inlineImage.displayConverted": "原始分辨率预览（仅显示转换），下载保留原始文件。",
   "inlineImage.zoomIn": "放大",
   "inlineImage.tooLarge": "图片超过大小或分辨率限制。",
   "inlineImage.sourceUnavailable": "无法确定这张图片的来源会话。",

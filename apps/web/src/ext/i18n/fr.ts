@@ -24,6 +24,7 @@ export const fr: Record<ExtMessageKey, string> = {
   "inlineImage.notShared": "Cette image est hors des dossiers partagés par l’hôte.",
   "inlineImage.unsafe": "Le chemin de cette image ne permet pas un aperçu sûr.",
   "inlineImage.unsupported": "Format d’image non pris en charge ou invalide.",
+  "inlineImage.displayConverted": "Aperçu en pleine résolution. Le téléchargement conserve le fichier original.",
   "inlineImage.zoomIn": "Agrandir",
   "inlineImage.tooLarge": "L’image dépasse la limite de taille ou de résolution.",
   "inlineImage.sourceUnavailable": "La conversation d’origine est indisponible.",

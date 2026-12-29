@@ -1041,6 +1041,7 @@ impl Core {
         params: ReadPreview,
         remote: bool,
         variant: super::image_payload::Variant,
+        expected_sha256: Option<String>,
         permit: std::sync::Arc<tokio::sync::OwnedSemaphorePermit>,
     ) -> Preview<super::image_payload::Payload> {
         self.preview(params, remote, false, move |root, target| {
@@ -1050,15 +1051,42 @@ impl Core {
             if !metadata.is_file() {
                 return Err(Failure::Unsupported);
             }
-            let limit = super::image_payload::ORIGINAL_LIMIT;
+            let limit = super::image_payload::SOURCE_LIMIT;
             if metadata.len() > limit as u64 {
                 return Err(Failure::TooLarge);
             }
             let bytes = workspace::read_verified_raster_bytes(&allowed, &actual, limit)
                 .map_err(|_| Failure::ReadFailed)?;
+            super::image_payload::verify_source_sha256(&bytes, expected_sha256.as_deref())?;
             super::image_payload::render(&actual, bytes, variant)
         })
         .await
+    }
+
+    /// Read the authorized original for a local native save, without sending it over IPC.
+    pub async fn read_original_image_for_save(
+        &self,
+        thread_id: String,
+        path: String,
+        expected_sha256: Option<String>,
+        permit: std::sync::Arc<tokio::sync::OwnedSemaphorePermit>,
+    ) -> Result<Vec<u8>> {
+        self.read_binary_image(
+            ReadPreview { thread_id, path },
+            false,
+            super::image_payload::Variant::Download,
+            expected_sha256,
+            permit,
+        )
+        .await
+        .map(|payload| payload.bytes)
+        .map_err(|reason| match reason {
+            Failure::TooLarge => bad_request("Image exceeds original size or pixel limits"),
+            Failure::Unsupported => bad_request("Unsupported or corrupt image"),
+            Failure::ReadFailed => bad_request("Image could not be read or changed during read"),
+            Failure::SourceUnavailable => bad_request("Image source is unavailable"),
+            _ => legacy_error(reason),
+        })
     }
 
     pub(crate) async fn read_image_preview(
@@ -1174,14 +1202,15 @@ mod tests {
         failure: Option<Failure>,
     ) {
         use crate::ext::image_payload::Variant;
-        for variant in [Variant::Thumbnail, Variant::Original] {
+        let mut validated_download = None;
+        for variant in [Variant::Thumbnail, Variant::Original, Variant::Download] {
             let permit = std::sync::Arc::new(
                 std::sync::Arc::new(tokio::sync::Semaphore::new(1))
                     .try_acquire_owned()
                     .unwrap(),
             );
             let result = core
-                .read_binary_image(read(id, path), remote, variant, permit)
+                .read_binary_image(read(id, path), remote, variant, None, permit)
                 .await;
             let expected = if failure == Some(Failure::TooLarge) {
                 // The legacy oversized fixture has no valid raster signature.
@@ -1190,9 +1219,37 @@ mod tests {
                 failure
             };
             match (result, expected) {
-                (Ok(payload), None) => assert_eq!(payload.mime, "image/png"),
+                (Ok(payload), None) => {
+                    assert_eq!(payload.mime, "image/png");
+                    if matches!(variant, Variant::Download) {
+                        if path.is_absolute() {
+                            assert_eq!(payload.bytes, fs::read(path).unwrap());
+                        }
+                        validated_download = Some(payload.bytes);
+                    }
+                }
                 (Err(reason), Some(expected)) => assert_eq!(reason, expected, "{path:?}"),
                 _ => panic!("binary image scope differs: {path:?}, expected {expected:?}"),
+            }
+        }
+        if !remote {
+            let permit = std::sync::Arc::new(
+                std::sync::Arc::new(tokio::sync::Semaphore::new(1))
+                    .try_acquire_owned()
+                    .unwrap(),
+            );
+            let saved = core
+                .read_original_image_for_save(
+                    id.into(),
+                    path.to_str().unwrap().into(),
+                    None,
+                    permit,
+                )
+                .await;
+            if failure.is_none() {
+                assert_eq!(saved.unwrap(), validated_download.unwrap());
+            } else {
+                assert!(saved.is_err(), "native save incorrectly allowed {path:?}");
             }
         }
         let result = core.read_image_preview(read(id, path), remote).await;
