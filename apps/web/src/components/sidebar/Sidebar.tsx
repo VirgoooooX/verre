@@ -42,6 +42,7 @@ import { actions, compareActive, hasUnseenFailure, hiddenProjectKeys, isActiveRo
 import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
 import { ProjectIcon, ProjectIconDialog } from "~/ext/project/ProjectIcon";
+import { visibleChildrenByParent } from "~/ext/ui/sidebarChildren";
 import { UsageOverviewButton } from "../chat/RateLimits";
 import { DeleteThreadDialog } from "../DeleteThreadDialog";
 import { FolderBrowser } from "../FolderBrowser";
@@ -110,7 +111,7 @@ type Heading = "active" | "pinned" | "quick" | "projects";
 
 type SidebarRow =
   | { kind: "project"; key: string; project: Pick<Project, "path" | "name" | "exists" | "pinned" | "hidden">; suffix?: string; count: number; archivable: number; collapsed: boolean; attention: string | null }
-  | { kind: "thread"; key: string; thread: ThreadSummary; inProject: boolean; context?: string; childrenOpen?: boolean; parentId?: string }
+  | { kind: "thread"; key: string; thread: ThreadSummary; inProject: boolean; context?: string; childrenOpen?: boolean; hasLiveChildren?: boolean; parentId?: string }
   | { kind: "more"; key: string; path: string; hidden: number; remote: number; expanded: boolean; flat?: boolean }
   | { kind: "section"; key: string; group: SectionGroup; count: number; open: boolean }
   | { kind: "subgroup"; key: string; group: string; count: number; open: boolean }
@@ -257,6 +258,7 @@ const ThreadRow = memo(function ThreadRow({
   inProject,
   context,
   childrenOpen,
+  hasLiveChildren,
   onToggleChildren,
   parentId,
 }: {
@@ -266,6 +268,7 @@ const ThreadRow = memo(function ThreadRow({
   inProject: boolean;
   context?: string;
   childrenOpen?: boolean;
+  hasLiveChildren?: boolean;
   onToggleChildren?: (threadId: string) => void;
   /** Set for a linked child listed under its parent: opening it shows the parent with the child in the drawer. */
   parentId?: string;
@@ -340,7 +343,7 @@ const ThreadRow = memo(function ThreadRow({
             onKeyDown={(event) => (event.key === "Enter" || event.key === " ") && toggle(event)}
             className={cn(
               "inline-flex h-5 shrink-0 items-center gap-0.5 rounded px-1 text-[11px] tabular-nums text-sidebar-muted-foreground/80 outline-none transition-opacity hover:bg-sidebar-row-active hover:text-sidebar-foreground focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-ring",
-              !childrenOpen && "hidden group-focus-within/sidebar-row:inline-flex group-hover/sidebar-row:inline-flex pointer-coarse:inline-flex",
+              !childrenOpen && !hasLiveChildren && "hidden group-focus-within/sidebar-row:inline-flex group-hover/sidebar-row:inline-flex pointer-coarse:inline-flex",
             )}
           >
             <ChevronDownIcon className={cn("size-3 transition-transform", !childrenOpen && "-rotate-90")} />
@@ -814,6 +817,7 @@ function VirtualRows({
                   inProject={row.inProject}
                   context={row.context}
                   childrenOpen={row.childrenOpen}
+                  hasLiveChildren={row.hasLiveChildren}
                   onToggleChildren={row.parentId ? undefined : onToggleChildren}
                   parentId={row.parentId}
                 />
@@ -1306,20 +1310,7 @@ export function SidebarContent() {
       .finally(() => setChildrenLoading((current) => ({ ...current, [threadId]: false })));
   }, [childrenOpen]);
 
-  const childrenOf = useMemo(() => {
-    const map = new Map<string, ThreadSummary[]>();
-    const wanted = new Set(Object.keys(childrenOpen).filter((id) => childrenOpen[id]));
-    if (wanted.size === 0) return map;
-    for (const thread of Object.values(threads)) {
-      const parent = thread.parent?.threadId;
-      if (!parent || !wanted.has(parent)) continue;
-      const list = map.get(parent);
-      if (list) list.push(thread);
-      else map.set(parent, [thread]);
-    }
-    for (const list of map.values()) list.sort((a, b) => b.updatedAt - a.updatedAt);
-    return map;
-  }, [threads, childrenOpen]);
+  const childrenOf = useMemo(() => visibleChildrenByParent(threads, childrenOpen), [threads, childrenOpen]);
 
   const rows = useMemo(() => {
     const out: SidebarRow[] = [];
@@ -1329,10 +1320,18 @@ export function SidebarContent() {
     const pushThread = (thread: ThreadSummary, section: "active" | "pinned" | "quick" | "project" | "archived", context?: string) => {
       const inProject = section === "project";
       const open = thread.childCount > 0 && !!childrenOpen[thread.id];
-      out.push({ kind: "thread", key: `${section}:${thread.id}`, thread, inProject, context, childrenOpen: open });
-      if (!open) return;
       const children = childrenOf.get(thread.id) ?? [];
-      if (children.length === 0) {
+      out.push({
+        kind: "thread",
+        key: `${section}:${thread.id}`,
+        thread,
+        inProject,
+        context,
+        childrenOpen: open,
+        hasLiveChildren: !open && children.length > 0,
+      });
+      if (!open && children.length === 0) return;
+      if (open && children.length === 0) {
         out.push({ kind: "empty", key: `ce:${section}:${thread.id}`, text: childrenLoading[thread.id] ? t("common.loading") : t("drawer.noChildren"), inProject, nested: true });
       }
       for (const child of children) out.push({ kind: "thread", key: `c:${section}:${thread.id}:${child.id}`, thread: child, inProject, parentId: thread.id });

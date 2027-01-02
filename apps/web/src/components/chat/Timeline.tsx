@@ -16,6 +16,11 @@ import { NativeImageThreadContext, ThreadCwdContext, UnobservedCallsContext } fr
 import { AnswerFooter, AgentMessage, CompactionProgressRow, CompactionRow, NoticeRow, PlanCard, Reasoning, RequestItem, ToolCallRow, TurnEnd, UserMessage } from "./Items";
 import { OutgoingMessage } from "./OutgoingMessage";
 import { AutomationTimeline } from "~/ext/chat/AutomationCard";
+import {
+  partitionAntigravitySubagentSteps,
+  RelayedChildStepsContext,
+  type RelayedChildSteps,
+} from "~/ext/chat/subagentSteps";
 import { SelectionActions } from "./SelectionActions";
 import { historyActionsBusy, historyAgentAvailable, planEditFromMessage, planForkFromItem } from "~/ext/handoff/branchDecision";
 import { BranchHandoffDialog, executeImmediateBranchPlan, type BranchDialogPlan } from "~/ext/handoff/BranchHandoffDialog";
@@ -257,6 +262,8 @@ interface RowModel {
   lastTurnEndId: string | null;
   lastAnswerFooterId: string | null;
   unobservedByThread?: Map<string, number>;
+  stepsByChild: RelayedChildSteps;
+  ownerByStepId: Map<string, string>;
 }
 
 /** Folds every loaded item into rows once, so a row never depends on where the window starts. */
@@ -267,6 +274,7 @@ function buildRows(items: Item[], running: boolean, dockRequests: boolean, sourc
       (item.type !== "reasoning" || item.streaming || item.text.trim() !== "") &&
       !(dockRequests && isPendingRequest(item) && (!source || source.origin(item.id)?.threadId === source.activeThreadId)),
   );
+  const { timelineItems, stepsByChild, ownerByStepId } = partitionAntigravitySubagentSteps(visibleItems);
   const answers: ReturnType<typeof answersByTurn> = source
     ? { ends: new Map(), fallbacks: new Map() }
     : answersByTurn(items, running);
@@ -291,7 +299,7 @@ function buildRows(items: Item[], running: boolean, dockRequests: boolean, sourc
       }
     }
   }
-  const segments = segment(visibleItems, running, source);
+  const segments = segment(timelineItems, running, source);
   let lastTurnEndId: string | null = null;
   let lastAnswerFooterId: string | null = null;
   let sawTrailingUser = false;
@@ -313,12 +321,13 @@ function buildRows(items: Item[], running: boolean, dockRequests: boolean, sourc
     }
     if (lastTurnEndId && (lastAnswerFooterId || sawTrailingUser)) break;
   }
-  return { segments, answers, lastTurnEndId, lastAnswerFooterId, unobservedByThread };
+  return { segments, answers, lastTurnEndId, lastAnswerFooterId, unobservedByThread, stepsByChild, ownerByStepId };
 }
 
-function rowContaining(segments: Segment[], itemId: string) {
+function rowContaining(segments: Segment[], itemId: string, ownerByStepId?: Map<string, string>) {
+  const target = ownerByStepId?.get(itemId) ?? itemId;
   return segments.findIndex((entry) =>
-    entry.kind === "item" ? entry.item.id === itemId : entry.items.some((item) => item.id === itemId),
+    entry.kind === "item" ? entry.item.id === target : entry.items.some((item) => item.id === target),
   );
 }
 
@@ -694,6 +703,7 @@ function TimelineRows({ rows, model, items, threadId, source }: {
 
   return (
     <ThreadCwdContext value={cwd}>
+      <RelayedChildStepsContext value={model.stepsByChild}>
       <UnobservedCallsContext value={unobservedBefore}>
         {segments.map((current, index) => {
           const previous = segments[index - 1];
@@ -774,6 +784,7 @@ function TimelineRows({ rows, model, items, threadId, source }: {
           );
         })}
       </UnobservedCallsContext>
+      </RelayedChildStepsContext>
       {waiting && !activityTail ? <ActivitySpace rows={1} className="mt-2">{waiting}</ActivitySpace> : null}
       {historyEdit?.kind === "rewind" ? (
         <RewindFilesDialog
@@ -1370,8 +1381,9 @@ function ScrollingTimeline({
       const scroller = scrollerRef.current;
       const current = readThread();
       if (seq !== revealSeqRef.current || !mountedRef.current || !scroller || !current) return;
-      const all = buildRows(current.items, !current.history && isRunningStatus(current.summary.status), dockRequests, order).segments;
-      const row = rowContaining(all, target.itemId);
+      const built = buildRows(current.items, !current.history && isRunningStatus(current.summary.status), dockRequests, order);
+      const all = built.segments;
+      const row = rowContaining(all, target.itemId, built.ownerByStepId);
       if (row < 0) return;
       if (followRef.current === "following") commitRelease(scroller);
       windowAnchorRef.current = null;

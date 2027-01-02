@@ -388,6 +388,10 @@ impl AcpSession {
                 return;
             }
             let update = value["sessionUpdate"].as_str();
+            let subagent_tool = state.antigravity
+                && matches!(update, Some("tool_call" | "tool_call_update"))
+                && string(value, "toolCallId")
+                    .is_some_and(|call_id| is_antigravity_subagent_call_id(&call_id, &self.id));
             if state.awaiting_first_prompt
                 && state.turn.is_none()
                 && state.replay.is_none()
@@ -398,6 +402,7 @@ impl AcpSession {
             if !state.awaiting_first_prompt
                 && state.turn.is_none()
                 && state.replay.is_none()
+                && !subagent_tool
                 && matches!(
                     update,
                     Some(
@@ -424,11 +429,14 @@ impl AcpSession {
                     state.message(Role::Thought, value, &self.connection.agent_id)
                 }
                 Some("tool_call" | "tool_call_update") => {
-                    state.flush_user();
-                    state.tool(
+                    if !subagent_tool {
+                        state.flush_user();
+                    }
+                    state.tool_update(
                         value,
                         update == Some("tool_call"),
                         &self.connection.agent_id,
+                        subagent_tool,
                     );
                 }
                 Some("plan") => {
@@ -513,7 +521,11 @@ impl AcpSession {
                     update,
                 ),
             }
-            state.schedule_autonomous_settle(update)
+            if subagent_tool {
+                None
+            } else {
+                state.schedule_autonomous_settle(update)
+            }
         };
         if let Some((turn_id, gen, delay)) = schedule {
             Self::spawn_autonomous_settle(self, turn_id, gen, delay);
@@ -1801,7 +1813,12 @@ impl State {
         }
     }
 
+    #[cfg(test)]
     fn tool(&mut self, value: &Value, announced: bool, agent: &str) {
+        self.tool_update(value, announced, agent, false);
+    }
+
+    fn tool_update(&mut self, value: &Value, announced: bool, agent: &str, subagent: bool) {
         let Some(call_id) = string(value, "toolCallId") else {
             verre_agent_api::drift::report(
                 agent,
@@ -1812,21 +1829,34 @@ impl State {
         };
         let id = format!("tool:{call_id}");
         let previous = self.tools.remove(&id);
-        if announced || previous.is_none() {
-            self.end_message();
+        if !subagent {
+            if announced || previous.is_none() {
+                self.end_message();
+            }
+            self.clear_fork_point();
         }
-        self.clear_fork_point();
         let mut draft = previous.unwrap_or_else(|| {
-            self.draft(id.clone(), ItemKind::ToolCall(mapping::new_tool(call_id)))
+            if subagent {
+                ItemDraft {
+                    id: id.clone(),
+                    ts: None,
+                    turn_id: None,
+                    kind: ItemKind::ToolCall(mapping::new_tool(call_id)),
+                }
+            } else {
+                self.draft(id.clone(), ItemKind::ToolCall(mapping::new_tool(call_id)))
+            }
         });
         draft.ts = draft.ts.or_else(|| mapping::update_timestamp(value));
         if let ItemKind::ToolCall(tool) = &mut draft.kind {
             mapping::patch_tool(tool, value);
-            if let Some(turn) = &mut self.turn {
-                if matches!(tool.status, ToolStatus::Pending | ToolStatus::InProgress) {
-                    turn.active_tools.insert(id.clone());
-                } else {
-                    turn.active_tools.remove(&id);
+            if !subagent {
+                if let Some(turn) = &mut self.turn {
+                    if matches!(tool.status, ToolStatus::Pending | ToolStatus::InProgress) {
+                        turn.active_tools.insert(id.clone());
+                    } else {
+                        turn.active_tools.remove(&id);
+                    }
                 }
             }
         }
@@ -1884,6 +1914,24 @@ impl State {
             self.emit(SessionEvent::Usage(self.usage.clone()));
         }
     }
+}
+
+fn is_antigravity_subagent_call_id(call_id: &str, session_id: &str) -> bool {
+    let Some((prefix, rest)) = call_id.split_once(':') else {
+        return false;
+    };
+    !rest.is_empty() && prefix != session_id && is_uuid_like(prefix)
+}
+
+fn is_uuid_like(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    bytes.iter().enumerate().all(|(i, b)| match i {
+        8 | 13 | 18 | 23 => *b == b'-',
+        _ => b.is_ascii_hexdigit(),
+    })
 }
 
 fn replay_turns(
@@ -2362,5 +2410,65 @@ mod tests {
             .schedule_autonomous_settle(Some("usage_update"))
             .unwrap();
         assert_eq!(fallback.2, Duration::from_millis(100));
+    }
+
+    #[test]
+    fn antigravity_subagent_call_id_detection() {
+        let parent = "3d0e95af-16a6-4541-abde-7284621e6a11";
+        let child = "2b93c0c4-8b79-490f-a059-e9200f8a361e";
+        assert!(is_antigravity_subagent_call_id(
+            &format!("{child}:call_123"),
+            parent
+        ));
+        assert!(!is_antigravity_subagent_call_id(
+            &format!("{parent}:call_123"),
+            parent
+        ));
+        assert!(!is_antigravity_subagent_call_id("call_123", parent));
+        assert!(!is_antigravity_subagent_call_id(
+            &format!("{child}:"),
+            parent
+        ));
+        assert!(!is_antigravity_subagent_call_id(
+            "not-a-uuid:call_123",
+            parent
+        ));
+    }
+
+    #[test]
+    fn antigravity_subagent_tool_keeps_parent_message_and_turn_isolated() {
+        let (mut state, mut events) = autonomous_state();
+        state.antigravity = true;
+        state.start_autonomous_turn();
+        state.message(
+            Role::Agent,
+            &json!({ "content": { "type": "text", "text": "Parent reply" } }),
+            "antigravity",
+        );
+        state.tool_update(
+            &json!({
+                "toolCallId": "2b93c0c4-8b79-490f-a059-e9200f8a361e:call_1",
+                "title": "cargo check --tests",
+                "status": "in_progress"
+            }),
+            true,
+            "antigravity",
+            true,
+        );
+        assert!(
+            state.open.is_some(),
+            "relayed subagent tool must not end streaming parent message"
+        );
+        assert!(
+            state.turn.as_ref().unwrap().active_tools.is_empty(),
+            "relayed subagent tool must not keep parent turn active"
+        );
+        let emitted: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+        assert!(emitted.iter().any(|event| matches!(
+            event,
+            SessionEvent::Item(item)
+                if item.id == "tool:2b93c0c4-8b79-490f-a059-e9200f8a361e:call_1"
+                    && item.turn_id.is_none()
+        )));
     }
 }

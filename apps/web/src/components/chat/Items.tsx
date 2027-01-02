@@ -42,6 +42,8 @@ import { Popover, PopoverPopup, PopoverTrigger, Tip } from "../ui/overlay";
 import { Kbd, Spinner } from "../ui/primitives";
 import { ChildOutcome, exitCodeOf } from "./ChildOutcome";
 import { AutomationMessage } from "~/ext/chat/AutomationCard";
+import { ChildSessionSteps } from "~/ext/chat/ChildSessionSteps";
+import { useRelayedChildSteps } from "~/ext/chat/subagentSteps";
 import { Markdown } from "./Markdown";
 import { recordedLabel } from "./optionChoices";
 import { useUnobservedBefore } from "./threadContext";
@@ -414,7 +416,7 @@ export const ToolCallRow = memo(function ToolCallRow({ item, threadId, nativeIte
         ) : null}
       </WorkLogRow>
       {item.childThreadIds.map((childId) => (
-        <ChildSessionCapsule key={childId} threadId={childId} call={item} callRunning={running} />
+        <ChildSessionCard key={childId} threadId={childId} parentThreadId={threadId} call={item} callRunning={running} />
       ))}
     </div>
   );
@@ -455,6 +457,31 @@ function SubagentSteps({ steps: latest, threadId }: { steps: Item[]; threadId: s
         }
       })}
     </div>
+  );
+}
+
+function ChildSessionCard({
+  threadId,
+  parentThreadId,
+  call,
+  callRunning,
+}: {
+  threadId: string;
+  parentThreadId: string;
+  call: ItemOf<"tool_call">;
+  callRunning: boolean;
+}) {
+  const relayedSteps = useRelayedChildSteps(threadId);
+  return (
+    <>
+      <ChildSessionCapsule threadId={threadId} call={call} callRunning={callRunning} />
+      {relayedSteps?.length ? (
+        <ChildSessionSteps
+          steps={relayedSteps}
+          renderStep={(step) => <ToolCallRow item={step} threadId={parentThreadId} />}
+        />
+      ) : null}
+    </>
   );
 }
 
